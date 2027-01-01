@@ -878,6 +878,10 @@ async fn static_serving_spa_refresh_404_missing_asset_and_strict_csp() {
         let headers = resp.headers().clone();
         let body = response_text(resp).await;
         assert!(body.contains(r#"id="app""#), "route={path}");
+        assert!(
+            body.contains(r#"<meta name="conflua-access-mode" content="gate" /></head>"#),
+            "expected gate access-mode meta on route={path}"
+        );
         let csp = headers
             .get("content-security-policy")
             .unwrap()

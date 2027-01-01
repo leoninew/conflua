@@ -191,8 +191,77 @@ export function classifyGateAccessError(caught: unknown): GateAccessErrorClassif
 
 const ACCESS_MODE_GATE_GRACE_FOR_LAN_MS = 400;
 
+export type ServerAccessModeHint = "local" | "lan" | "gate";
+
+export function readServerAccessModeHint(): ServerAccessModeHint | undefined {
+  if (typeof document === "undefined" || typeof document.querySelector !== "function") {
+    return undefined;
+  }
+  const raw = document
+    .querySelector('meta[name="conflua-access-mode"]')
+    ?.getAttribute("content")
+    ?.trim()
+    .toLowerCase();
+  if (raw === "local" || raw === "lan" || raw === "gate") {
+    return raw;
+  }
+  return undefined;
+}
+
+function applyDetectedLanAccess(
+  lan: NonNullable<Awaited<ReturnType<typeof checkLanAccess>>>,
+): void {
+  enableLanMode(lan.serverDeviceId, lan.label);
+  applyAccessState(
+    lan.state,
+    { serverDeviceId: lan.serverDeviceId },
+    { mode: "lan", label: lan.label },
+  );
+}
+
+function applyDetectedGateAccess(result: Awaited<ReturnType<typeof probeGateAccess>>): void {
+  const remote = useRemoteContext();
+  remote.setGateAvailable(result.available);
+  if (!result.available || !result.access) {
+    return;
+  }
+  const { state, serverDeviceId } = result.access;
+  if (remote.serverDeviceId.value && remote.serverDeviceId.value !== serverDeviceId) {
+    return;
+  }
+  if (selectInstance(serverDeviceId)) {
+    applyAccessState(state, { serverDeviceId }, { mode: "gate" });
+  }
+}
+
 async function detectAccessMode(): Promise<void> {
   const remote = useRemoteContext();
+  const hint = readServerAccessModeHint();
+  if (hint === "local") {
+    remote.setGateAvailable(false);
+    return;
+  }
+  if (hint === "lan") {
+    const lan = await checkLanAccess().catch(() => undefined);
+    if (isDesktopShell() || isRemoteMode()) {
+      return;
+    }
+    if (lan) {
+      applyDetectedLanAccess(lan);
+    } else {
+      remote.setGateAvailable(false);
+    }
+    return;
+  }
+  if (hint === "gate") {
+    const result = await probeGateAccess(remote.serverDeviceId.value);
+    if (isDesktopShell() || isRemoteMode()) {
+      return;
+    }
+    applyDetectedGateAccess(result);
+    return;
+  }
+
   const lanController = new AbortController();
   const gateController = new AbortController();
 
@@ -271,26 +340,10 @@ async function detectAccessMode(): Promise<void> {
     return;
   }
   if (winner.kind === "lan") {
-    enableLanMode(winner.lan.serverDeviceId, winner.lan.label);
-    applyAccessState(
-      winner.lan.state,
-      { serverDeviceId: winner.lan.serverDeviceId },
-      { mode: "lan", label: winner.lan.label },
-    );
+    applyDetectedLanAccess(winner.lan);
     return;
   }
-  const { result } = winner;
-  remote.setGateAvailable(result.available);
-  if (!result.available || !result.access) {
-    return;
-  }
-  const { state, serverDeviceId } = result.access;
-  if (remote.serverDeviceId.value && remote.serverDeviceId.value !== serverDeviceId) {
-    return;
-  }
-  if (selectInstance(serverDeviceId)) {
-    applyAccessState(state, { serverDeviceId }, { mode: "gate" });
-  }
+  applyDetectedGateAccess(winner.result);
 }
 
 export async function ensureRemoteModeDetected(to: {

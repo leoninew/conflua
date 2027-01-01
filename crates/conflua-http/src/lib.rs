@@ -11,18 +11,122 @@ use std::path::{Component, Path, PathBuf};
 
 use axum::body::Body;
 use axum::extract::Request;
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
-use tower_http::services::{ServeDir, ServeFile};
+use tower_http::services::ServeDir;
 
 const ASSET_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 const REVALIDATE_CACHE_CONTROL: &str = "no-cache";
 const DEFAULT_CACHE_CONTROL: &str = "public, max-age=3600";
+const ACCESS_MODE_META_NAME: &str = "conflua-access-mode";
+
+fn access_mode_for_request(request: &Request) -> &'static str {
+    match request
+        .extensions()
+        .get::<conflua_remote::RemoteRequestContext>()
+    {
+        None => "local",
+        Some(ctx) => ctx.access_mode.as_str(),
+    }
+}
+
+fn inject_access_mode_meta(html: &[u8], mode: &str) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(html) else {
+        return html.to_vec();
+    };
+    if text.contains(r#"name="conflua-access-mode""#) || text.contains("name='conflua-access-mode'")
+    {
+        return html.to_vec();
+    }
+    let tag = format!(r#"<meta name="{ACCESS_MODE_META_NAME}" content="{mode}" />"#);
+    let lower = text.to_ascii_lowercase();
+    if let Some(pos) = lower.find("</head>") {
+        let mut out = String::with_capacity(text.len() + tag.len());
+        out.push_str(&text[..pos]);
+        out.push_str(&tag);
+        out.push_str(&text[pos..]);
+        return out.into_bytes();
+    }
+    if let Some(pos) = lower.find("<head>") {
+        let insert_at = pos + "<head>".len();
+        let mut out = String::with_capacity(text.len() + tag.len());
+        out.push_str(&text[..insert_at]);
+        out.push_str(&tag);
+        out.push_str(&text[insert_at..]);
+        return out.into_bytes();
+    }
+    html.to_vec()
+}
+
+fn etag_matches_if_none_match(inm: &str, etag: &str) -> bool {
+    let trimmed = inm.trim();
+    if trimmed == "*" {
+        return true;
+    }
+    trimmed.split(',').any(|candidate| {
+        let item = candidate.trim();
+        item == etag || item.strip_prefix("W/") == Some(etag)
+    })
+}
+
+async fn serve_spa_index_html(
+    static_dir: &Path,
+    method: &Method,
+    if_none_match: Option<&HeaderValue>,
+    access_mode: &str,
+) -> Response {
+    let index_path = static_dir.join("index.html");
+    let Ok(raw) = tokio::fs::read(&index_path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let body_bytes = inject_access_mode_meta(&raw, access_mode);
+    let hash = hex::encode(Sha256::digest(&body_bytes));
+    let etag = format!("\"{}\"", &hash[..16]);
+
+    if let Some(inm) = if_none_match.and_then(|v| v.to_str().ok()) {
+        if etag_matches_if_none_match(inm, &etag) {
+            let mut resp = StatusCode::NOT_MODIFIED.into_response();
+            if let Ok(v) = HeaderValue::from_str(&etag) {
+                resp.headers_mut().insert(header::ETAG, v);
+            }
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(REVALIDATE_CACHE_CONTROL),
+            );
+            return resp;
+        }
+    }
+
+    let content_len = body_bytes.len();
+    let body = if *method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(body_bytes)
+    };
+    let mut resp = Response::new(body);
+    *resp.status_mut() = StatusCode::OK;
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(REVALIDATE_CACHE_CONTROL),
+    );
+    if let Ok(v) = HeaderValue::from_str(&etag) {
+        resp.headers_mut().insert(header::ETAG, v);
+    }
+    if let Ok(v) = HeaderValue::from_str(&content_len.to_string()) {
+        resp.headers_mut().insert(header::CONTENT_LENGTH, v);
+    }
+    resp
+}
 
 fn static_path_has_extension(rel_path: &str) -> bool {
     let trimmed = rel_path.trim_matches('/');
@@ -82,14 +186,14 @@ async fn cache_control_for_static_path(static_dir: &Path, rel_path: &str) -> &'s
 async fn serve_spa_static(static_dir: PathBuf, rel_path: String, request: Request) -> Response {
     let method = request.method().clone();
     let if_none_match = request.headers().get(header::IF_NONE_MATCH).cloned();
-    let if_modified_since = request.headers().get(header::IF_MODIFIED_SINCE).cloned();
+    let access_mode = access_mode_for_request(&request);
     let trimmed_rel = rel_path.trim_start_matches('/').to_string();
-    let serve_uri = if trimmed_rel.is_empty() {
-        "/index.html".to_string()
-    } else {
-        format!("/{trimmed_rel}")
-    };
+    if trimmed_rel.is_empty() || trimmed_rel.eq_ignore_ascii_case("index.html") {
+        return serve_spa_index_html(&static_dir, &method, if_none_match.as_ref(), access_mode)
+            .await;
+    }
 
+    let serve_uri = format!("/{trimmed_rel}");
     let (mut parts, body) = request.into_parts();
     if let Ok(parsed_uri) = serve_uri.parse::<axum::http::Uri>() {
         parts.uri = parsed_uri;
@@ -102,29 +206,8 @@ async fn serve_spa_static(static_dir: PathBuf, rel_path: String, request: Reques
     };
 
     if response.status() == StatusCode::NOT_FOUND && !static_path_has_extension(&trimmed_rel) {
-        let index_path = static_dir.join("index.html");
-        let mut builder = axum::http::Request::builder()
-            .method(method)
-            .uri("/index.html");
-        if let Some(val) = if_none_match {
-            builder = builder.header(header::IF_NONE_MATCH, val);
-        }
-        if let Some(val) = if_modified_since {
-            builder = builder.header(header::IF_MODIFIED_SINCE, val);
-        }
-        if let Ok(fallback_req) = builder.body(Body::empty()) {
-            response = match ServeFile::new(index_path).oneshot(fallback_req).await {
-                Ok(resp) => resp.into_response(),
-                Err(infallible) => match infallible {},
-            };
-            if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
-                response.headers_mut().insert(
-                    header::CACHE_CONTROL,
-                    HeaderValue::from_static(REVALIDATE_CACHE_CONTROL),
-                );
-            }
-        }
-        return response;
+        return serve_spa_index_html(&static_dir, &method, if_none_match.as_ref(), access_mode)
+            .await;
     }
 
     if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
@@ -562,5 +645,118 @@ mod tests {
         assert_eq!(payload["code"], "validation_error");
         assert_eq!(payload["error"], "Validation error");
         assert_eq!(payload["requestId"], "req_api_ct");
+    }
+
+    #[tokio::test]
+    async fn spa_index_injects_access_mode_meta_and_supports_etag_304() {
+        let dir = tempdir().unwrap();
+        let static_dir = dir.path().join("static");
+        std::fs::create_dir_all(&static_dir).unwrap();
+        std::fs::write(
+            static_dir.join("index.html"),
+            "<!doctype html><html><head><title>Conflua</title></head><body>ok</body></html>",
+        )
+        .unwrap();
+
+        let db = dir.path().join("access-mode.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            AppConfig::new(dir.path().to_path_buf(), static_dir),
+            storage,
+        )
+        .unwrap();
+        let app = build_app(state);
+
+        // 1. Direct local request -> content="local", ETag matches 304, HEAD returns empty body with matching Content-Length.
+        let local_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/static/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(local_resp.status(), StatusCode::OK);
+        let local_etag = local_resp
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let local_body = axum::body::to_bytes(local_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let local_html = std::str::from_utf8(&local_body).unwrap();
+        assert!(
+            local_html.contains(r#"<meta name="conflua-access-mode" content="local" /></head>"#)
+        );
+
+        let head_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::HEAD)
+                    .uri("/static/room/r-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(head_resp.status(), StatusCode::OK);
+        assert_eq!(
+            head_resp
+                .headers()
+                .get(header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some(local_body.len().to_string().as_str())
+        );
+        let head_bytes = axum::body::to_bytes(head_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(head_bytes.is_empty());
+
+        let not_mod = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/static/index.html")
+                    .header(header::IF_NONE_MATCH, &local_etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED);
+
+        // 2. LAN proxied request with RemoteRequestContext -> content="lan" and distinct ETag.
+        let mut lan_req = Request::builder()
+            .uri("/static/room/r-1")
+            .body(Body::empty())
+            .unwrap();
+        lan_req
+            .extensions_mut()
+            .insert(conflua_remote::RemoteRequestContext {
+                access_mode: conflua_remote::AccessMode::Lan,
+            });
+        let lan_resp = app.oneshot(lan_req).await.unwrap();
+        assert_eq!(lan_resp.status(), StatusCode::OK);
+        let lan_etag = lan_resp
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(lan_etag, local_etag);
+        let lan_body = axum::body::to_bytes(lan_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let lan_html = std::str::from_utf8(&lan_body).unwrap();
+        assert!(lan_html.contains(r#"<meta name="conflua-access-mode" content="lan" /></head>"#));
     }
 }

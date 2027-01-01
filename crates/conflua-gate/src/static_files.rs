@@ -249,9 +249,12 @@ impl StaticHandler {
         if !rel.is_empty() {
             let candidate = join_relative_slash(&self.root_abs, rel);
             if is_inside_dir(&self.root_abs, &candidate) && is_regular_file(&candidate) {
+                if rel.eq_ignore_ascii_case("index.html") {
+                    return self.serve_spa_index(method, &candidate, &default_csp);
+                }
                 let cache_control = if rel.starts_with("assets/") {
                     "public, max-age=31536000, immutable"
-                } else if matches!(rel, "index.html" | "sw.js" | "manifest.webmanifest") {
+                } else if matches!(rel, "sw.js" | "manifest.webmanifest") {
                     "no-cache"
                 } else {
                     "public, max-age=3600"
@@ -267,7 +270,7 @@ impl StaticHandler {
         if !is_regular_file(&index_file) {
             return not_found_response(&default_csp);
         }
-        self.serve_file(method, &index_file, "no-cache", &default_csp)
+        self.serve_spa_index(method, &index_file, &default_csp)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -452,6 +455,57 @@ impl StaticHandler {
         }
         resp
     }
+
+    fn serve_spa_index(&self, method: &Method, file_path: &Path, default_csp: &str) -> Response {
+        let Ok(raw) = fs::read(file_path) else {
+            return not_found_response(default_csp);
+        };
+        let csp = self.build_csp_for_file(file_path);
+        let rendered = inject_access_mode_meta(&raw, "gate");
+        let body = if *method == Method::HEAD {
+            Body::empty()
+        } else {
+            Body::from(rendered)
+        };
+        let mut resp = Response::new(body);
+        *resp.status_mut() = StatusCode::OK;
+        apply_security_headers(&mut resp, &csp);
+        resp.headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+        resp.headers_mut().insert(
+            CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        resp
+    }
+}
+
+fn inject_access_mode_meta(html: &[u8], mode: &str) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(html) else {
+        return html.to_vec();
+    };
+    if text.contains(r#"name="conflua-access-mode""#) || text.contains("name='conflua-access-mode'")
+    {
+        return html.to_vec();
+    }
+    let tag = format!(r#"<meta name="conflua-access-mode" content="{mode}" />"#);
+    let lower = text.to_ascii_lowercase();
+    if let Some(pos) = lower.find("</head>") {
+        let mut out = String::with_capacity(text.len() + tag.len());
+        out.push_str(&text[..pos]);
+        out.push_str(&tag);
+        out.push_str(&text[pos..]);
+        return out.into_bytes();
+    }
+    if let Some(pos) = lower.find("<head>") {
+        let insert_at = pos + "<head>".len();
+        let mut out = String::with_capacity(text.len() + tag.len());
+        out.push_str(&text[..insert_at]);
+        out.push_str(&tag);
+        out.push_str(&text[insert_at..]);
+        return out.into_bytes();
+    }
+    html.to_vec()
 }
 
 fn apply_security_headers(resp: &mut Response, csp: &str) {
