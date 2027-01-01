@@ -19,6 +19,8 @@ let mockLocalLabel = ref("Workstation");
 let mockTargets = ref<RemotePeerTargetView[]>([]);
 let mockLiveStatuses = ref<Record<string, DeviceLiveStatus>>({});
 const selectMock = vi.fn();
+const probeTargetStatusMock = vi.fn();
+const listPeerDirectoryMock = vi.fn();
 
 vi.mock("@/components/AppTooltip.vue", () => ({
   default: {
@@ -42,7 +44,7 @@ vi.mock("@/domains/remote/desktopPeerSwitcher", async (importOriginal) => {
       liveStatuses: mockLiveStatuses,
       setLiveStatus: vi.fn(),
       pruneLiveStatuses: vi.fn(),
-      probeTargetStatus: vi.fn(),
+      probeTargetStatus: (...args: unknown[]) => probeTargetStatusMock(...args),
       openAddDialog: vi.fn(),
       openLocalAddresses: vi.fn(),
       openPairing: vi.fn(),
@@ -55,7 +57,7 @@ vi.mock("@/services/remotePeersApi", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    listPeerDirectory: vi.fn().mockResolvedValue({ localLabel: "Workstation", targets: [] }),
+    listPeerDirectory: (...args: unknown[]) => listPeerDirectoryMock(...args),
   };
 });
 
@@ -119,6 +121,8 @@ describe("DesktopPeerSwitcher component", () => {
     mockTargets = ref([]);
     mockLiveStatuses = ref({});
     selectMock.mockReset();
+    probeTargetStatusMock.mockReset().mockResolvedValue(undefined);
+    listPeerDirectoryMock.mockReset().mockResolvedValue({ localLabel: "Workstation", targets: [] });
     vi.stubGlobal("navigator", {
       platform: "Win32",
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
@@ -502,5 +506,114 @@ describe("DesktopPeerSwitcher component", () => {
     expect(filteredHtml).toContain("conflua.preflite.cn");
     expect(filteredHtml).not.toContain("10.126.126.5:9082");
     expect(filteredHtml).not.toContain("Office Mac");
+    expect(filteredHtml).not.toContain("peer-menu-status");
+  });
+
+  it("shows probing and hidden-offline status hints when all configured remote devices are offline", async () => {
+    const router = await makeRouter();
+    const peerA = desktopPeer({
+      targetId: "peer-a-lan",
+      label: "Lab PC",
+      mode: "lan",
+      baseUrl: "http://10.0.0.2:9082",
+      serverDeviceId: "dev-lab",
+    });
+    const peerAGate = desktopPeer({
+      targetId: "peer-a-gate",
+      label: "Lab PC",
+      mode: "gate",
+      baseUrl: "https://gate.example.com",
+      serverDeviceId: "dev-lab",
+    });
+    const peerB = desktopPeer({
+      targetId: "peer-b-gate",
+      label: "MacBook",
+      mode: "gate",
+      baseUrl: "https://gate.example.com",
+      serverDeviceId: "dev-mac",
+    });
+
+    // Empty remote list renders no status row.
+    mockTargets.value = [];
+    mockLiveStatuses.value = {};
+    const emptyApp = createSSRApp({ render: () => h(DesktopPeerSwitcher) });
+    emptyApp.use(createPinia());
+    emptyApp.use(router);
+    emptyApp.use(createAppI18n("zh-CN"));
+    expect(await renderToString(emptyApp)).not.toContain("peer-menu-status");
+
+    // All configured remote targets offline (2 distinct devices) -> shows offline count hint.
+    mockTargets.value = [peerA, peerAGate, peerB];
+    mockLiveStatuses.value = {
+      "peer-a-lan": "offline",
+      "peer-a-gate": "offline",
+      "peer-b-gate": "offline",
+    };
+    const offlineApp = createSSRApp({ render: () => h(DesktopPeerSwitcher) });
+    offlineApp.use(createPinia());
+    offlineApp.use(router);
+    offlineApp.use(createAppI18n("zh-CN"));
+    const offlineHtml = await renderToString(offlineApp);
+    expect(offlineHtml).toContain("peer-menu-status");
+    expect(offlineHtml).toContain("其他 2 台设备当前离线");
+
+    // Opening the menu sets probingMenu=true while background probes are in flight,
+    // and resets probingMenu=false once all probes settle.
+    listPeerDirectoryMock.mockResolvedValueOnce({
+      localLabel: "Workstation",
+      targets: [peerA, peerAGate, peerB],
+    });
+    const resolvers: Array<() => void> = [];
+    probeTargetStatusMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    const renderer = createRenderer({
+      patchProp: () => undefined,
+      insert: () => undefined,
+      remove: () => undefined,
+      createElement: () => ({}),
+      createText: () => ({}),
+      createComment: () => ({}),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      parentNode: () => null,
+      nextSibling: () => null,
+    });
+    const PeerMount = {
+      ...DesktopPeerSwitcher,
+      render: () => null,
+    } as unknown as typeof DesktopPeerSwitcher;
+    let exposed: InstanceType<typeof DesktopPeerSwitcher> | null = null;
+    const mountApp = renderer.createApp({
+      render: () =>
+        h(PeerMount, {
+          ref: (instance: unknown) => {
+            exposed = instance as InstanceType<typeof DesktopPeerSwitcher> | null;
+          },
+        }),
+    });
+    mountApp.provide(ssrContextKey, { modules: new Set() });
+    mountApp.use(createPinia());
+    mountApp.use(router);
+    mountApp.use(createAppI18n("zh-CN"));
+    mountApp.mount({});
+
+    exposed!.handleMenuOpenChange(true);
+    expect(exposed!.probingMenu).toBe(true);
+    expect(exposed!.hiddenOfflineDeviceCount).toBe(2);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(probeTargetStatusMock).toHaveBeenCalledTimes(3);
+    expect(exposed!.probingMenu).toBe(true);
+
+    for (const resolve of resolvers) {
+      resolve();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(exposed!.probingMenu).toBe(false);
+    mountApp.unmount();
   });
 });

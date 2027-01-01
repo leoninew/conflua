@@ -418,12 +418,13 @@ export function provideProjectShuttle(options: {
           if (current !== "checking" && (forceRefresh || !current)) {
             peerSwitcher.setLiveStatus(targetId, "online");
           }
-        } else if (forceRefresh) {
+        } else {
+          const hasAnyStatus = targetIds.some((id) => Boolean(peerSwitcher.liveStatuses.value[id]));
           const hasOnlineOrChecking = targetIds.some((id) => {
             const status = peerSwitcher.liveStatuses.value[id];
             return status === "online" || status === "checking";
           });
-          if (!hasOnlineOrChecking) {
+          if ((forceRefresh && !hasOnlineOrChecking) || !hasAnyStatus) {
             const preferredId = peer.preferredTargetId || targetIds[0]!;
             peerSwitcher.setLiveStatus(preferredId, "online");
           }

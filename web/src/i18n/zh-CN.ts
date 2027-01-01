@@ -41,6 +41,8 @@ export default {
       online: "在线",
       offline: "离线",
     },
+    checkingDevices: "正在检测其他设备…",
+    offlineDevicesHidden: "其他 {count} 台设备当前离线",
     refreshing: "正在刷新…",
     renameShort: "重命名",
     removeShort: "移除",

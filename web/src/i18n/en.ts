@@ -41,6 +41,8 @@ export default {
       online: "Online",
       offline: "Offline",
     },
+    checkingDevices: "Checking other devices…",
+    offlineDevicesHidden: "Other devices offline ({count})",
     refreshing: "Refreshing…",
     renameShort: "Rename",
     removeShort: "Remove",

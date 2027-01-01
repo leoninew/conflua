@@ -154,6 +154,20 @@
                 </DropdownMenuItem>
               </div>
             </DropdownMenuGroup>
+            <div
+              v-if="deviceGroups.length === 0 && hiddenOfflineDeviceCount > 0"
+              class="peer-menu-status"
+              role="status"
+              aria-live="polite"
+            >
+              <template v-if="probingMenu">
+                <AppSpinner class="peer-menu-status-spinner" />
+                <span>{{ t("peers.checkingDevices") }}</span>
+              </template>
+              <span v-else>{{
+                t("peers.offlineDevicesHidden", { count: hiddenOfflineDeviceCount })
+              }}</span>
+            </div>
           </div>
           <DropdownMenuSeparator class="peer-menu-separator" aria-hidden="true" />
           <div class="peer-menu-footer">
@@ -201,6 +215,7 @@
   } from "@/domains/remote/connectionsError";
   import {
     buildPeerMenuGroups,
+    countHiddenOfflinePeerDevices,
     peerModeIcon,
     type PeerMenuEndpoint,
   } from "@/domains/remote/peerMenuGroups";
@@ -243,6 +258,7 @@
   const toasts = useToastsStore();
   const connecting = ref(false);
   const menuOpen = ref(false);
+  const probingMenu = ref(false);
   const keyboardNavActive = ref(false);
   const keepAliveActive = ref(true);
   const KEYBOARD_NAV_KEYS = new Set(["ArrowUp", "ArrowDown", "Home", "End"]);
@@ -272,6 +288,9 @@
   const deviceGroups = computed(() =>
     buildPeerMenuGroups(targets.value, activePeer.value?.targetId, liveStatuses.value),
   );
+  const hiddenOfflineDeviceCount = computed(() =>
+    countHiddenOfflinePeerDevices(targets.value, activePeer.value?.targetId, liveStatuses.value),
+  );
   const controller = new AbortController();
   let listRequest: AbortController | undefined;
   let probeRequest: AbortController | undefined;
@@ -285,6 +304,9 @@
     previousFocus = null;
     keyboardNavActive.value = false;
     menuOpen.value = false;
+    probingMenu.value = false;
+    listRequest?.abort();
+    probeRequest?.abort();
   });
   watch(menuOpen, (open) => {
     if (!open) {
@@ -380,35 +402,47 @@
   async function refreshMenu(open: boolean) {
     listRequest?.abort();
     probeRequest?.abort();
+    probingMenu.value = false;
     if (!open) {
       return;
     }
-    listRequest = new AbortController();
-    const { signal } = listRequest;
+    const currentList = new AbortController();
+    listRequest = currentList;
+    const { signal } = currentList;
+    probingMenu.value = true;
     try {
       const directory = await listPeerDirectory(signal);
-      if (!signal.aborted) {
-        targets.value = directory.targets;
-        localLabel.value = directory.localLabel;
-        pruneLiveStatuses(directory.targets.map((item) => item.targetId));
-        const active = directory.targets.find(
-          (item) => item.targetId === activePeer.value?.targetId,
-        );
-        if (active) {
-          syncActiveDesktopPeer(active);
-        }
-        probeRequest = new AbortController();
-        const probeSignal = probeRequest.signal;
-        for (const item of directory.targets) {
-          if (item.status !== "revoked") {
-            void probeTargetStatus(item.targetId, probeSignal, {
-              keepOfflineWhileChecking: true,
-            });
-          }
-        }
+      if (signal.aborted || listRequest !== currentList) {
+        return;
+      }
+      targets.value = directory.targets;
+      localLabel.value = directory.localLabel;
+      pruneLiveStatuses(directory.targets.map((item) => item.targetId));
+      const active = directory.targets.find((item) => item.targetId === activePeer.value?.targetId);
+      if (active) {
+        syncActiveDesktopPeer(active);
+      }
+      const probeable = directory.targets.filter((item) => item.status !== "revoked");
+      if (probeable.length === 0) {
+        probingMenu.value = false;
+        return;
+      }
+      const currentProbe = new AbortController();
+      probeRequest = currentProbe;
+      const probeSignal = currentProbe.signal;
+      await Promise.allSettled(
+        probeable.map((item) =>
+          probeTargetStatus(item.targetId, probeSignal, {
+            keepOfflineWhileChecking: true,
+          }),
+        ),
+      );
+      if (probeRequest === currentProbe && !probeSignal.aborted) {
+        probingMenu.value = false;
       }
     } catch (error) {
-      if (!signal.aborted) {
+      if (!signal.aborted && listRequest === currentList) {
+        probingMenu.value = false;
         targets.value = [];
         toasts.error(describeApiError(error, "peers.failed"));
       }
@@ -502,7 +536,10 @@
 
   defineExpose({
     menuOpen,
+    probingMenu,
+    hiddenOfflineDeviceCount,
     keyboardNavActive,
+    handleMenuOpenChange,
     handleMenuKeydown,
     handleMenuPointerMove,
     handleOpenAutoFocus,
@@ -720,6 +757,20 @@
   }
   :global(.desktop-peer-menu .peer-live-status) {
     margin-left: auto;
+  }
+  :global(.desktop-peer-menu .peer-menu-status) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: 1.35;
+    user-select: none;
+  }
+  :global(.desktop-peer-menu .peer-menu-status-spinner) {
+    width: 12px;
+    height: 12px;
   }
   :global(.desktop-peer-menu .peer-menu-separator) {
     height: 1px;

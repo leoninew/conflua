@@ -123,3 +123,27 @@ export function buildPeerMenuGroups(
     hasActiveEndpoint: group.endpoints.some((endpoint) => endpoint.isActive),
   }));
 }
+
+export function countHiddenOfflinePeerDevices(
+  targets: readonly RemotePeerTargetView[],
+  activeTargetId: string | undefined,
+  liveStatuses: Readonly<Record<string, DeviceLiveStatus>>,
+): number {
+  const nonRevoked = targets.filter((target) => target.status !== "revoked");
+  if (nonRevoked.length === 0) {
+    return 0;
+  }
+  const allGroups = groupEndpointsByDevice<RemotePeerTargetView, RemotePeerTargetView>(nonRevoked, {
+    getServerDeviceId: (target) => target.serverDeviceId,
+    getFallbackKey: (target) => `target:${target.targetId}`,
+    getLabel: (target) => target.label,
+    toEndpoint: (target) => target,
+    getFallbackLabel: (target) => target.targetId,
+    getMode: (target) => target.mode,
+  });
+  return allGroups.filter((group) =>
+    group.endpoints.every(
+      (target) => activeTargetId !== target.targetId && liveStatuses[target.targetId] === "offline",
+    ),
+  ).length;
+}

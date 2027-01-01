@@ -784,6 +784,7 @@ describe("useProjectShuttle", () => {
 
       const dualEntry = host.shuttle.entries.value.find((e) => e.key === "device:dev-dual")!;
       expect(dualEntry).toBeDefined();
+      expect(host.peerSwitcher.liveStatuses.value["peer-dual-lan"]).toBe("online");
 
       // Case 1: LAN hangs, Gate responds authorized immediately -> adopts Gate after 400ms grace and aborts LAN
       let lanSignal: AbortSignal | undefined;

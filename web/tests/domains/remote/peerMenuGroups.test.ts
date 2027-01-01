@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildPeerMenuGroups,
+  countHiddenOfflinePeerDevices,
   formatCompactPeerAddress,
   peerModeIcon,
 } from "@/domains/remote/peerMenuGroups";
@@ -220,5 +221,59 @@ describe("peerMenuGroups", () => {
 
     const groups = buildPeerMenuGroups([a, b], undefined, {});
     expect(groups.map((g) => g.id)).toEqual(["target:t-1", "target:t-2"]);
+  });
+
+  it("counts distinct non-revoked offline devices excluding active, online, checking, and revoked entries", () => {
+    const dualLan = desktopPeer({
+      targetId: "dual-lan",
+      label: "Dual PC",
+      mode: "lan",
+      serverDeviceId: "dev-dual",
+    });
+    const dualGate = desktopPeer({
+      targetId: "dual-gate",
+      label: "Dual PC",
+      mode: "gate",
+      serverDeviceId: "dev-dual",
+    });
+    const offlineSingle = desktopPeer({
+      targetId: "sleep-gate",
+      label: "Sleep Box",
+      mode: "gate",
+      serverDeviceId: "dev-sleep",
+    });
+    const revokedOffline = desktopPeer({
+      targetId: "revoked-gate",
+      label: "Old PC",
+      mode: "gate",
+      serverDeviceId: "dev-revoked",
+      status: "revoked",
+    });
+
+    // Both endpoints of dev-dual offline + dev-sleep offline => 2 hidden offline devices (revoked ignored).
+    expect(
+      countHiddenOfflinePeerDevices([dualLan, dualGate, offlineSingle, revokedOffline], undefined, {
+        "dual-lan": "offline",
+        "dual-gate": "offline",
+        "sleep-gate": "offline",
+        "revoked-gate": "offline",
+      }),
+    ).toBe(2);
+
+    // If one endpoint of dev-dual is online (or active), only dev-sleep counts as hidden.
+    expect(
+      countHiddenOfflinePeerDevices([dualLan, dualGate, offlineSingle], undefined, {
+        "dual-lan": "offline",
+        "dual-gate": "online",
+        "sleep-gate": "offline",
+      }),
+    ).toBe(1);
+    expect(
+      countHiddenOfflinePeerDevices([dualLan, dualGate, offlineSingle], "dual-lan", {
+        "dual-lan": "offline",
+        "dual-gate": "offline",
+        "sleep-gate": "offline",
+      }),
+    ).toBe(1);
   });
 });
