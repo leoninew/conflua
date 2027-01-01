@@ -239,12 +239,12 @@ def _make_mock_lan_peer_handler(state: _MockLanPeerState) -> type[BaseHTTPReques
                 return
             if path.startswith("/lan/pairing/") and path.endswith("/claim"):
                 request_id = path.removeprefix("/lan/pairing/").removesuffix("/claim")
-                claim = self.headers.get("X-Conflua-Pairing-Claim")
+                claim_header = self.headers.get("X-Conflua-Pairing-Claim")
                 rec = state.pairings.get(request_id)
                 if rec is None or rec["status"] != "approved":
                     self._send_json({"code": "pairing_not_approved"}, status=409)
                     return
-                if rec["claimSecret"] and rec["claimSecret"] != claim:
+                if rec["claimSecret"] and rec["claimSecret"] != claim_header:
                     self._send_json({"code": "pairing_claim_mismatch"}, status=403)
                     return
                 grant_id = f"grt_{uuid4().hex[:12]}"

@@ -1267,6 +1267,10 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
         sign_calls.append(app)
         return _kw["signing_config"]
 
+    def fake_icon(_source: Path, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"icns-stub")
+
     monkeypatch.setattr(binary, "sign_macos_app_bundle", fake_sign)
     app_bundle = binary.build_tauri_package(
         repo_root=tmp_path,
@@ -1275,6 +1279,7 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
         which=lambda name, path=None: f"/tools/{name}" if name in {"pnpm", "cargo"} else None,
         system="macos",
         version=version,
+        icon_generator=fake_icon,
         macos_signing=binary.MacosSigningConfig(mode="adhoc"),
     )
     assert app_bundle == tmp_path / "dist" / "Conflua.app"
@@ -1392,6 +1397,10 @@ def test_default_rust_sidecar_builds_flat_internal_resources_and_checks_openssl(
             shell_out.write_bytes(b"rust-shell")
             shell_out.chmod(0o755)
 
+    def fake_icon(_source: Path, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"icns-stub")
+
     monkeypatch.setattr(
         binary,
         "sign_macos_app_bundle",
@@ -1405,6 +1414,7 @@ def test_default_rust_sidecar_builds_flat_internal_resources_and_checks_openssl(
         which=lambda name, path=None: f"/tools/{name}" if name == "cargo" else None,
         system="macos",
         version=version,
+        icon_generator=fake_icon,
         macos_signing=binary.MacosSigningConfig(mode="adhoc"),
     )
     assert events == [

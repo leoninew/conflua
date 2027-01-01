@@ -129,6 +129,7 @@ def _add_bound_agent(
     *,
     name: str,
     group_id: str | None = None,
+    hosting_mode: str = "managed",
 ) -> str:
     body: dict[str, object] = {"name": name}
     if group_id is not None:
@@ -147,6 +148,7 @@ def _add_bound_agent(
         member_id=member_id,
         session_id=f"sess-{uuid4().hex[:10]}",
         name=f"session-{name}",
+        hosting_mode=hosting_mode,
     )
     return member_id
 
@@ -588,8 +590,10 @@ def test_queue_list_active_delivery_pagination_and_total_messages(
     room_id, channel_id = _create_room(
         core_server, tmp_path / f"ws-queue-{uuid4().hex[:6]}", name="Queue Room"
     )
-    bot_a = _add_bound_agent(core_server, room_id, channel_id, name="BotA")
-    bot_b = _add_bound_agent(core_server, room_id, channel_id, name="BotB")
+    # Use external (pull-mode) members so the background push dispatcher never claims or
+    # overwrites these synthetic deliveries while the test asserts queue pagination.
+    bot_a = _add_bound_agent(core_server, room_id, channel_id, name="BotA", hosting_mode="external")
+    bot_b = _add_bound_agent(core_server, room_id, channel_id, name="BotB", hosting_mode="external")
 
     published: list[dict[str, Any]] = []
     for idx, target in enumerate([bot_a, bot_b, bot_a, bot_a], start=1):

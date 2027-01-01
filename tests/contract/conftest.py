@@ -336,6 +336,7 @@ class LiveServer:
         session_id: str,
         name: str = "contract-session",
         runtime: str = "codex",
+        hosting_mode: str = "managed",
     ) -> None:
         """Bind a synthetic session row directly in the isolated temp SQLite DB."""
         with sqlite3.connect(self.db_path) as connection:
@@ -350,10 +351,10 @@ class LiveServer:
             cursor = connection.execute(
                 """
                 UPDATE members
-                SET session_id = ?, presence = 'available'
+                SET session_id = ?, presence = 'available', hosting_mode = ?
                 WHERE room_id = ? AND channel_id = ? AND id = ?
                 """,
-                (session_id, room_id, channel_id, member_id),
+                (session_id, hosting_mode, room_id, channel_id, member_id),
             )
             if cursor.rowcount != 1:
                 raise AssertionError(
