@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "conflua-cli"
-version = "0.251.0"
+version = "0.280.1"
 dependencies = [
  "axum",
  "clap",
@@ -749,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "conflua-desktop"
-version = "0.251.0"
+version = "0.280.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "conflua-desktop-host"
-version = "0.251.0"
+version = "0.280.1"
 dependencies = [
  "chrono",
  "conflua-domain",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "conflua-domain"
-version = "0.251.0"
+version = "0.280.1"
 dependencies = [
  "chrono",
  "getrandom 0.2.17",
@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "conflua-http"
-version = "0.251.0"
+version = "0.280.1"
 dependencies = [
  "axum",
  "bytes",
@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "conflua-remote"
-version = "0.251.0"
+version = "0.280.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -869,7 +869,7 @@ dependencies = [
 
 [[package]]
 name = "conflua-runtimes"
-version = "0.251.0"
+version = "0.280.1"
 dependencies = [
  "chrono",
  "conflua-domain",
@@ -892,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "conflua-server"
-version = "0.251.0"
+version = "0.280.1"
 dependencies = [
  "axum",
  "clap",
@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "conflua-storage"
-version = "0.251.0"
+version = "0.280.1"
 dependencies = [
  "chrono",
  "conflua-domain",
@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "conflua-workspace"
-version = "0.251.0"
+version = "0.280.1"
 dependencies = [
  "conflua-domain",
  "serde",
