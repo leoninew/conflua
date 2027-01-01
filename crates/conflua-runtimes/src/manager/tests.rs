@@ -108,6 +108,158 @@ fn multi_runtime_skills_computes_exact_intersection_and_excludes_runtime_exclusi
     assert!(!fallback_names.contains(&"codex-only".to_string()));
 }
 
+#[test]
+fn discover_claude_plugins_prefers_directory_marketplace_live_folder_over_stale_cache() {
+    let dir = tempdir().unwrap();
+    let claude_home = dir.path().join(".claude");
+    let plugins_dir = claude_home.join("plugins");
+    fs::create_dir_all(&plugins_dir).unwrap();
+
+    // 1. Stale cache dir (0.192.4) with old specflow skill.
+    let stale_cache = plugins_dir
+        .join("cache")
+        .join("conflua-local")
+        .join("conflua")
+        .join("0.192.4");
+    write_skill(&stale_cache, "skills", "specflow", "stale cache skill");
+
+    // 2. Live directory marketplace for conflua (resolved via entryDeclarations.relativeSource).
+    let live_conflua_mp = dir.path().join("conflua-stage");
+    write_skill(
+        &live_conflua_mp.join("plugins").join("conflua"),
+        "skills",
+        "flow",
+        "live flow skill",
+    );
+
+    // 3. Live directory marketplace for dbtalk (resolved via .claude-plugin/marketplace.json).
+    let live_dbtalk_mp = dir.path().join("dbtalk-repo");
+    fs::create_dir_all(live_dbtalk_mp.join(".claude-plugin")).unwrap();
+    fs::write(
+        live_dbtalk_mp
+            .join(".claude-plugin")
+            .join("marketplace.json"),
+        serde_json::to_string(&serde_json::json!({
+            "name": "dbtalk-local",
+            "plugins": [{ "name": "dbtalk", "source": "./plugins/dbtalk" }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    write_skill(
+        &live_dbtalk_mp.join("plugins").join("dbtalk"),
+        "skills",
+        "dbtalk",
+        "live dbtalk skill",
+    );
+    let stale_dbtalk_cache = plugins_dir
+        .join("cache")
+        .join("dbtalk-local")
+        .join("dbtalk")
+        .join("0.0.1");
+    write_skill(&stale_dbtalk_cache, "skills", "legacy-db", "old dbtalk");
+
+    // 4. GitHub marketplace plugin falls back to installPath.
+    let gh_cache = plugins_dir
+        .join("cache")
+        .join("official")
+        .join("helper")
+        .join("1.0.0");
+    write_skill(&gh_cache, "skills", "gh-skill", "github cached skill");
+
+    // 5. Traversal relativeSource must fall back safely to installPath instead of escaping root.
+    let escape_cache = plugins_dir
+        .join("cache")
+        .join("conflua-local")
+        .join("escape")
+        .join("1.0.0");
+    write_skill(&escape_cache, "skills", "safe-fallback", "safe fallback");
+
+    fs::write(
+        plugins_dir.join("known_marketplaces.json"),
+        serde_json::to_string(&serde_json::json!({
+            "conflua-local": {
+                "source": { "source": "directory", "path": live_conflua_mp },
+                "installLocation": live_conflua_mp
+            },
+            "dbtalk-local": {
+                "source": { "source": "directory", "path": live_dbtalk_mp },
+                "installLocation": live_dbtalk_mp
+            },
+            "official": {
+                "source": { "source": "github", "repo": "example/official" },
+                "installLocation": plugins_dir.join("marketplaces").join("official")
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    fs::write(
+        plugins_dir.join("installed_plugins.json"),
+        serde_json::to_string(&serde_json::json!({
+            "version": 2,
+            "plugins": {
+                "conflua@conflua-local": [{
+                    "scope": "user",
+                    "installPath": stale_cache,
+                    "version": "0.192.4",
+                    "entryDeclarations": {
+                        "strict": true,
+                        "relativeSource": "./plugins/conflua"
+                    }
+                }],
+                "dbtalk@dbtalk-local": [{
+                    "scope": "user",
+                    "installPath": stale_dbtalk_cache,
+                    "version": "0.0.1"
+                }],
+                "helper@official": [{
+                    "scope": "user",
+                    "installPath": gh_cache,
+                    "version": "1.0.0"
+                }],
+                "escape@conflua-local": [{
+                    "scope": "user",
+                    "installPath": escape_cache,
+                    "version": "1.0.0",
+                    "entryDeclarations": {
+                        "relativeSource": "../../outside"
+                    }
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let names: Vec<String> = discover_claude_plugins(&claude_home)
+        .into_iter()
+        .map(|s| s.option.name)
+        .collect();
+    assert!(names.contains(&"conflua:flow".to_string()), "got {names:?}");
+    assert!(
+        !names.contains(&"conflua:specflow".to_string()),
+        "stale cache skill must not leak: {names:?}"
+    );
+    assert!(
+        names.contains(&"dbtalk:dbtalk".to_string()),
+        "got {names:?}"
+    );
+    assert!(
+        !names.contains(&"dbtalk:legacy-db".to_string()),
+        "got {names:?}"
+    );
+    assert!(
+        names.contains(&"helper:gh-skill".to_string()),
+        "got {names:?}"
+    );
+    assert!(
+        names.contains(&"escape:safe-fallback".to_string()),
+        "got {names:?}"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn create_session_for_antigravity_and_grok_uses_session_new_and_wires_runtime() {

@@ -305,9 +305,82 @@ pub(super) fn discover_antigravity_plugins(agy_home: &std::path::Path) -> Vec<Di
     out
 }
 
+fn resolve_safe_claude_relative_dir(root: &std::path::Path, rel: &str) -> Option<PathBuf> {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('\\') {
+        return None;
+    }
+    let mut out = root.to_path_buf();
+    for seg in trimmed.split(['/', '\\']) {
+        match seg {
+            "" | "." => continue,
+            ".." => return None,
+            part => {
+                if part.contains(':') {
+                    return None;
+                }
+                out.push(part);
+            }
+        }
+    }
+    Some(out)
+}
+
+fn resolve_claude_directory_plugin_dir(
+    marketplaces: &serde_json::Map<String, Value>,
+    marketplace_name: &str,
+    plugin_name: &str,
+    entry: &Value,
+) -> Option<PathBuf> {
+    let mp = marketplaces.get(marketplace_name)?.as_object()?;
+    let source = mp.get("source")?.as_object()?;
+    if source.get("source").and_then(Value::as_str) != Some("directory") {
+        return None;
+    }
+    let raw_root = mp
+        .get("installLocation")
+        .or_else(|| source.get("path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let mp_root = PathBuf::from(raw_root.strip_prefix(r"\\?\").unwrap_or(raw_root));
+    if !mp_root.is_dir() {
+        return None;
+    }
+
+    let declared_rel = entry
+        .get("entryDeclarations")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("relativeSource"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
+    let rel = declared_rel.or_else(|| {
+        let mp_manifest = mp_root.join(".claude-plugin").join("marketplace.json");
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(mp_manifest).ok()?).ok()?;
+        parsed
+            .get("plugins")?
+            .as_array()?
+            .iter()
+            .find(|p| p.get("name").and_then(Value::as_str) == Some(plugin_name))
+            .and_then(|p| p.get("source"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    })?;
+
+    let live_dir = resolve_safe_claude_relative_dir(&mp_root, &rel)?;
+    live_dir.is_dir().then_some(live_dir)
+}
+
 pub(super) fn discover_claude_plugins(claude_home: &std::path::Path) -> Vec<DiscoveredSkill> {
     let mut out = Vec::new();
-    let installed_path = claude_home.join("plugins").join("installed_plugins.json");
+    let plugins_root = claude_home.join("plugins");
+    let installed_path = plugins_root.join("installed_plugins.json");
     let Some(plugins_obj) = std::fs::read_to_string(&installed_path)
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
@@ -315,6 +388,11 @@ pub(super) fn discover_claude_plugins(claude_home: &std::path::Path) -> Vec<Disc
     else {
         return out;
     };
+    let known_marketplaces = std::fs::read_to_string(plugins_root.join("known_marketplaces.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
     let enabled_plugins = std::fs::read_to_string(claude_home.join("settings.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
@@ -329,19 +407,33 @@ pub(super) fn discover_claude_plugins(claude_home: &std::path::Path) -> Vec<Disc
         let Some(entries) = plugins_obj.get(&plugin_key).and_then(Value::as_array) else {
             continue;
         };
+        let (plugin_name, marketplace_name) = match plugin_key.split_once('@') {
+            Some((name, mp)) => (name, Some(mp)),
+            None => (plugin_key.as_str(), None),
+        };
         let install_dir = entries.iter().rev().find_map(|entry| {
+            if let Some(mp_name) = marketplace_name {
+                if let Some(live_dir) = resolve_claude_directory_plugin_dir(
+                    &known_marketplaces,
+                    mp_name,
+                    plugin_name,
+                    entry,
+                ) {
+                    return Some(live_dir);
+                }
+            }
             let p = entry
                 .get("installPath")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())?;
-            let path = PathBuf::from(p);
+            let cleaned = p.strip_prefix(r"\\?\").unwrap_or(p);
+            let path = PathBuf::from(cleaned);
             path.is_dir().then_some(path)
         });
         let Some(install_dir) = install_dir else {
             continue;
         };
-        let plugin_name = plugin_key.split('@').next().unwrap_or(&plugin_key);
         let skills_dir = install_dir.join("skills");
         if skills_dir.is_dir() {
             out.extend(qualify_plugin_skills(

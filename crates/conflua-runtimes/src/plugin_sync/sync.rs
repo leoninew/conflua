@@ -13,10 +13,11 @@ use crate::process::https_proxy_overrides;
 
 use super::host_cli::HostCli;
 use super::staging::{
-    canonical_compare_path, has_bundled_plugin, is_link_or_junction, normalize_reported_path,
-    stage_bundled_plugin, sync_directory_in_place, tree_digest, validate_conflua_marketplace,
-    AGY_PLUGIN_MANIFEST, CLAUDE_PLUGIN_MANIFEST, CLAUDE_PLUGIN_MCP, CODEX_PLUGIN_MANIFEST,
-    CODEX_PLUGIN_MCP, CONFLUA_MARKETPLACE, CONFLUA_PLUGIN_DIR,
+    canonical_compare_path, has_bundled_plugin, is_link_or_junction, join_posix_rel,
+    normalize_native_path, normalize_reported_path, stage_bundled_plugin, sync_directory_in_place,
+    tree_digest, validate_conflua_marketplace, AGY_PLUGIN_MANIFEST, CLAUDE_PLUGIN_MANIFEST,
+    CLAUDE_PLUGIN_MCP, CODEX_PLUGIN_MANIFEST, CODEX_PLUGIN_MCP, CONFLUA_MARKETPLACE,
+    CONFLUA_PLUGIN_DIR,
 };
 
 pub const DEFAULT_PLUGIN_SYNC_HOST_TIMEOUT: Duration = Duration::from_secs(45);
@@ -24,7 +25,11 @@ pub const DEFAULT_PLUGIN_SYNC_COMMAND_TIMEOUT: Duration = Duration::from_secs(8)
 
 const SELECTOR: &str = "conflua@conflua-local";
 const AGY_LOCK_RETRIES: usize = 3;
-const AGY_LOCK_TOKENS: &[&str] = &["access is denied", "being used by another process"];
+const AGY_LOCK_TOKENS: &[&str] = &[
+    "access is denied",
+    "being used by another process",
+    "in use by another process",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginSyncHost {
@@ -190,7 +195,7 @@ fn needs_mcp_spec_repair(
         return false;
     };
     if !candidate.is_absolute() {
-        return false;
+        return true;
     }
     if !candidate.is_file() {
         return true;
@@ -198,7 +203,7 @@ fn needs_mcp_spec_repair(
     args.as_deref() != Some(expected_args)
 }
 
-fn needs_same_version_mcp_repair(
+pub(crate) fn needs_same_version_mcp_repair(
     host: PluginSyncHost,
     installed: &Map<String, Value>,
     expected_command: &str,
@@ -211,7 +216,7 @@ fn needs_same_version_mcp_repair(
     else {
         return false;
     };
-    if !expected_cli.is_file() {
+    if !expected_cli.is_absolute() || !expected_cli.is_file() {
         return false;
     }
 
@@ -228,7 +233,7 @@ fn needs_same_version_mcp_repair(
                     return false;
                 };
                 if !candidate.is_absolute() {
-                    return false;
+                    return true;
                 }
                 if !candidate.is_file() {
                     return true;
@@ -244,7 +249,7 @@ fn needs_same_version_mcp_repair(
                 if !folder.is_absolute() {
                     continue;
                 }
-                if let Some(spec) = read_mcp_spec(&folder.join(CLAUDE_PLUGIN_MCP)) {
+                if let Some(spec) = read_mcp_spec(&join_posix_rel(&folder, CLAUDE_PLUGIN_MCP)) {
                     return needs_mcp_spec_repair(Some(&spec), expected_args);
                 }
             }
@@ -264,7 +269,7 @@ fn needs_same_version_mcp_repair(
             if !source_path.is_dir() {
                 return true;
             }
-            let spec = read_mcp_spec(&source_path.join(CODEX_PLUGIN_MCP));
+            let spec = read_mcp_spec(&join_posix_rel(&source_path, CODEX_PLUGIN_MCP));
             needs_mcp_spec_repair(spec.as_ref(), expected_args)
         }
         PluginSyncHost::Grok => {
@@ -277,7 +282,7 @@ fn needs_same_version_mcp_repair(
             if !install_path.is_dir() {
                 return true;
             }
-            let spec = read_mcp_spec(&install_path.join(CLAUDE_PLUGIN_MCP));
+            let spec = read_mcp_spec(&join_posix_rel(&install_path, CLAUDE_PLUGIN_MCP));
             needs_mcp_spec_repair(spec.as_ref(), expected_args)
         }
         PluginSyncHost::Agy => false,
@@ -321,7 +326,7 @@ fn needs_same_version_content_repair(
         return false;
     }
     let installed_skills = installed_dir.join("skills");
-    let bundled_skills = resources.join(CONFLUA_PLUGIN_DIR).join("skills");
+    let bundled_skills = join_posix_rel(resources, CONFLUA_PLUGIN_DIR).join("skills");
     if is_link_or_junction(&installed_skills)
         || !installed_skills.is_dir()
         || !bundled_skills.is_dir()
@@ -536,8 +541,9 @@ fn codex_install(host: &HostCli, stage: &Path, enabled: Option<bool>) -> Result<
             .collect(),
     )?;
 
+    let stage = normalize_native_path(stage);
     let stage_str = stage.to_string_lossy().into_owned();
-    let stage_cmp = canonical_compare_path(stage);
+    let stage_cmp = canonical_compare_path(&stage);
 
     if let Some(reg) = registration {
         let Some(old_stage) = normalize_reported_path(reg.get("root")) else {
@@ -582,7 +588,7 @@ fn validate_agy_in_place_target(installed: Option<&Map<String, Value>>) -> Optio
     if is_link_or_junction(&target) || !target.is_dir() {
         return None;
     }
-    let manifest_path = target.join(AGY_PLUGIN_MANIFEST);
+    let manifest_path = join_posix_rel(&target, AGY_PLUGIN_MANIFEST);
     let manifest_parent = manifest_path.parent()?;
     if is_link_or_junction(manifest_parent)
         || is_link_or_junction(&manifest_path)
@@ -598,7 +604,7 @@ fn validate_agy_in_place_target(installed: Option<&Map<String, Value>>) -> Optio
     Some(target)
 }
 
-fn is_agy_windows_lock_error(error: &str, is_windows: bool) -> bool {
+pub(crate) fn is_agy_windows_lock_error(error: &str, is_windows: bool) -> bool {
     if !is_windows {
         return false;
     }
@@ -618,21 +624,24 @@ pub(crate) fn agy_install_with_platform(
     enabled: Option<bool>,
     is_windows: bool,
 ) -> Result<(), String> {
+    let plugin = normalize_native_path(plugin);
     let plugin_str = plugin.to_string_lossy().into_owned();
     host.run(&["plugin", "validate", &plugin_str])?;
 
     let mut last_lock_error: Option<String> = None;
     for attempt in 0..=AGY_LOCK_RETRIES {
-        match host.run(&["plugin", "install", &plugin_str]) {
+        match host.run_detailed(&["plugin", "install", &plugin_str]) {
             Ok(_) => {
                 last_lock_error = None;
                 break;
             }
             Err(err) => {
-                if !is_agy_windows_lock_error(&err, is_windows) {
-                    return Err(err);
+                let is_lock = is_agy_windows_lock_error(&err.message, is_windows)
+                    || is_agy_windows_lock_error(&err.raw_output, is_windows);
+                if !is_lock {
+                    return Err(err.message);
                 }
-                last_lock_error = Some(err);
+                last_lock_error = Some(err.message);
                 if attempt < AGY_LOCK_RETRIES {
                     let delay = Duration::from_millis(250 * (attempt as u64 + 1));
                     if has_agy_retry_budget(host, delay) {
@@ -653,7 +662,7 @@ pub(crate) fn agy_install_with_platform(
             target = %target.display(),
             "agy plugin install hit a Windows directory lock; syncing in place"
         );
-        sync_directory_in_place(plugin, &target)?;
+        sync_directory_in_place(&plugin, &target)?;
     }
 
     if let Some(expected_enabled) = enabled {
@@ -687,8 +696,9 @@ fn claude_install(
             .collect(),
     )?;
 
+    let stage = normalize_native_path(stage);
     let stage_str = stage.to_string_lossy().into_owned();
-    let stage_cmp = canonical_compare_path(stage);
+    let stage_cmp = canonical_compare_path(&stage);
     let mut old_stage_cmp: Option<PathBuf> = None;
 
     if let Some(reg) = registration {
@@ -744,8 +754,9 @@ fn grok_install(
     same_version_repair: bool,
     enabled: Option<bool>,
 ) -> Result<(), String> {
+    let plugin = normalize_native_path(plugin);
     let plugin_str = plugin.to_string_lossy().into_owned();
-    let plugin_cmp = canonical_compare_path(plugin);
+    let plugin_cmp = canonical_compare_path(&plugin);
     host.run(&["plugin", "validate", &plugin_str])?;
 
     if let Some(inst) = installed {
@@ -779,9 +790,10 @@ pub(crate) fn sync_host_with_cli(
     mcp_command: &str,
     mcp_args: &[String],
 ) -> Result<(), String> {
-    let manifest_path = resources
-        .join(CONFLUA_PLUGIN_DIR)
-        .join(host.host.manifest_rel_path());
+    let manifest_path = join_posix_rel(
+        &join_posix_rel(resources, CONFLUA_PLUGIN_DIR),
+        host.host.manifest_rel_path(),
+    );
     let manifest_raw = fs::read(&manifest_path)
         .map_err(|err| format!("read bundled manifest {}: {err}", manifest_path.display()))?;
     let manifest_val: Value = serde_json::from_slice(&manifest_raw)
@@ -877,6 +889,8 @@ pub(crate) fn sync_host_with_cli(
         None => stage_bundled_plugin(resources, stage_root, mcp_command, mcp_args, &bundled)?,
     };
 
+    let staged_plugin_dir = join_posix_rel(&stage, CONFLUA_PLUGIN_DIR);
+
     match host.host {
         PluginSyncHost::Codex => codex_install(host, &stage, enabled)?,
         PluginSyncHost::Claude => claude_install(
@@ -888,14 +902,14 @@ pub(crate) fn sync_host_with_cli(
         )?,
         PluginSyncHost::Grok => grok_install(
             host,
-            &stage.join(CONFLUA_PLUGIN_DIR),
+            &staged_plugin_dir,
             installed.as_ref(),
             same_version_repair,
             enabled,
         )?,
         PluginSyncHost::Agy => agy_install_with_platform(
             host,
-            &stage.join(CONFLUA_PLUGIN_DIR),
+            &staged_plugin_dir,
             installed.as_ref(),
             enabled,
             cfg!(windows),
@@ -905,7 +919,7 @@ pub(crate) fn sync_host_with_cli(
     let refreshed = installed_plugin(host)?;
     if host.host == PluginSyncHost::Grok {
         if let Some(ref inst) = refreshed {
-            let expected_plugin = canonical_compare_path(&stage.join(CONFLUA_PLUGIN_DIR));
+            let expected_plugin = canonical_compare_path(&staged_plugin_dir);
             let confirmed_source = normalize_reported_path(inst.get("source"))
                 .map(|p| canonical_compare_path(&p))
                 .is_some_and(|p| p == expected_plugin);

@@ -22,6 +22,23 @@ pub const CONFLUA_PLUGIN_MCP_FILES: &[&str] = &[CLAUDE_PLUGIN_MCP, CODEX_PLUGIN_
 
 const WINDOWS_LOCK_RETRIES: usize = 5;
 
+/// Normalize path separators to the current platform's native separator without touching
+/// symlinks on disk (critical on Windows where mixing `\` and `/` breaks external CLIs such as
+/// `grok plugin install`, which treats `/` as GitHub `owner/repo` shorthand).
+pub(crate) fn normalize_native_path(path: &Path) -> PathBuf {
+    path.components().collect()
+}
+
+/// Join a POSIX-style relative path (using `/` separators) onto `base` using native OS path
+/// separators.
+pub(crate) fn join_posix_rel(base: &Path, rel: &str) -> PathBuf {
+    let mut out = normalize_native_path(base);
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        out.push(part);
+    }
+    out
+}
+
 /// Strip Windows verbatim `\\?\` prefix when normalizing paths reported by host CLIs.
 pub(crate) fn normalize_reported_path(value: Option<&Value>) -> Option<PathBuf> {
     let text = value?.as_str()?.trim();
@@ -29,7 +46,7 @@ pub(crate) fn normalize_reported_path(value: Option<&Value>) -> Option<PathBuf> 
         return None;
     }
     let stripped = text.strip_prefix(r"\\?\").unwrap_or(text);
-    Some(PathBuf::from(stripped))
+    Some(normalize_native_path(Path::new(stripped)))
 }
 
 /// Normalize a path for reliable cross-platform equality checks (resolving symlinks when present
@@ -63,8 +80,39 @@ pub(crate) fn is_link_or_junction(path: &Path) -> bool {
     false
 }
 
+/// If `exe` is a direct Cargo dev binary under `<repo>/target/<profile>/<bin>` or
+/// `<repo>/target/<triple>/<profile>/<bin>` (excluding `target/<profile>/deps/*` test binaries
+/// so unit tests stay hermetic), return `<repo>` when it contains a valid bundled plugin.
+fn resolve_cargo_dev_repo_root(exe: &Path) -> Option<PathBuf> {
+    let profile_dir = exe.parent()?;
+    let profile_name = profile_dir.file_name()?.to_str()?;
+    if !matches!(profile_name, "debug" | "release") {
+        return None;
+    }
+    let parent = profile_dir.parent()?;
+    let target_dir = if parent.file_name().and_then(|n| n.to_str()) == Some("target") {
+        parent
+    } else if parent
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        == Some("target")
+    {
+        parent.parent()?
+    } else {
+        return None;
+    };
+    let repo_root = target_dir.parent()?;
+    if repo_root.join("Cargo.toml").is_file() && has_bundled_plugin(repo_root) {
+        Some(repo_root.to_path_buf())
+    } else {
+        None
+    }
+}
+
 /// Resolve the bundled `plugins/conflua` resources root (packaged `_internal/resources` first,
-/// then optional dev repository root fallback).
+/// then optional dev repository root fallback, then Cargo dev binary `<repo>/target/<profile>`
+/// ancestor fallback).
 pub fn resolve_bundled_resources_root(
     exe_path: Option<&Path>,
     repo_root: Option<&Path>,
@@ -90,6 +138,11 @@ pub fn resolve_bundled_resources_root(
     if let Some(root) = repo_root {
         if root.join("plugins").join("conflua").is_dir() {
             return Some(root.to_path_buf());
+        }
+    }
+    if let Some(exe) = exe_path {
+        if let Some(dev_root) = resolve_cargo_dev_repo_root(exe) {
+            return Some(dev_root);
         }
     }
     None
@@ -145,7 +198,7 @@ pub fn validate_conflua_marketplace(root: &Path, claude: bool) -> Result<(), Str
     } else {
         CONFLUA_MARKETPLACE_FILE
     };
-    let path = root.join(rel);
+    let path = join_posix_rel(root, rel);
     let raw = fs::read(&path)
         .map_err(|err| format!("failed to read marketplace {}: {err}", path.display()))?;
     let marketplace: Value = serde_json::from_slice(&raw)
@@ -211,7 +264,7 @@ pub fn validate_conflua_marketplace(root: &Path, claude: bool) -> Result<(), Str
 
 /// Return `true` when `resources` contains the bundled plugin and both valid marketplace manifests.
 pub fn has_bundled_plugin(resources: &Path) -> bool {
-    if !resources.join(CONFLUA_PLUGIN_DIR).is_dir() {
+    if !join_posix_rel(resources, CONFLUA_PLUGIN_DIR).is_dir() {
         return false;
     }
     validate_conflua_marketplace(resources, false).is_ok()
@@ -282,21 +335,21 @@ pub fn stage_bundled_plugin(
     mcp_args: &[String],
     version: &str,
 ) -> Result<PathBuf, String> {
-    let plugin_src = resources.join(CONFLUA_PLUGIN_DIR);
+    let plugin_src = join_posix_rel(resources, CONFLUA_PLUGIN_DIR);
     let content_digest = tree_digest(&plugin_src)
         .map_err(|err| format!("hash bundled plugin {}: {err}", plugin_src.display()))?;
     let fingerprint_json = serde_json::to_string(&(mcp_command, mcp_args, content_digest))
         .map_err(|err| format!("serialize stage fingerprint: {err}"))?;
     let digest = hex::encode(Sha256::digest(fingerprint_json.as_bytes()));
     let location = &digest[..24];
-    let abs_stage_root = if stage_root.is_absolute() {
+    let abs_stage_root = normalize_native_path(&if stage_root.is_absolute() {
         stage_root.to_path_buf()
     } else {
         std::env::current_dir()
             .map_err(|err| format!("resolve current dir: {err}"))?
             .join(stage_root)
-    };
-    let target = abs_stage_root.join(format!("{version}-{location}-v6"));
+    });
+    let target = normalize_native_path(&abs_stage_root.join(format!("{version}-{location}-v6")));
 
     fs::create_dir_all(&abs_stage_root)
         .map_err(|err| format!("create stage root {}: {err}", abs_stage_root.display()))?;
@@ -309,11 +362,11 @@ pub fn stage_bundled_plugin(
     let tmp_dir = abs_stage_root.join(format!(".stage-tmp-{}", new_tsid()));
     let res = (|| -> Result<PathBuf, String> {
         let stage = tmp_dir.join("marketplace");
-        let plugin_dest = stage.join(CONFLUA_PLUGIN_DIR);
+        let plugin_dest = join_posix_rel(&stage, CONFLUA_PLUGIN_DIR);
         copy_tree_filtered(&plugin_src, &plugin_dest)?;
 
         for relative_mcp in CONFLUA_PLUGIN_MCP_FILES {
-            let config_file = plugin_dest.join(relative_mcp);
+            let config_file = join_posix_rel(&plugin_dest, relative_mcp);
             let raw = fs::read(&config_file)
                 .map_err(|err| format!("read plugin MCP {}: {err}", config_file.display()))?;
             let mut config: Value = serde_json::from_slice(&raw)
@@ -342,12 +395,12 @@ pub fn stage_bundled_plugin(
         }
 
         for relative in [CONFLUA_MARKETPLACE_FILE, CLAUDE_MARKETPLACE_FILE] {
-            let dest = stage.join(relative);
+            let dest = join_posix_rel(&stage, relative);
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|err| format!("create marketplace dir {}: {err}", parent.display()))?;
             }
-            fs::copy(resources.join(relative), &dest)
+            fs::copy(join_posix_rel(resources, relative), &dest)
                 .map_err(|err| format!("copy marketplace {}: {err}", dest.display()))?;
         }
 

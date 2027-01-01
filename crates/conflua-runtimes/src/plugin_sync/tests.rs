@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use tempfile::tempdir;
 
 use super::host_cli::summarize_output;
+use super::staging::{join_posix_rel, normalize_native_path};
+use super::sync::{is_agy_windows_lock_error, needs_same_version_mcp_repair};
 use super::*;
 use crate::traits::SkillOption;
 
@@ -235,6 +237,114 @@ fn resolves_bundled_plugin_and_marketplaces_from_packaged_or_repo_root() {
     let macos_manifests = resolve_bundled_marketplace_manifests(Some(&macos_exe), Some(&repo_root));
     assert_eq!(macos_manifests.len(), 1);
     assert!(macos_manifests[0].ends_with(".claude-plugin/marketplace.json"));
+
+    // Cargo dev binary under `<repo>/target/debug/<bin>` resolves repo root even when cwd is a subdir,
+    // while test binaries under `<repo>/target/debug/deps/<bin>` stay isolated.
+    let dev_repo = dir.path().join("dev-repo");
+    write_bundled_resources(&dev_repo, "0.280.1", "dev-body");
+    fs::write(dev_repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+    let dev_subdir = dev_repo.join("desktop");
+    fs::create_dir_all(&dev_subdir).unwrap();
+    let dev_exe = dev_repo.join("target").join("debug").join("conflua-server");
+    let test_exe = dev_repo
+        .join("target")
+        .join("debug")
+        .join("deps")
+        .join("conflua_runtimes-1234");
+    assert_eq!(
+        resolve_bundled_resources_root(Some(&dev_exe), Some(&dev_subdir)),
+        Some(dev_repo.clone())
+    );
+    assert_eq!(
+        resolve_bundled_resources_root(Some(&test_exe), Some(&dev_subdir)),
+        None
+    );
+}
+
+#[test]
+fn native_path_joining_and_windows_agy_lock_and_bare_mcp_repair_work_cross_platform() {
+    // 1. join_posix_rel & normalize_native_path emit native separators without mixed slashes on Windows.
+    let dir = tempdir().unwrap();
+    let mixed_stage = dir.path().join("plugin-stage/0.280.1-abc-v6");
+    let joined = join_posix_rel(&mixed_stage, CONFLUA_PLUGIN_DIR);
+    assert!(joined.ends_with(Path::new("plugins").join("conflua")));
+    let normalized = normalize_native_path(&mixed_stage);
+    #[cfg(windows)]
+    {
+        assert!(
+            !joined.to_string_lossy().contains('/'),
+            "Windows plugin path must not contain forward slashes: {}",
+            joined.display()
+        );
+        assert!(
+            !normalized.to_string_lossy().contains('/'),
+            "Windows stage path must not contain forward slashes: {}",
+            normalized.display()
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        assert!(!normalized.as_os_str().is_empty());
+    }
+
+    // 2. Real agy lock message (even truncated before trailing "Access is denied") triggers Windows lock fallback.
+    let real_agy_truncated = "plugin install C:\\Users\\leon\\.conflua\\plugin-stage\\0.280.1\\plugins\\conflua exited with status 1: Error: plugin is in use by another process: another Antigravity process (another agy session, the Antigravity Hub, or the remote-control daemon) is running it; close it and retry: failed to copy plugin: moving the installed plugin C:\\User...";
+    assert!(is_agy_windows_lock_error(real_agy_truncated, true));
+    assert!(!is_agy_windows_lock_error(real_agy_truncated, false));
+    assert!(is_agy_windows_lock_error(
+        "rename failed: Access is denied.",
+        true
+    ));
+    assert!(!is_agy_windows_lock_error("invalid plugin manifest", true));
+
+    // 3. Claude bare "conflua" command triggers same-version repair when an absolute CLI exists,
+    //    then stays read-only once pointing to an existing absolute CLI with matching args.
+    let existing_cli = dir.path().join("conflua-cli.exe");
+    fs::write(&existing_cli, b"cli").unwrap();
+    let expected_cmd = existing_cli.to_string_lossy().into_owned();
+    let expected_args = vec!["mcp".to_string()];
+
+    let claude_bare = json!({
+        "id": "conflua@conflua-local",
+        "scope": "user",
+        "version": "0.192.4",
+        "folderVersion": "0.280.1",
+        "enabled": true,
+        "mcpServers": {
+            "conflua": { "command": "conflua", "args": ["mcp"] }
+        }
+    });
+    assert!(needs_same_version_mcp_repair(
+        PluginSyncHost::Claude,
+        claude_bare.as_object().unwrap(),
+        &expected_cmd,
+        &expected_args,
+    ));
+
+    // Bare expected_command ("conflua") must NOT trigger repair loop.
+    assert!(!needs_same_version_mcp_repair(
+        PluginSyncHost::Claude,
+        claude_bare.as_object().unwrap(),
+        "conflua",
+        &expected_args,
+    ));
+
+    let claude_staged = json!({
+        "id": "conflua@conflua-local",
+        "scope": "user",
+        "version": "0.280.1",
+        "folderVersion": "0.280.1",
+        "enabled": true,
+        "mcpServers": {
+            "conflua": { "command": expected_cmd, "args": ["mcp"] }
+        }
+    });
+    assert!(!needs_same_version_mcp_repair(
+        PluginSyncHost::Claude,
+        claude_staged.as_object().unwrap(),
+        &expected_cmd,
+        &expected_args,
+    ));
 }
 
 #[test]
@@ -596,7 +706,12 @@ if args[:2] == ["plugin", "validate"]:
 elif args[:2] == ["plugin", "install"]:
     state["installAttempts"] += 1
     state_path.write_text(json.dumps(state))
-    sys.stderr.write("Access is denied (os error 5)\n")
+    sys.stderr.write(
+        "Error: plugin is in use by another process: another Antigravity process "
+        "(another agy session, the Antigravity Hub, or the remote-control daemon) "
+        "is running it; close it and retry: failed to copy plugin: moving the installed "
+        "plugin " + ("x" * 200) + " aside: rename failed: Access is denied (os error 5)\n"
+    )
     sys.exit(1)
 elif args == ["plugin", "list", "--json"]:
     m = json.loads((dest / ".antigravity-plugin" / "plugin.json").read_text())
@@ -639,7 +754,7 @@ else:
             false,
         )
         .unwrap_err();
-        assert!(err.contains("Access is denied"));
+        assert!(err.contains("plugin is in use by another process"));
 
         // Windows mode retries then falls back to safe in-place sync and restores disabled state.
         agy_install_with_platform(

@@ -45,6 +45,21 @@ pub(crate) fn summarize_output(stderr: &str, stdout: &str) -> String {
 }
 
 #[derive(Debug, Clone)]
+pub(crate) struct HostCliFailure {
+    pub message: String,
+    pub raw_output: String,
+}
+
+impl HostCliFailure {
+    fn from_message(message: String) -> Self {
+        Self {
+            raw_output: message.clone(),
+            message,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct HostCli {
     pub host: PluginSyncHost,
     pub executable: String,
@@ -121,11 +136,30 @@ impl HostCli {
         self.run_with_reserve(args, Duration::ZERO)
     }
 
+    pub(crate) fn run_detailed(&self, args: &[&str]) -> Result<String, HostCliFailure> {
+        self.run_with_reserve_detailed(args, Duration::ZERO)
+    }
+
     pub fn run_with_reserve(&self, args: &[&str], reserve: Duration) -> Result<String, String> {
-        let timeout = self.timeout(reserve)?;
-        let argv = self.build_command(args)?;
+        self.run_with_reserve_detailed(args, reserve)
+            .map_err(|err| err.message)
+    }
+
+    pub(crate) fn run_with_reserve_detailed(
+        &self,
+        args: &[&str],
+        reserve: Duration,
+    ) -> Result<String, HostCliFailure> {
+        let timeout = self
+            .timeout(reserve)
+            .map_err(HostCliFailure::from_message)?;
+        let argv = self
+            .build_command(args)
+            .map_err(HostCliFailure::from_message)?;
         let Some((program, rest)) = argv.split_first() else {
-            return Err("empty host CLI command".into());
+            return Err(HostCliFailure::from_message(
+                "empty host CLI command".into(),
+            ));
         };
         let env = self.merged_env();
 
@@ -138,9 +172,9 @@ impl HostCli {
         apply_clean_std_env(&mut cmd, &env);
         configure_process_group(&mut cmd);
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|err| format!("spawn {} failed: {err}", self.host.as_str()))?;
+        let mut child = cmd.spawn().map_err(|err| {
+            HostCliFailure::from_message(format!("spawn {} failed: {err}", self.host.as_str()))
+        })?;
         let pid = child.id();
 
         let stdout_pipe = child.stdout.take();
@@ -172,12 +206,12 @@ impl HostCli {
                         let _ = child.wait();
                         let _ = stdout_handle.join();
                         let _ = stderr_handle.join();
-                        return Err(format!(
+                        return Err(HostCliFailure::from_message(format!(
                             "{} {} timed out after {:.1}s",
                             self.host.as_str(),
                             args.iter().take(3).copied().collect::<Vec<_>>().join(" "),
                             timeout.as_secs_f64()
-                        ));
+                        )));
                     }
                     thread::sleep(Duration::from_millis(15));
                 }
@@ -187,7 +221,10 @@ impl HostCli {
                     let _ = child.wait();
                     let _ = stdout_handle.join();
                     let _ = stderr_handle.join();
-                    return Err(format!("wait {} failed: {err}", self.host.as_str()));
+                    return Err(HostCliFailure::from_message(format!(
+                        "wait {} failed: {err}",
+                        self.host.as_str()
+                    )));
                 }
             }
         };
@@ -204,7 +241,17 @@ impl HostCli {
                 message.push_str(": ");
                 message.push_str(&detail);
             }
-            return Err(message);
+            let raw_output = if stderr.is_empty() {
+                stdout
+            } else if stdout.is_empty() {
+                stderr
+            } else {
+                format!("{stderr}\n{stdout}")
+            };
+            return Err(HostCliFailure {
+                message,
+                raw_output,
+            });
         }
         Ok(stdout)
     }
