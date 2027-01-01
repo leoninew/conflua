@@ -491,7 +491,7 @@ export function openContextMenuFromEvent(
     x: event.clientX,
     y: event.clientY,
     source: "pointer",
-    targetEl: options.targetEl ?? fallbackTarget,
+    targetEl: options.targetEl === undefined ? fallbackTarget : options.targetEl,
   });
 }
 
@@ -564,7 +564,7 @@ export function openContextMenuFromKeyboard(
     x,
     y,
     source: "keyboard",
-    targetEl: anchorEl,
+    targetEl: options.targetEl === undefined ? fallbackTarget : options.targetEl,
     restoreFocusEl: options.restoreFocusEl ?? (isFocusableElementLike(anchorEl) ? anchorEl : null),
   });
 }

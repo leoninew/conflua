@@ -313,7 +313,11 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
   }
 
   function onViewportPointerDownCapture(event: PointerEvent): void {
-    if (event.pointerType !== "touch" || !hasRenderableDag.value) {
+    if (
+      event.pointerType !== "touch" ||
+      (typeof event.button === "number" && event.button > 0) ||
+      !hasRenderableDag.value
+    ) {
       return;
     }
     if (event.target instanceof Element && event.target.closest(".task-dag-controls")) {

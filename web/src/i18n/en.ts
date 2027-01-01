@@ -219,6 +219,12 @@ export default {
       "Delete “{title}”? Its subtasks move up one level and its dependency links are removed.",
     loadError: "Could not load channel tasks.",
     writeError: "Could not save this change. Check the current task and its relationships.",
+    viewDetails: "View details",
+    changeStatusAction: "Change status",
+    copyId: "Copy task ID",
+    idCopied: "Copied T{seq}",
+    openSourceMessage: "Locate source message #{seq}",
+    dagCanvasActions: "Canvas actions",
     states: {
       todo: "To do",
       in_progress: "In progress",

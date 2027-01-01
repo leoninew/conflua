@@ -466,10 +466,12 @@
             :write-error="tasks.taskDialog.value ? undefined : tasks.taskWriteError.value"
             @select="tasks.selectTask"
             @refresh="tasks.refreshTasks"
+            @create="tasks.openTaskDialog({ kind: 'create' })"
             @add-subtask="tasks.addSubtask"
             @edit="tasks.editTask"
             @delete="tasks.confirmTaskDelete"
             @update-status="tasks.changeTaskStatus"
+            @open-source-message="openSourceMessage"
           />
         </TabsContent>
         <TabsContent v-if="mobile" value="files" class="conversation-tab-content">

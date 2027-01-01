@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toRaw } from "vue";
 
 import {
   CONTEXT_MENU_TARGET_CLASS,
@@ -476,5 +477,87 @@ describe("contextMenu service", () => {
       detail: { originalEvent: { target: hostTarget } },
     } as unknown as Event;
     expect(isInteractionInContextMenuHost(interactOutsideEvent)).toBe(true);
+  });
+
+  it("preserves explicit targetEl: null without falling back to event.currentTarget", () => {
+    const classAdd = vi.fn();
+    const classRemove = vi.fn();
+    const currentTarget = {
+      classList: { add: classAdd, remove: classRemove },
+      getBoundingClientRect: () => ({
+        left: 10,
+        top: 20,
+        right: 310,
+        bottom: 220,
+        width: 300,
+        height: 200,
+      }),
+    } as unknown as HTMLElement;
+    const menu = useContextMenu();
+
+    // Pointer open with explicit null keeps targetEl null and never highlights currentTarget
+    expect(
+      openContextMenuFromEvent(
+        {
+          clientX: 120,
+          clientY: 140,
+          currentTarget,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        },
+        {
+          targetEl: null,
+          items: [{ id: "fit", label: "Fit view", onSelect: vi.fn() }],
+        },
+      ),
+    ).toBe(true);
+    expect(menu.state.targetEl).toBeNull();
+    expect(classAdd).not.toHaveBeenCalled();
+
+    // Keyboard open with explicit null still anchors coordinates to currentTarget without highlighting it
+    expect(
+      openContextMenuFromKeyboard(
+        {
+          key: "ContextMenu",
+          code: "ContextMenu",
+          shiftKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          isComposing: false,
+          keyCode: 0,
+          currentTarget,
+          target: currentTarget,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        },
+        {
+          targetEl: null,
+          items: [{ id: "fit", label: "Fit view", onSelect: vi.fn() }],
+        },
+      ),
+    ).toBe(true);
+    expect(menu.state.targetEl).toBeNull();
+    expect(menu.state.x).toBe(34);
+    expect(menu.state.y).toBe(48);
+    expect(classAdd).not.toHaveBeenCalled();
+
+    // Omitting targetEl still falls back to currentTarget and applies highlight
+    expect(
+      openContextMenuFromEvent(
+        {
+          clientX: 120,
+          clientY: 140,
+          currentTarget,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        },
+        {
+          items: [{ id: "fit", label: "Fit view", onSelect: vi.fn() }],
+        },
+      ),
+    ).toBe(true);
+    expect(toRaw(menu.state.targetEl)).toBe(currentTarget);
+    expect(classAdd).toHaveBeenCalledWith(CONTEXT_MENU_TARGET_CLASS);
   });
 });

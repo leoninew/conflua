@@ -213,6 +213,12 @@ export default {
     deletePrompt: "确定删除「{title}」？其直接子任务将上移一级，与该任务相连的依赖关系将移除。",
     loadError: "无法加载频道任务。",
     writeError: "无法保存本次变更，请检查任务当前状态和关联关系。",
+    viewDetails: "查看详情",
+    changeStatusAction: "修改状态",
+    copyId: "复制任务编号",
+    idCopied: "已复制 T{seq}",
+    openSourceMessage: "定位来源消息 #{seq}",
+    dagCanvasActions: "画布操作",
     states: {
       todo: "待办",
       in_progress: "进行中",
