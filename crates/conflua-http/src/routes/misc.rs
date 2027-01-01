@@ -24,8 +24,8 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use crate::error::{
-    deserialize_some, get_req_id, validate_caller_session, workspace_error_response, AppError,
-    AppResult, JsonBody, QueryParams, RequestId,
+    deserialize_some, get_req_id, validate_caller_room_session_any, validate_caller_session,
+    workspace_error_response, AppError, AppResult, JsonBody, QueryParams, RequestId,
 };
 use crate::state::AppState;
 
@@ -668,7 +668,7 @@ async fn upload_image(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+    validate_caller_room_session_any(&state, &headers, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     ch.require_active()

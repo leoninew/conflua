@@ -30,7 +30,7 @@
         <AppIcon name="reply" />
         <span>
           {{ t("composer.replyTo") }}
-          <strong>{{ displayMemberName(replyToMember, replyTo.senderId) }}</strong>
+          <strong>{{ replyToSenderName }}</strong>
           · {{ messageText(replyTo.content, replyTo.capabilities) }}
         </span>
         <button
@@ -550,6 +550,11 @@
   const replyToMember = computed(() =>
     props.members.find((member) => member.id === props.replyTo?.senderId),
   );
+  const replyToSenderName = computed(() =>
+    props.replyTo
+      ? displayMemberName(replyToMember.value, props.replyTo.senderName || props.replyTo.senderId)
+      : "",
+  );
   const expanded = ref(false);
   const isCollapsed = computed(() => props.collapsible && !expanded.value);
   const isExpandedCollapsible = computed(() => props.collapsible && expanded.value);
@@ -563,9 +568,7 @@
     resolveCollapsedComposerSummary({
       content: content.value,
       capabilities: draft.value.capabilities,
-      replyToSenderName: props.replyTo
-        ? displayMemberName(replyToMember.value, props.replyTo.senderId)
-        : undefined,
+      replyToSenderName: props.replyTo ? replyToSenderName.value : undefined,
       recipientNames: selectedRecipientNames.value,
     }),
   );

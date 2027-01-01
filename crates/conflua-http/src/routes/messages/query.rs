@@ -4,14 +4,13 @@ use axum::response::IntoResponse;
 use axum::Json;
 use chrono::Utc;
 use conflua_domain::domain_error::DomainError;
-use conflua_domain::models::MemberKind;
 use conflua_storage::{MessageFilter, MessageSearchFilter};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::error::{
-    get_req_id, project_message_images, project_messages_images, validate_caller_session, AppError,
-    AppResult, ImagePathMode, JsonBody, RequestId,
+    get_req_id, normalize_source_channel_id, project_message_images, project_messages_images,
+    validate_caller_session, AppError, AppResult, ImagePathMode, JsonBody, RequestId,
 };
 use crate::state::AppState;
 
@@ -367,22 +366,40 @@ pub(super) async fn message_updates(
     Ok(Json(messages).into_response())
 }
 
+fn parse_source_channel_query(raw_qs: Option<&str>) -> Result<Option<String>, DomainError> {
+    let mut found: Option<String> = None;
+    for (k, v) in url::form_urlencoded::parse(raw_qs.unwrap_or("").as_bytes()) {
+        if k == "sourceChannelId" || k == "source_channel_id" {
+            let normalized = normalize_source_channel_id(Some(v.as_ref()))?
+                .ok_or_else(|| validation_error("Validation error"))?;
+            if let Some(ref prev) = found {
+                if prev != &normalized {
+                    return Err(validation_error("Validation error"));
+                }
+            } else {
+                found = Some(normalized);
+            }
+        }
+    }
+    Ok(found)
+}
+
 async fn get_publication_internal(
     state: AppState,
     channel_id: String,
     member_id: Option<String>,
     publication_id: String,
+    raw_qs: Option<String>,
     headers: HeaderMap,
     rid: String,
 ) -> AppResult {
     let image_mode =
         ImagePathMode::from_headers(&headers).map_err(|e| AppError::new(e, rid.clone()))?;
+    let source_channel_id =
+        parse_source_channel_query(raw_qs.as_deref()).map_err(|e| AppError::new(e, rid.clone()))?;
     let ch = state
         .storage
         .get_channel(&channel_id)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
-    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let members = state
@@ -390,31 +407,19 @@ async fn get_publication_internal(
         .list_members(&ch.room_id, &ch.id, false)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let publisher_id = match member_id {
-        Some(mid) => members
-            .into_iter()
-            .find(|m| m.id == mid)
-            .map(|m| m.id)
-            .ok_or_else(|| {
-                AppError::new(
-                    DomainError::not_found("member_not_found", "聊天室成员不存在"),
-                    rid.clone(),
-                )
-            })?,
-        None => members
-            .into_iter()
-            .find(|m| m.kind == MemberKind::Human)
-            .map(|m| m.id)
-            .ok_or_else(|| {
-                AppError::new(
-                    DomainError::not_found("member_not_found", "聊天室成员不存在"),
-                    rid.clone(),
-                )
-            })?,
-    };
+    let (_sender_channel_id, _sender_channel_name, sender) = resolve_message_sender(
+        &state,
+        &headers,
+        &ch,
+        &members,
+        member_id.as_deref(),
+        source_channel_id.as_deref(),
+    )
+    .await
+    .map_err(|e| AppError::new(e, rid.clone()))?;
     let mut msg = state
         .storage
-        .find_publication(&ch.room_id, &ch.id, &publisher_id, &publication_id)
+        .find_publication(&ch.room_id, &ch.id, &sender.id, &publication_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?
         .ok_or_else(|| {
@@ -430,16 +435,27 @@ async fn get_publication_internal(
 pub(super) async fn get_publication_human(
     State(state): State<AppState>,
     Path((channel_id, publication_id)): Path<(String, String)>,
+    RawQuery(raw_qs): RawQuery,
     headers: HeaderMap,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    get_publication_internal(state, channel_id, None, publication_id, headers, rid).await
+    get_publication_internal(
+        state,
+        channel_id,
+        None,
+        publication_id,
+        raw_qs,
+        headers,
+        rid,
+    )
+    .await
 }
 
 pub(super) async fn get_publication_member(
     State(state): State<AppState>,
     Path((channel_id, member_id, publication_id)): Path<(String, String, String)>,
+    RawQuery(raw_qs): RawQuery,
     headers: HeaderMap,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
@@ -449,6 +465,7 @@ pub(super) async fn get_publication_member(
         channel_id,
         Some(member_id),
         publication_id,
+        raw_qs,
         headers,
         rid,
     )

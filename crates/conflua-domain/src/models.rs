@@ -723,6 +723,10 @@ pub struct Message {
     pub seq: i64,
     pub sender_id: String,
     pub sender_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_channel_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_channel_name: Option<String>,
     pub content: String,
     pub capabilities: Vec<CapabilityReference>,
     pub mentioned_member_ids: Vec<String>,

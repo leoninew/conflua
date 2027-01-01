@@ -96,6 +96,8 @@ pub enum MessageCommand {
         mcp_servers: Vec<String>,
         #[arg(long = "as-member")]
         as_member: Option<String>,
+        #[arg(long = "source-channel-id")]
+        source_channel_id: Option<String>,
     },
 
     /// 按稳定编号找回发布
@@ -103,6 +105,8 @@ pub enum MessageCommand {
         publication_id: String,
         #[arg(long = "as-member")]
         as_member: Option<String>,
+        #[arg(long = "source-channel-id")]
+        source_channel_id: Option<String>,
     },
 
     /// 删除单条消息（按消息 ID 或 --message-seq）
@@ -154,6 +158,7 @@ pub async fn run(client: &ConfluaClient, args: MessageArgs) -> ClientResult {
             skills,
             mcp_servers,
             as_member,
+            source_channel_id,
         } => {
             let mut capabilities = Vec::new();
             for s in &skills {
@@ -177,15 +182,21 @@ pub async fn run(client: &ConfluaClient, args: MessageArgs) -> ClientResult {
                     &groups,
                     reply_to_seq,
                     caps_opt,
+                    source_channel_id.as_deref(),
                 )
                 .await
         }
         MessageCommand::Publication {
             publication_id,
             as_member,
+            source_channel_id,
         } => {
             client
-                .message_publication_get(&publication_id, as_member.as_deref())
+                .message_publication_get(
+                    &publication_id,
+                    as_member.as_deref(),
+                    source_channel_id.as_deref(),
+                )
                 .await
         }
         MessageCommand::Delete {

@@ -496,6 +496,7 @@ impl ConfluaClient {
         mentioned_group_ids: &[String],
         reply_to_message_seq: Option<i64>,
         capabilities: Option<&[Value]>,
+        source_channel_id: Option<&str>,
     ) -> ClientResult {
         if mentioned_member_ids.is_empty() && mentioned_group_ids.is_empty() {
             return Err(ConfluaClientError::new(
@@ -512,22 +513,27 @@ impl ConfluaClient {
             ));
         }
 
-        let publisher = if self.session_id.is_some() {
-            match self.resolve_member_id(as_member).await {
-                Ok(id) => Some(id),
-                Err(exc) if exc.code() == "conflua_exited" => {
-                    return Err(ConfluaClientError::new(
-                        exc.exit_code,
-                        "conflua_exited",
-                        DESKTOP_EXITED_PUBLISH_MESSAGE,
-                    )
-                    .with_request_id(exc.request_id)
-                    .with_outcome("rejected"));
+        // When `as_member` is omitted, post directly to `{channel_path}/message` with
+        // `X-Conflua-Session-Id` so the server handles both same-channel and same-room
+        // cross-channel sender resolution without a preflight target-channel member lookup.
+        let publisher = match as_member {
+            Some(raw_member) if self.session_id.is_some() => {
+                match self.resolve_member_id(Some(raw_member)).await {
+                    Ok(id) => Some(id),
+                    Err(exc) if exc.code() == "conflua_exited" => {
+                        return Err(ConfluaClientError::new(
+                            exc.exit_code,
+                            "conflua_exited",
+                            DESKTOP_EXITED_PUBLISH_MESSAGE,
+                        )
+                        .with_request_id(exc.request_id)
+                        .with_outcome("rejected"));
+                    }
+                    Err(exc) => return Err(exc),
                 }
-                Err(exc) => return Err(exc),
             }
-        } else {
-            as_member.map(ToOwned::to_owned)
+            Some(raw_member) => Some(raw_member.to_string()),
+            None => None,
         };
 
         let base = match publisher.as_deref() {
@@ -538,6 +544,9 @@ impl ConfluaClient {
         body.insert("publicationId".into(), json!(publication_id));
         body.insert("content".into(), json!(content));
         body.insert("mentionedMemberIds".into(), json!(mentioned_member_ids));
+        if let Some(src) = source_channel_id {
+            body.insert("sourceChannelId".into(), json!(src));
+        }
         if let Some(seq) = reply_to_message_seq {
             body.insert("replyToMessageSeq".into(), json!(seq));
         } else {
@@ -567,20 +576,28 @@ impl ConfluaClient {
         &self,
         publication_id: &str,
         as_member: Option<&str>,
+        source_channel_id: Option<&str>,
     ) -> ClientResult {
-        let publisher = if self.session_id.is_some() {
-            Some(self.resolve_member_id(as_member).await?)
-        } else {
-            as_member.map(ToOwned::to_owned)
+        let publisher = match as_member {
+            Some(raw_member) if self.session_id.is_some() => {
+                Some(self.resolve_member_id(Some(raw_member)).await?)
+            }
+            Some(raw_member) => Some(raw_member.to_string()),
+            None => None,
         };
         let base = match publisher.as_deref() {
             Some(pid) => self.member_path(pid)?,
             None => self.channel_path()?,
         };
+        let params = format_params(vec![(
+            "sourceChannelId",
+            source_channel_id.map(ToOwned::to_owned),
+        )]);
+        let params_opt = (!params.is_empty()).then_some(params.as_slice());
         self.request(
             Method::GET,
             &format!("{base}/publication/{}", segment(publication_id)),
-            None,
+            params_opt,
             None,
             HttpTimeoutProfile::Fast,
             None,

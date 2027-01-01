@@ -17,14 +17,14 @@ Conflua 将聊天室消息路由到 Codex、Antigravity、Grok Build 或 Claude 
 channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient:<name>（<recipient_id>）
 ```
 
-- `messageSeq` 在各频道内从 1 独立递增；引用消息时行尾追加 `referMessageSeq:<序号>`，可用 `message_get` 或 `member_context` 查原文。
+- `messageSeq` 在各频道内从 1 独立递增；跨频道投递时在 `sender:...` 与 `recipient:...` 之间额外附带 `senderChannelId:<源频道ID>`（同频道投递格式不变）；引用消息时行尾追加 `referMessageSeq:<序号>`，可用 `message_get` 或 `member_context` 查原文。
 - 用 `member_catalog(channel_id=CH)` 查 `roomId`、`workingPath`（频道实际执行目录，区别于房间规范目录 `workspacePath`）、自身成员身份及活跃同伴（含固定人类成员 `用户`）；用 `member_tree(channel_id=CH)` 查完整分组与成员列表。
 - 所有频道作用域工具/CLI 均须显式传 `channel_id`（CLI `--channel-id` 或 `CONFLUA_CHANNEL_ID`）；当前会话身份由 MCP/CLI 自动识别。优先用已连接的 Conflua MCP，CLI 需机器读取 `{requestId, data|error}` 时加 `-o json`。
 - 普通频道沿用房间目录，仅 worktree 频道有独立 `workingPath`。同一会话可加入多个**同 `workingPath`** 的频道（同频道仅限一个活动成员）；跨目录绑定已有会话会被拒绝（`session_directory_mismatch`）。
 
 ## 添加频道或 Worktree 开启新任务（必读）
 
-管理类工具（`member_add`、`member_tree`、`member_sessions`、成员/分组管理、`channel_skills`、`member_mcp`）以及只读消息查询（`message_list`、`message_get`、`conflua message list/get/updates`）支持跨频道调用，无需先加入目标频道；写操作及依赖调用者成员身份的协作工具（`message_publish`、`member_context`、`member_catalog`、`task_*` 等）仍要求调用者已加入目标频道。
+管理类工具（`member_add`、`member_tree`、`member_sessions`、成员/分组管理、`channel_skills`、`member_mcp`）以及只读消息查询（`message_list`、`message_get`、`conflua message list/get/updates`）支持跨频道调用，无需先加入目标频道；`message_publish`、`message_publication_get` 与 `image_upload` 支持**同项目（同 `room_id`）跨频道**调用（同会话加入多个同项目活跃频道时传 `source_channel_id` / `--source-channel-id` 消歧，跨项目仍报 `session_not_joined`）；其余依赖目标频道成员身份的协作工具（`member_context`、`member_catalog`、`task_*` 等）仍要求调用者已加入目标频道。
 
 收到“添加频道”或“添加 Worktree 开启新任务”的需求时，按 `use_worktree` 严格区分两种走法：
 
@@ -34,14 +34,12 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 3. 自己加入后，即可在 `NEW_CH` 中 `message_publish` 与管理任务。
 
 ### 场景 B：新频道与当前会话的 `workingPath` 不同（建 `use_worktree=True` 独立 Worktree，或从 Worktree 频道建普通新频道）
-`NEW_CH` 与当前会话目录不同，**不要**做以下两件事（必然报错）：
-- **禁止**把当前会话（或其他不同目录的已有会话）以 `kind="existing"` 加入 `NEW_CH`（会报 `session_directory_mismatch`）。
-- **禁止**在未加入 `NEW_CH` 时直接向 `NEW_CH` 调用 `message_publish` / `task_create`（会报 `session_not_joined`）。
+`NEW_CH` 与当前会话目录不同，**禁止**把当前会话（或其他不同目录的已有会话）以 `kind="existing"` 加入 `NEW_CH`（必然报 `session_directory_mismatch`），且 `task_*` / `member_context` / `member_catalog` 仍需目标频道内成员执行。
 
 正确步骤（注意区分新频道 `NEW_CH` 与当前原频道 `OLD_CH`）：
 1. 调 `channel_create(room_id=ROOM, name=NAME, use_worktree=True, worktree_name=SLUG, base_branch=BASE)`（或按需 `use_worktree=False`）建频道；可先调 `room_worktree_context(room_id=ROOM)` 查主仓当前分支与可选基准分支。启用 worktree 时 `worktree_name` 推荐传可读英文短名（如 `ai-mcp`），会在主仓同级目录创建 `<parent>/<repo>-<slug>` 与分支 `conflua/<slug>`（不传时自动推导短名）；`base_branch` 留空沿用主仓当前 `HEAD` 并自动记录分支名，传入不存在引用直接报 `worktree_base_branch_not_found` 而绝不静默回退 `HEAD`。记下 `NEW_CH`、分支、`baseBranch` 与 `workingPath`。
 2. 跨频道调 `member_add(channel_id=NEW_CH, name=NAME, session={"kind": "new", "runtime": RUNTIME, ...})` 在新目录创建主责/执行成员（先查 `session_models`；若用户指定了运行时且返回项存在 `isDefault: true`——已配置默认模型或自动取第 1 个已启用模型——可直接采用或省略 `model`，无需追问；仅在未指定运行时或目标 Agent 无可用模型时向用户确认；`kind` 必须是 `"new"`）。
-3. 回到**当前原频道 `OLD_CH`**，调 `message_publish(channel_id=OLD_CH, ...)` 向 `用户` 汇报新频道名/ID/分支/`workingPath` 与已建成员，并附一段**可直接复制粘贴的交接提示词**（写清任务目标、文档与基线路径、约束和检查项），请用户切到 `NEW_CH` 粘贴并 `@` 新成员启动。
+3. 需直接启动时，可跨频道调 `message_publish(channel_id=NEW_CH, publication_id=..., content=..., mentioned_member_ids=[NEW_MEMBER_ID], source_channel_id=OLD_CH?)`（同一会话在同项目仅加入 1 个活跃频道时可省略 `source_channel_id`，多频道时必填）投递启动指令；随后**必须**回到**当前原频道 `OLD_CH`** 调 `message_publish(channel_id=OLD_CH, ...)` 向 `@用户` 知会新频道名/ID/分支/`workingPath`、已建成员、跨频道投递接收人与消息 `#seq` 及投递目的（若未自动投递，则仍附一段可复制的交接提示词）。
 
 - **Worktree 目录约定**：无论通过 Conflua 建频道还是手工建独立 worktree，均统一建在主仓同级目录 `<parent>/<repo>-<slug>`（不建在用户目录或仓库内部子目录）；不建频道时也可用本机 CLI `conflua worktree create <slug> [--repo PATH] [--branch NAME] [--base-branch REF]`（非强制；从已有 linked worktree 执行时，仍以主仓库名建同级 `<parent>/<repo>-<slug>`，默认起始提交取当前 checkout 的 `HEAD`，传 `--base-branch` 时严格解析并记录 `baseBranch`）。
 
@@ -89,14 +87,15 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 | 聊天室增改查删 | `room_list/create/update` / `room_worktree_context(room_id)` / `room_delete(room_id, close_session=...)` | `conflua room list/create/update/delete` / `conflua room worktree-context ROOM` |
 | 频道生命周期 | `channel_list(room_id, status=active\|archived\|all, keyword, limit)` / `channel_get/create/update/clear` / `channel_worktree_removal_preview(channel_id)` / `channel_delete(..., remove_worktree=..., delete_branch=..., force_delete_branch=...)` / `channel_archive/unarchive` | `conflua channel list/get/create [--base-branch]/update/worktree-preview/delete [--remove-worktree --delete-branch --force-delete-branch]/clear/archive/unarchive` |
 | 上下文与消息 | `member_catalog` / `member_context(message_id\|message_seq\|keyword\|before_seq\|after_seq, limit)` / `message_list` / `message_get` | `conflua member catalog/context` / `conflua message list/get/updates/delete` |
-| 发布 / 找回 / 传图 | `message_publish(..., capabilities=...)` / `message_publication_get` / `image_upload(file_path, channel_id)` | `conflua message publish [--mention/--group/--skill/--mcp-server]` / `image upload` |
+| 发布 / 找回 / 传图 | `message_publish(..., capabilities=..., source_channel_id=...)` / `message_publication_get(..., source_channel_id=...)` / `image_upload(file_path, channel_id)` | `conflua message publish [--mention/--group/--skill/--mcp-server/--source-channel-id]` / `publication [--source-channel-id]` / `image upload` |
 | 投递队列 | `queue_list` / `queue_clear(clear_codex=...)` / `queue_delete(message_id\|message_seq)` | `conflua queue list/clear [--clear-codex]/delete` |
 | 外部收件箱（`external`） | `inbox_pull(channel_id=CH, limit=50)` / `inbox_ack(channel_id=CH, delivery_ids=[...], up_to_seq=SEQ)` | `conflua inbox pull --channel-id CH [--limit N] -o json` / `conflua inbox wait --channel-id CH [--timeout 300] [--watch-tasks] [--task-id ID...] [--auto-ack] -o json` / `conflua inbox ack --channel-id CH [--delivery-id ID...] [--up-to-seq SEQ]` |
 | 频道任务 | `task_list` / `task_get` / `task_create` / `task_update` / `task_delete` | `conflua task list/get/create/update/delete/clear` |
 
 - **归档、恢复与 Worktree 删除清理**：`channel_archive` 只归档非默认频道，归档后只读但仍可读历史消息和任务；`channel_unarchive` 可传 `name` 避开重名（worktree 目录缺失时禁止恢复，且不自动复活旧会话）。删除 worktree 频道需一并清理目录/分支时，先调 `channel_worktree_removal_preview(channel_id)` 检查脏状态与分支合并状态；脏工作区一律拦截不提供强删，未合并分支仅在用户明确二次确认后传 `force_delete_branch=True`。
 - **发布与投递规则**：
-  - 每次新发布生成唯一 `publication_id`，显式传 `mentioned_member_ids` 和/或 `mentioned_group_ids`（展开去重排除自己后至少 1 位接收人；回复人类请 `@` `用户`）。引用（`reply_to_message_seq` / `reply_to_message_id`）不继承接收人；可传 `capabilities=[{"type": "skill"|"mcp_server", "id": ID, "name": NAME}]`。
+  - 每次新发布生成唯一 `publication_id`，显式传 `mentioned_member_ids` 和/或 `mentioned_group_ids`（展开去重排除自己及同一 `session_id` 后至少 1 位接收人，否则报 `no_other_recipients`；回复人类请 `@` `用户`）。引用（`reply_to_message_seq` / `reply_to_message_id`）不继承接收人；可传 `capabilities=[{"type": "skill"|"mcp_server", "id": ID, "name": NAME}]`。
+  - **跨频道投递与知会用户规范**：`message_publish` / `message_publication_get` / `image_upload` 支持同项目（同 `room_id`）跨频道调用（多活跃频道消歧时传 `source_channel_id` / `--source-channel-id`，否则报 `409 ambiguous_source_channel`）；跨项目仍拒绝（`404 session_not_joined`），归档目标频道只读拒写（`409 channel_archived`）。**凡通过 skill / CLI / MCP 发起跨频道投递，必须在原频道或合适位置向 `@用户` 知会目标频道、接收人、消息 `#seq` 与投递目的，严禁静默跨频道串联或无意义的跨频道“收到”循环。**
   - 仅 `kind=agent` 成员进入投递队列（Codex 走共享 daemon，Antigravity/Grok/Claude 走托管进程，Grok 与 Claude 忙时在 Conflua 等待空闲）。`queued`/`received`/空队列均不证明任务完成；历史投递从 `message_get` 的 `deliveries` 读取。
   - `queue_clear(clear_codex=true)` 仅在用户明确授权时调用，不中断运行中轮次。
   - `member_context` 单条查询与其他筛选互斥，`before_seq` 与 `after_seq` 二选一，limit 1..200。

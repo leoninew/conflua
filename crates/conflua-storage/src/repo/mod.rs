@@ -5,7 +5,7 @@ pub mod messages;
 pub mod rooms;
 pub mod tasks;
 
-pub use member_ops::RoomAgentChannelBinding;
+pub use member_ops::{RoomAgentChannelBinding, RoomSessionMember};
 pub use messages::{
     validate_publication_replay, ClaimedDeliveryRow, MessageWindowPage, PublicationRecord,
     PublishOutcome, QueueMessagePage, QueuedActivationCandidate, QUEUED_NOTE,

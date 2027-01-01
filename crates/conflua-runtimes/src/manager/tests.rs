@@ -549,6 +549,7 @@ for line in sys.stdin:
     let req = DeliveryRequest {
         delivery_id: "del-acp-1".into(),
         channel_id: "ch-1".into(),
+        sender_channel_id: None,
         message_seq: 1,
         sender: "user".into(),
         recipient: "agy".into(),
@@ -637,6 +638,7 @@ for line in sys.stdin:
     let codex_req = DeliveryRequest {
         delivery_id: "del-codex-1".into(),
         channel_id: "ch-1".into(),
+        sender_channel_id: None,
         message_seq: 2,
         sender: "user".into(),
         recipient: "codex".into(),

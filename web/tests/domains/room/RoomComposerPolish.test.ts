@@ -716,4 +716,59 @@ describe("RoomComposer polish & room draft badges", () => {
     expect(html).toContain("is-external");
     expect(html).toContain("外部会话 · External CLI");
   });
+
+  it("falls back to replyTo.senderName for cross-channel reply previews in expanded and collapsed composer", async () => {
+    const crossChannelReply: RoomMessage = {
+      id: "msg-cross-1",
+      publicationId: "pub-cross-1",
+      seq: 7,
+      senderId: "0SQ61QS64047J",
+      senderName: "产品",
+      senderChannelId: "chan-src",
+      senderChannelName: "来源频道",
+      content: "请核对接口契约",
+      mentionedMemberIds: [],
+      mentionedGroupIds: [],
+      groupMentions: [],
+      recipientIds: [],
+      replyToMessageId: null,
+      createdAt: "2027-01-01T15:00:00Z",
+      deliveries: [],
+    };
+
+    const expandedApp = createSSRApp({
+      render: () =>
+        h(RoomComposer, {
+          roomId: "room-1",
+          channelId: "chan-dst",
+          members: [],
+          sessions: [],
+          replyTo: crossChannelReply,
+          sending: false,
+        }),
+    });
+    expandedApp.use(createPinia());
+    expandedApp.use(createAppI18n("zh-CN"));
+    const expandedHtml = await renderToString(expandedApp);
+    expect(expandedHtml).toMatch(/<strong[^>]*>产品<\/strong>/);
+    expect(expandedHtml).not.toContain("0SQ61QS64047J");
+
+    const collapsedApp = createSSRApp({
+      render: () =>
+        h(RoomComposer, {
+          roomId: "room-1",
+          channelId: "chan-dst",
+          members: [],
+          sessions: [],
+          replyTo: crossChannelReply,
+          collapsible: true,
+          sending: false,
+        }),
+    });
+    collapsedApp.use(createPinia());
+    collapsedApp.use(createAppI18n("zh-CN"));
+    const collapsedHtml = await renderToString(collapsedApp);
+    expect(collapsedHtml).toContain("产品");
+    expect(collapsedHtml).not.toContain("0SQ61QS64047J");
+  });
 });

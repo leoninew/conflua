@@ -2931,6 +2931,8 @@ async fn wave2_members_groups_catalog_context_and_bind_contracts() {
                     seq,
                     sender_id: sender_id.into(),
                     sender_name: "Sender".into(),
+                    sender_channel_id: None,
+                    sender_channel_name: None,
                     content,
                     capabilities: vec![],
                     mentioned_member_ids: vec![recipient_id.into()],

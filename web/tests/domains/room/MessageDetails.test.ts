@@ -908,4 +908,94 @@ describe("MessageDetails member activity terminology", () => {
     expect(mobileHtml).toContain('aria-label="Close"');
     vi.unstubAllGlobals();
   });
+
+  it("shows source channel row in message details only for cross-channel messages", async () => {
+    const defaultChannel: Channel = {
+      id: "ch-main",
+      roomId: "room-1",
+      name: "general",
+      description: "",
+      workingPath: "/tmp/ws",
+      isDefault: true,
+      status: "active",
+      workspaceKind: "existing",
+      branch: null,
+      baseCommit: null,
+      createdAt: "2027-01-01T00:00:00Z",
+      archivedAt: null,
+    };
+    const baseMessage: RoomMessage = {
+      id: "m-1",
+      publicationId: "pub-1",
+      seq: 1,
+      senderId: "m-sender",
+      senderName: "产品",
+      content: "hello",
+      mentionedMemberIds: [],
+      recipientIds: [],
+      replyToMessageId: null,
+      createdAt: "2027-01-01T00:00:00Z",
+      deliveries: [],
+    };
+
+    const sameApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          roomId: "room-1",
+          channelId: "ch-wt",
+          channels: [defaultChannel],
+          message: baseMessage,
+          members: [],
+          sessions: [],
+        }),
+    });
+    sameApp.use(createPinia());
+    sameApp.use(createAppI18n("zh-CN"));
+    const sameHtml = await renderToString(sameApp);
+    expect(sameHtml).not.toContain("来源频道");
+
+    const crossLiveApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          roomId: "room-1",
+          channelId: "ch-wt",
+          channels: [defaultChannel],
+          message: {
+            ...baseMessage,
+            senderChannelId: "ch-main",
+            senderChannelName: "general",
+          },
+          members: [],
+          sessions: [],
+        }),
+    });
+    crossLiveApp.use(createPinia());
+    crossLiveApp.use(createAppI18n("zh-CN"));
+    const crossLiveHtml = await renderToString(crossLiveApp);
+    expect(crossLiveHtml).toContain("<dt>来源频道</dt>");
+    expect(crossLiveHtml).toContain("detail-channel-item-link");
+    expect(crossLiveHtml).toContain('aria-label="切换到频道：默认">默认</button>');
+
+    const crossGoneApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          roomId: "room-1",
+          channelId: "ch-wt",
+          channels: [defaultChannel],
+          message: {
+            ...baseMessage,
+            senderChannelId: "ch-gone",
+            senderChannelName: "old-wt",
+          },
+          members: [],
+          sessions: [],
+        }),
+    });
+    crossGoneApp.use(createPinia());
+    crossGoneApp.use(createAppI18n("zh-CN"));
+    const crossGoneHtml = await renderToString(crossGoneApp);
+    expect(crossGoneHtml).toContain("<dt>来源频道</dt>");
+    expect(crossGoneHtml).toContain("<span>old-wt</span>");
+    expect(crossGoneHtml).not.toContain("detail-channel-item-link");
+  });
 });

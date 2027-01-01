@@ -380,7 +380,7 @@ impl Storage {
                 let delivery = delivery_from_sqlite(&delivery_row);
 
                 let msg_row = sqlx::query(
-                    "SELECT seq, publisher_id, content, capabilities, reply_to_message_id
+                    "SELECT seq, sender_channel_id, publisher_id, content, capabilities, reply_to_message_id
                      FROM messages
                      WHERE room_id = ? AND channel_id = ? AND id = ?",
                 )
@@ -391,6 +391,7 @@ impl Storage {
                 .await
                 .map_err(map_sqlx_error)?;
                 let message_seq: i64 = msg_row.get("seq");
+                let raw_sender_channel_id: String = msg_row.get("sender_channel_id");
                 let sender_id: String = msg_row.get("publisher_id");
                 let message_content: String = msg_row.get("content");
                 let caps_raw: String = msg_row.get("capabilities");
@@ -415,12 +416,14 @@ impl Storage {
                     "SELECT name FROM members WHERE room_id = ? AND channel_id = ? AND id = ?",
                 )
                 .bind(room_id)
-                .bind(channel_id)
+                .bind(&raw_sender_channel_id)
                 .bind(&sender_id)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?
                 .unwrap_or_default();
+                let sender_channel_id =
+                    (raw_sender_channel_id != channel_id).then_some(raw_sender_channel_id);
 
                 let recipient_row = sqlx::query(
                     "SELECT name, hosting_mode FROM members WHERE room_id = ? AND channel_id = ? AND id = ?",
@@ -476,6 +479,7 @@ impl Storage {
                     reply_to_message_seq,
                     sender_id,
                     sender_name,
+                    sender_channel_id,
                     recipient_id: target_member_id,
                     recipient_name,
                     target_member_hosting_mode,
@@ -614,7 +618,7 @@ impl Storage {
                 let delivery = delivery_from_pg(&delivery_row);
 
                 let msg_row = sqlx::query(
-                    "SELECT seq, publisher_id, content, capabilities, reply_to_message_id
+                    "SELECT seq, sender_channel_id, publisher_id, content, capabilities, reply_to_message_id
                      FROM messages
                      WHERE room_id = $1 AND channel_id = $2 AND id = $3",
                 )
@@ -625,6 +629,7 @@ impl Storage {
                 .await
                 .map_err(map_sqlx_error)?;
                 let message_seq: i64 = msg_row.get("seq");
+                let raw_sender_channel_id: String = msg_row.get("sender_channel_id");
                 let sender_id: String = msg_row.get("publisher_id");
                 let message_content: String = msg_row.get("content");
                 let caps_raw: String = msg_row.get("capabilities");
@@ -649,12 +654,14 @@ impl Storage {
                     "SELECT name FROM members WHERE room_id = $1 AND channel_id = $2 AND id = $3",
                 )
                 .bind(room_id)
-                .bind(channel_id)
+                .bind(&raw_sender_channel_id)
                 .bind(&sender_id)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?
                 .unwrap_or_default();
+                let sender_channel_id =
+                    (raw_sender_channel_id != channel_id).then_some(raw_sender_channel_id);
 
                 let recipient_row = sqlx::query(
                     "SELECT name, hosting_mode FROM members WHERE room_id = $1 AND channel_id = $2 AND id = $3",
@@ -711,6 +718,7 @@ impl Storage {
                     reply_to_message_seq,
                     sender_id,
                     sender_name,
+                    sender_channel_id,
                     recipient_id: target_member_id,
                     recipient_name,
                     target_member_hosting_mode,

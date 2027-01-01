@@ -47,6 +47,16 @@ pub struct RoomAgentChannelBinding {
     pub workspace_kind: WorkspaceKind,
 }
 
+/// Active member bound to a session within an active channel of a non-deleted room,
+/// ordered by channel display order (default first, then `created_at ASC, id ASC`).
+#[derive(Debug, Clone)]
+pub struct RoomSessionMember {
+    pub channel_id: String,
+    pub channel_name: String,
+    pub is_default: bool,
+    pub member: Member,
+}
+
 /// Active bound agent member joined with its session runtime across non-deleted rooms
 /// and active channels (single-query projection avoiding N+1 lookups).
 #[derive(Debug, Clone, PartialEq, Eq)]

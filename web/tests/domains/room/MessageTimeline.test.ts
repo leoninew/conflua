@@ -15,6 +15,7 @@ import {
 import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
+import type { Channel } from "@/services/channelApi";
 import type { Member, RoomMessage } from "@/services/roomApi";
 import { resetSpeechPlaybackForTest, useSpeechPlayback } from "@/services/speechPlayback";
 import { useToastsStore } from "@/stores/toasts";
@@ -1143,5 +1144,143 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     expect(msg2Article).not.toContain("接收中");
 
     app.unmount();
+  });
+
+  it("omits source channel markup for same-channel messages and renders restrained provenance with fallback name for cross-channel messages", async () => {
+    const defaultChannel: Channel = {
+      id: "ch-main",
+      roomId: "room-1",
+      name: "general",
+      description: "",
+      workingPath: "/tmp/ws",
+      isDefault: true,
+      status: "active",
+      workspaceKind: "existing",
+      branch: null,
+      baseCommit: null,
+      createdAt: "2027-01-01T00:00:00Z",
+      archivedAt: null,
+    };
+    const currentChannel: Channel = {
+      ...defaultChannel,
+      id: "ch-wt",
+      name: "wt-feature",
+      isDefault: false,
+      workspaceKind: "worktree",
+      branch: "conflua/wt-feature",
+    };
+
+    const sameMsg = makeMessage("msg-same", 1, "m-agent", "Same channel");
+    const explicitSameMsg: RoomMessage = {
+      ...makeMessage("msg-same-explicit", 2, "m-agent", "Explicit same channel"),
+      senderChannelId: "ch-wt",
+      senderChannelName: "wt-feature",
+    };
+    const crossLiveMsg: RoomMessage = {
+      ...makeMessage("msg-cross-live", 3, "m-cross-1", "Cross live"),
+      senderName: "产品",
+      senderChannelId: "ch-main",
+      senderChannelName: "general",
+    };
+    const crossGoneMsg: RoomMessage = {
+      ...makeMessage("msg-cross-gone", 4, "m-cross-2", "Cross archived"),
+      senderName: "旧主责",
+      senderChannelId: "ch-deleted",
+      senderChannelName: "old-worktree",
+      replyToMessageId: "msg-cross-live",
+    };
+
+    const app = createSSRApp({
+      render: () =>
+        h(MessageTimeline, {
+          channelId: "ch-wt",
+          channels: [defaultChannel, currentChannel],
+          messages: [sameMsg, explicitSameMsg, crossLiveMsg, crossGoneMsg],
+          members,
+          sessions: [],
+          loading: false,
+          unavailable: false,
+          hasMore: false,
+          hasNewer: false,
+          loadingOlder: false,
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    const html = await renderToString(app);
+
+    const sameArticle = extractArticle(html, "msg-same");
+    expect(sameArticle).not.toContain("message-source-channel");
+
+    const explicitSameArticle = extractArticle(html, "msg-same-explicit");
+    expect(explicitSameArticle).not.toContain("message-source-channel");
+
+    const crossLiveArticle = extractArticle(html, "msg-cross-live");
+    expect(crossLiveArticle).toContain("产品");
+    expect(crossLiveArticle).not.toContain('aria-label="m-cross-1的消息"');
+    expect(crossLiveArticle).toContain("<button");
+    expect(crossLiveArticle).toContain("message-source-channel is-link");
+    expect(crossLiveArticle).toContain("来自 默认");
+
+    const crossGoneArticle = extractArticle(html, "msg-cross-gone");
+    expect(crossGoneArticle).toContain("旧主责");
+    expect(crossGoneArticle).toContain(
+      '<span class="message-source-channel">来自 old-worktree</span>',
+    );
+    expect(crossGoneArticle).not.toContain("message-source-channel is-link");
+    expect(crossGoneArticle).toContain("#3 · 产品");
+
+    // Verify live source-channel resolution (including rename reactivity and non-navigable fallback)
+    // via the repo's SSR-stripped interactive mount helper.
+    const channelsRef = ref<Channel[]>([defaultChannel, currentChannel]);
+    const renderer = createInteractiveRenderer();
+    const container: MockNode = {
+      tag: "root",
+      parent: null,
+      children: [],
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+    };
+    const { app: interactiveApp, setupState } = mountMessageTimeline(renderer, container, () => ({
+      channelId: "ch-wt",
+      channels: channelsRef.value,
+      messages: [sameMsg, explicitSameMsg, crossLiveMsg, crossGoneMsg],
+      members,
+      sessions: [],
+      loading: false,
+      unavailable: false,
+      hasMore: false,
+      hasNewer: false,
+      loadingOlder: false,
+    }));
+    const resolveSourceChannel = setupState.resolveSourceChannel as (
+      message: RoomMessage,
+    ) => { id: string; label: string; navigable: boolean } | undefined;
+    expect(resolveSourceChannel(sameMsg)).toBeUndefined();
+    expect(resolveSourceChannel(explicitSameMsg)).toBeUndefined();
+    expect(resolveSourceChannel(crossLiveMsg)).toEqual({
+      id: "ch-main",
+      label: "默认",
+      navigable: true,
+    });
+    expect(resolveSourceChannel(crossGoneMsg)).toEqual({
+      id: "ch-deleted",
+      label: "old-worktree",
+      navigable: false,
+    });
+
+    // Non-default live channel uses latest name from room channels rather than stale snapshot.
+    channelsRef.value = [
+      { ...defaultChannel, isDefault: false, name: "renamed-main" },
+      currentChannel,
+    ];
+    await nextTick();
+    expect(resolveSourceChannel(crossLiveMsg)).toEqual({
+      id: "ch-main",
+      label: "renamed-main",
+      navigable: true,
+    });
+    interactiveApp.unmount();
   });
 });

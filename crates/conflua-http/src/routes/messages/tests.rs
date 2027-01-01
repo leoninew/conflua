@@ -28,6 +28,8 @@ fn stub_message(seq: i64) -> Message {
         seq,
         sender_id: "sender".to_string(),
         sender_name: "sender".to_string(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: format!("body-{seq}"),
         capabilities: Vec::new(),
         mentioned_member_ids: Vec::new(),
@@ -178,6 +180,7 @@ async fn concurrent_publish_assigns_unique_contiguous_seqs() {
             mentioned_group_ids: Vec::new(),
             reply_to_message_id: None,
             reply_to_message_seq: None,
+            source_channel_id: None,
             capabilities: Vec::new(),
         },
         HeaderMap::new(),
@@ -202,6 +205,7 @@ async fn concurrent_publish_assigns_unique_contiguous_seqs() {
                 mentioned_group_ids: Vec::new(),
                 reply_to_message_id: None,
                 reply_to_message_seq: None,
+                source_channel_id: None,
                 capabilities: Vec::new(),
             };
             publish_internal(
@@ -248,6 +252,7 @@ async fn concurrent_publish_assigns_unique_contiguous_seqs() {
                 mentioned_group_ids: Vec::new(),
                 reply_to_message_id: None,
                 reply_to_message_seq: None,
+                source_channel_id: None,
                 capabilities: Vec::new(),
             };
             publish_internal(
@@ -415,6 +420,7 @@ async fn queue_clear_cancels_unfinished_deliveries_and_returns_cleared_message_q
             mentioned_group_ids: vec![],
             reply_to_message_id: None,
             reply_to_message_seq: None,
+            source_channel_id: None,
             capabilities: vec![],
         },
         HeaderMap::new(),
@@ -1770,4 +1776,791 @@ async fn external_member_publish_pull_inbox_and_ack_contract() {
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
     assert_eq!(arch_err["code"], "channel_archived");
+}
+
+#[tokio::test]
+async fn cross_channel_publish_publication_image_disambiguation_and_loop_guard() {
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Request};
+    use conflua_domain::models::{
+        Channel, ChannelStatus, HostingMode, Member, MemberGroup, Presence, Room, Session,
+        WorkspaceKind,
+    };
+    use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+    use tempfile::tempdir;
+    use tower::ServiceExt as _;
+
+    use crate::{build_app, AppConfig};
+    use conflua_domain::tsid::new_tsid;
+
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("cross_channel_http.db");
+    let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+    migrate_sqlite(&pool).await.unwrap();
+    let storage = Storage::new(DbPool::Sqlite(pool));
+    let now = Utc::now();
+
+    let r1 = new_tsid();
+    let r2 = new_tsid();
+    let c1 = new_tsid();
+    let c2 = new_tsid();
+    let c3 = new_tsid();
+    let c4 = new_tsid();
+    let c5 = new_tsid();
+    let c6 = new_tsid();
+    let r2c1 = new_tsid();
+
+    for (rid, ws) in [
+        (r1.as_str(), dir.path().join("r1")),
+        (r2.as_str(), dir.path().join("r2")),
+    ] {
+        let ws_str = ws.to_string_lossy().to_string();
+        storage
+            .insert_room(&Room {
+                id: rid.into(),
+                name: rid.into(),
+                workspace_path: ws_str.clone(),
+                raw_workspace_path: ws_str,
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    for (cid, rid, name, is_default, status, offset) in [
+        (
+            c1.as_str(),
+            r1.as_str(),
+            "main",
+            true,
+            ChannelStatus::Active,
+            0,
+        ),
+        (
+            c2.as_str(),
+            r1.as_str(),
+            "wt-b",
+            false,
+            ChannelStatus::Active,
+            1,
+        ),
+        (
+            c3.as_str(),
+            r1.as_str(),
+            "wt-c",
+            false,
+            ChannelStatus::Active,
+            2,
+        ),
+        (
+            c4.as_str(),
+            r1.as_str(),
+            "arch-ch",
+            false,
+            ChannelStatus::Archived,
+            3,
+        ),
+        (
+            c5.as_str(),
+            r1.as_str(),
+            "wt-target",
+            false,
+            ChannelStatus::Active,
+            4,
+        ),
+        (
+            c6.as_str(),
+            r1.as_str(),
+            "wt-upload",
+            false,
+            ChannelStatus::Active,
+            5,
+        ),
+        (
+            r2c1.as_str(),
+            r2.as_str(),
+            "other-main",
+            true,
+            ChannelStatus::Active,
+            0,
+        ),
+    ] {
+        storage
+            .insert_channel(&Channel {
+                id: cid.into(),
+                room_id: rid.into(),
+                name: name.into(),
+                description: String::new(),
+                working_path: dir.path().join(name).to_string_lossy().to_string(),
+                is_default,
+                status,
+                workspace_kind: if is_default {
+                    WorkspaceKind::Existing
+                } else {
+                    WorkspaceKind::Worktree
+                },
+                branch: (!is_default).then(|| format!("conflua/{name}")),
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now + chrono::Duration::seconds(offset)),
+                archived_at: (status == ChannelStatus::Archived).then_some(now),
+            })
+            .await
+            .unwrap();
+    }
+
+    let s_single = "00000000-0000-7000-8000-000000000001";
+    let s_multi = "00000000-0000-7000-8000-000000000002";
+    let s_target = "00000000-0000-7000-8000-000000000003";
+    let s_other = "00000000-0000-7000-8000-000000000004";
+    let s_arch = "00000000-0000-7000-8000-000000000005";
+
+    for (rid, sid) in [
+        (r1.as_str(), s_single),
+        (r1.as_str(), s_multi),
+        (r1.as_str(), s_target),
+        (r1.as_str(), s_arch),
+        (r2.as_str(), s_other),
+    ] {
+        storage
+            .upsert_session(
+                rid,
+                &Session {
+                    id: sid.into(),
+                    name: sid.into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    reasoning_effort: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    storage
+        .insert_member_group(&MemberGroup {
+            id: "g_c2".into(),
+            room_id: r1.clone(),
+            channel_id: c2.clone(),
+            name: "Team".into(),
+            parent_group_id: None,
+            deleted_at: None,
+        })
+        .await
+        .unwrap();
+
+    let mk = |id: &str, name: &str, sid: &str, gid: Option<&str>, mode: HostingMode| Member {
+        id: id.into(),
+        kind: MemberKind::Agent,
+        session_id: Some(sid.into()),
+        group_id: gid.map(str::to_string),
+        name: name.into(),
+        initials: "A".into(),
+        presence: Presence::Available,
+        activity: "idle".into(),
+        activity_source: "codex".into(),
+        observed_at: Some(now),
+        deleted_at: None,
+        hosting_mode: mode,
+        last_external_seen_at: None,
+    };
+
+    storage
+        .insert_member(
+            &r1,
+            &c1,
+            &mk("m_c1", "产品", s_single, None, HostingMode::External),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &r1,
+            &c1,
+            &mk("m_multi_c1", "Multi1", s_multi, None, HostingMode::Managed),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &r1,
+            &c2,
+            &mk(
+                "m_multi_c2",
+                "Multi2",
+                s_multi,
+                Some("g_c2"),
+                HostingMode::Managed,
+            ),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &r1,
+            &c3,
+            &mk("m_multi_c3", "Multi3", s_multi, None, HostingMode::Managed),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &r1,
+            &c2,
+            &mk(
+                "m_t2",
+                "Worker2",
+                s_target,
+                Some("g_c2"),
+                HostingMode::Managed,
+            ),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &r1,
+            &c5,
+            &mk("m_t5", "Worker5", s_target, None, HostingMode::Managed),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &r1,
+            &c4,
+            &mk("m_arch", "Archived", s_arch, None, HostingMode::Managed),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &r2,
+            &r2c1,
+            &mk("m_other", "Other", s_other, None, HostingMode::Managed),
+        )
+        .await
+        .unwrap();
+
+    let state = AppState::new(
+        AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+        storage.clone(),
+    )
+    .unwrap();
+    let app = build_app(state.clone());
+
+    let send = |method: &str, uri: &str, body: Option<Value>, hdrs: &[(&str, &str)]| {
+        let app = app.clone();
+        let method = method.to_string();
+        let uri = uri.to_string();
+        let hdrs: Vec<(String, String)> = hdrs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        async move {
+            let mut b = Request::builder().method(method.as_str()).uri(uri.as_str());
+            if body.is_some() {
+                b = b.header(header::CONTENT_TYPE, "application/json");
+            }
+            for (k, v) in hdrs {
+                b = b.header(k, v);
+            }
+            let resp = app
+                .oneshot(
+                    b.body(match body {
+                        Some(v) => Body::from(v.to_string()),
+                        None => Body::empty(),
+                    })
+                    .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let raw = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+            (status, val)
+        }
+    };
+
+    // 1. Single-channel session s_single publishes cross-channel c1 -> c2 (auto-resolved).
+    let (st, created) = send(
+        "POST",
+        &format!("/api/channel/{c2}/message"),
+        Some(json!({
+            "publicationId": "pub-x-1",
+            "content": "启动任务",
+            "mentionedMemberIds": ["m_t2"],
+        })),
+        &[("X-Conflua-Session-Id", s_single)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(created["senderId"], "m_c1");
+    assert_eq!(created["senderName"], "产品");
+    assert_eq!(created["senderChannelId"], c1);
+    assert_eq!(created["senderChannelName"], "main");
+    assert!(state.external_sessions.is_recently_active(s_single));
+    let m_c1_after = storage
+        .find_member(&r1, &c1, "m_c1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(m_c1_after.last_external_seen_at.is_some());
+
+    // Idempotent replay + publication lookup.
+    let (st, replay) = send(
+        "POST",
+        &format!("/api/channel/{c2}/message"),
+        Some(json!({
+            "publicationId": "pub-x-1",
+            "content": "启动任务",
+            "mentionedMemberIds": ["m_t2"],
+        })),
+        &[("X-Conflua-Session-Id", s_single)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(replay["senderChannelId"], c1);
+    assert_eq!(replay["senderChannelName"], "main");
+
+    let (st, got_pub) = send(
+        "GET",
+        &format!("/api/channel/{c2}/publication/pub-x-1"),
+        None,
+        &[("X-Conflua-Session-Id", s_single)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(got_pub["id"], created["id"]);
+    assert_eq!(got_pub["senderChannelId"], c1);
+
+    // Existing single-channel endpoint must still reject unjoined session with 404.
+    let (st, single_err) = send(
+        "GET",
+        &format!("/api/channel/{c2}/session/{s_single}/member"),
+        None,
+        &[("X-Conflua-Session-Id", s_single)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(single_err["code"], "session_not_joined");
+
+    // 2. Cross-room rejection & archived target/source checks.
+    let (st, cross_err) = send(
+        "POST",
+        &format!("/api/channel/{c2}/message"),
+        Some(json!({
+            "publicationId": "pub-cross-room",
+            "content": "forbidden",
+            "mentionedMemberIds": ["m_t2"],
+        })),
+        &[("X-Conflua-Session-Id", s_other)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(cross_err["code"], "session_not_joined");
+
+    let (st, cross_pub_err) = send(
+        "GET",
+        &format!("/api/channel/{c2}/publication/pub-x-1"),
+        None,
+        &[("X-Conflua-Session-Id", s_other)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(cross_pub_err["code"], "session_not_joined");
+
+    let (st, arch_target_err) = send(
+        "POST",
+        &format!("/api/channel/{c4}/message"),
+        Some(json!({
+            "publicationId": "pub-arch-target",
+            "content": "nope",
+            "mentionedMemberIds": ["m_arch"],
+        })),
+        &[("X-Conflua-Session-Id", s_single)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(arch_target_err["code"], "channel_archived");
+
+    let (st, arch_src_err) = send(
+        "POST",
+        &format!("/api/channel/{c2}/message"),
+        Some(json!({
+            "publicationId": "pub-arch-src",
+            "content": "nope",
+            "mentionedMemberIds": ["m_t2"],
+            "sourceChannelId": c4,
+        })),
+        &[("X-Conflua-Session-Id", s_single)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(arch_src_err["code"], "channel_archived");
+
+    // 3. Multi-channel disambiguation & same-channel preference.
+    let (st, local_pref) = send(
+        "POST",
+        &format!("/api/channel/{c2}/message"),
+        Some(json!({
+            "publicationId": "pub-local-pref",
+            "content": "same channel preferred",
+            "mentionedMemberIds": ["m_t2"],
+        })),
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(local_pref["senderId"], "m_multi_c2");
+    assert!(local_pref.get("senderChannelId").is_none());
+    assert!(local_pref.get("senderChannelName").is_none());
+
+    let (st, amb_err) = send(
+        "POST",
+        &format!("/api/channel/{c5}/message"),
+        Some(json!({
+            "publicationId": "pub-amb",
+            "content": "ambiguous",
+            "mentionedMemberIds": ["m_t5"],
+        })),
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(amb_err["code"], "ambiguous_source_channel");
+    assert_eq!(
+        amb_err["details"]["candidates"].as_array().unwrap().len(),
+        3
+    );
+
+    let (st, blank_src_err) = send(
+        "POST",
+        &format!("/api/channel/{c5}/message"),
+        Some(json!({
+            "publicationId": "pub-blank-src",
+            "content": "bad src",
+            "mentionedMemberIds": ["m_t5"],
+            "sourceChannelId": "   ",
+        })),
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(blank_src_err["code"], "validation_error");
+
+    // Explicit snake_case source_channel_id succeeds.
+    let (st, disambig) = send(
+        "POST",
+        &format!("/api/channel/{c5}/message"),
+        Some(json!({
+            "publicationId": "pub-disambig",
+            "content": "from c1",
+            "mentionedMemberIds": ["m_t5"],
+            "source_channel_id": c1,
+        })),
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(disambig["senderId"], "m_multi_c1");
+    assert_eq!(disambig["senderChannelId"], c1);
+    assert_eq!(disambig["senderChannelName"], "main");
+
+    let (st, amb_pub_err) = send(
+        "GET",
+        &format!("/api/channel/{c5}/publication/pub-disambig"),
+        None,
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(amb_pub_err["code"], "ambiguous_source_channel");
+
+    let (st, pub_snake) = send(
+        "GET",
+        &format!("/api/channel/{c5}/publication/pub-disambig?source_channel_id={c1}"),
+        None,
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pub_snake["id"], disambig["id"]);
+
+    let (st, pub_camel) = send(
+        "GET",
+        &format!("/api/channel/{c5}/publication/pub-disambig?sourceChannelId={c1}"),
+        None,
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pub_camel["id"], disambig["id"]);
+
+    // /member/{member_id}/... uniquely disambiguates without sourceChannelId.
+    let (st, by_member) = send(
+        "POST",
+        &format!("/api/channel/{c5}/member/m_multi_c1/message"),
+        Some(json!({
+            "publicationId": "pub-by-member",
+            "content": "via member path",
+            "mentionedMemberIds": ["m_t5"],
+        })),
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(by_member["senderId"], "m_multi_c1");
+    assert_eq!(by_member["senderChannelId"], c1);
+
+    let (st, got_by_member) = send(
+        "GET",
+        &format!("/api/channel/{c5}/member/m_multi_c1/publication/pub-by-member"),
+        None,
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(got_by_member["id"], by_member["id"]);
+
+    let (st, mismatch_err) = send(
+        "POST",
+        &format!("/api/channel/{c5}/member/m_t5/message"),
+        Some(json!({
+            "publicationId": "pub-mismatch",
+            "content": "impersonate",
+            "mentionedMemberIds": ["m_t5"],
+        })),
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(mismatch_err["code"], "member_session_mismatch");
+
+    let (st, missing_member_err) = send(
+        "POST",
+        &format!("/api/channel/{c5}/member/m_does_not_exist/message"),
+        Some(json!({
+            "publicationId": "pub-missing",
+            "content": "missing",
+            "mentionedMemberIds": ["m_t5"],
+        })),
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(missing_member_err["code"], "member_not_found");
+
+    // Explicit sourceChannelId where caller IS joined: distinguish mismatch (403) & missing (404)
+    // instead of reporting session_not_joined, while archived source still yields 409.
+    let (st, mismatch_with_src) = send(
+        "POST",
+        &format!("/api/channel/{c5}/member/m_c1/message"),
+        Some(json!({
+            "publicationId": "pub-mismatch-src",
+            "content": "impersonate with explicit source",
+            "mentionedMemberIds": ["m_t5"],
+            "sourceChannelId": c1,
+        })),
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(mismatch_with_src["code"], "member_session_mismatch");
+
+    let (st, missing_with_src) = send(
+        "POST",
+        &format!("/api/channel/{c5}/member/m_does_not_exist/message"),
+        Some(json!({
+            "publicationId": "pub-missing-src",
+            "content": "missing with explicit source",
+            "mentionedMemberIds": ["m_t5"],
+            "sourceChannelId": c1,
+        })),
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(missing_with_src["code"], "member_not_found");
+
+    let (st, arch_member_src) = send(
+        "POST",
+        &format!("/api/channel/{c5}/member/m_arch/message"),
+        Some(json!({
+            "publicationId": "pub-arch-member-src",
+            "content": "archived source via member path",
+            "mentionedMemberIds": ["m_t5"],
+            "sourceChannelId": c4,
+        })),
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(arch_member_src["code"], "channel_archived");
+
+    // 4. Same-session self-delivery loop guard.
+    let (st, self_loop_err) = send(
+        "POST",
+        &format!("/api/channel/{c2}/message"),
+        Some(json!({
+            "publicationId": "pub-loop-only",
+            "content": "ping myself",
+            "mentionedMemberIds": ["m_multi_c2"],
+            "sourceChannelId": c1,
+        })),
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(self_loop_err["code"], "no_other_recipients");
+
+    let (st, group_filtered) = send(
+        "POST",
+        &format!("/api/channel/{c2}/message"),
+        Some(json!({
+            "publicationId": "pub-loop-group",
+            "content": "ping team",
+            "mentionedGroupIds": ["g_c2"],
+            "sourceChannelId": c1,
+        })),
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(group_filtered["recipientIds"], json!(["m_t2"]));
+
+    // 5. Read-only GET publication remains allowed after target channel is archived.
+    let mut c5_ch = storage.find_channel(&c5).await.unwrap().unwrap();
+    c5_ch.status = ChannelStatus::Archived;
+    c5_ch.archived_at = Some(Utc::now());
+    storage.update_channel(&c5_ch).await.unwrap();
+    let (st, ro_pub) = send(
+        "GET",
+        &format!("/api/channel/{c5}/publication/pub-disambig?sourceChannelId={c1}"),
+        None,
+        &[("X-Conflua-Session-Id", s_multi)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ro_pub["id"], disambig["id"]);
+
+    // 6. Cross-channel image upload (single & multi-channel succeed, cross-room 404, archived 409).
+    let make_chunk = |chunk_type: &[u8; 4], payload: &[u8]| -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + payload.len());
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(chunk_type);
+        out.extend_from_slice(payload);
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &byte in chunk_type.iter().chain(payload.iter()) {
+            crc ^= byte as u32;
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        out.extend_from_slice(&(!crc).to_be_bytes());
+        out
+    };
+    let mut png_1x1 = Vec::new();
+    png_1x1.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    png_1x1.extend_from_slice(&make_chunk(
+        b"IHDR",
+        &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0],
+    ));
+    // zlib stored block for 4 zero bytes (filter=0, R=0, G=0, B=0) + Adler-32 (s1=1, s2=4).
+    png_1x1.extend_from_slice(&make_chunk(
+        b"IDAT",
+        &[
+            0x78, 0x01, 0x01, 0x04, 0x00, 0xFB, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00,
+            0x01,
+        ],
+    ));
+    png_1x1.extend_from_slice(&make_chunk(b"IEND", &[]));
+    let upload_png = |ch_id: &str, sid: &str| {
+        let app = app.clone();
+        let ch_id = ch_id.to_string();
+        let sid = sid.to_string();
+        let png_1x1 = png_1x1.clone();
+        async move {
+            let boundary = "conflua-x-boundary";
+            let mut body = Vec::new();
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dot.png\"\r\nContent-Type: image/png\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            body.extend_from_slice(&png_1x1);
+            body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/channel/{ch_id}/image"))
+                        .header(
+                            header::CONTENT_TYPE,
+                            format!("multipart/form-data; boundary={boundary}"),
+                        )
+                        .header("X-Conflua-Session-Id", sid)
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let st = resp.status();
+            let raw = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let val: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+            (st, val)
+        }
+    };
+
+    let (st, img_single) = upload_png(&c2, s_single).await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert!(img_single["url"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("/api/channel/{c2}/image/")));
+
+    // Uploaded cross-channel image can be published in a cross-channel message to c2.
+    let img_md = img_single["markdown"].as_str().unwrap();
+    let (st, msg_with_img) = send(
+        "POST",
+        &format!("/api/channel/{c2}/message"),
+        Some(json!({
+            "publicationId": "pub-x-img",
+            "content": format!("附截图 {img_md}"),
+            "mentionedMemberIds": ["m_t2"],
+        })),
+        &[("X-Conflua-Session-Id", s_single)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(msg_with_img["senderChannelId"], c1);
+    assert!(msg_with_img["content"].as_str().unwrap().contains(img_md));
+
+    // Multi-channel session uploading to unjoined active c6 does not trigger ambiguous_source_channel.
+    let (st, img_multi) = upload_png(&c6, s_multi).await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert!(img_multi["url"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("/api/channel/{c6}/image/")));
+
+    let (st, img_arch) = upload_png(&c4, s_single).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(img_arch["code"], "channel_archived");
+
+    let (st, img_cross) = upload_png(&c2, s_other).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(img_cross["code"], "session_not_joined");
 }

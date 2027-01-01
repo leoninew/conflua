@@ -386,6 +386,8 @@ async fn startup_submitting_delivery_recovery_is_visible_via_http_and_events() {
                 seq: 1,
                 sender_id: "m_rec_h".into(),
                 sender_name: "用户".into(),
+                sender_channel_id: None,
+                sender_channel_name: None,
                 content: "in-flight before restart".into(),
                 capabilities: vec![],
                 mentioned_member_ids: vec!["m_rec_a".into()],

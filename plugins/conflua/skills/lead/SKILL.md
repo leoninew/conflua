@@ -38,7 +38,7 @@ description: 在 Conflua 频道中担任任务主责统筹角色时使用：以�
   - **用户未提及推理强度时，优先采用该模型的 `effectiveReasoningEffort`（或省略由服务端自动套用，配置优先、未配置默认 `"high"`）**（对照 `supportedReasoningEfforts`：不支持则省略，不含 `"high"` 时由服务端或按模型默认/最接近档位兜底）。
 - **添加频道或 Worktree 开启新任务**：
   - **新频道与当前会话 `workingPath` 相同**（如在普通频道建 `use_worktree=False` 普通新频道）：建完频道可把自身以 `kind="existing"` 加入，或按需用 `kind="new"` 建成员后直接推进。
-  - **新频道与当前会话 `workingPath` 不同**（建 `use_worktree=True` 独立 Worktree，或从 Worktree 频道建普通新频道）：启用 worktree 时调 `channel_create(..., use_worktree=True, worktree_name=英文短名)`（手工建 worktree 也统一放主仓同级 `<parent>/<repo>-<slug>`，不放用户目录或仓内，可选用 `conflua worktree create <slug>`）。**禁止**把当前会话以 `existing` 绑定到新频道，也**禁止**直接向新频道发消息；直接跨频道调 `member_add(channel_id=新频道, ..., session={"kind": "new", ...})` 在新目录拉起新主责/团队，再回到**当前原频道**汇报并附一段**可直接复制粘贴的交接提示词**，让用户切到新频道粘贴并 `@` 新成员启动。
+  - **新频道与当前会话 `workingPath` 不同**（建 `use_worktree=True` 独立 Worktree，或从 Worktree 频道建普通新频道）：启用 worktree 时调 `channel_create(..., use_worktree=True, worktree_name=英文短名)`（手工建 worktree 也统一放主仓同级 `<parent>/<repo>-<slug>`，不放用户目录或仓内，可选用 `conflua worktree create <slug>`）。**禁止**把当前会话以 `existing` 绑定到新频道，`task_*` / `member_context` / `member_catalog` 仍需目标频道内成员执行；直接跨频道调 `member_add(channel_id=新频道, ..., session={"kind": "new", ...})` 在新目录拉起新主责/团队，按需通过同项目跨频道 `message_publish(channel_id=新频道, ..., source_channel_id=原频道?)` 投递启动消息，然后**必须回到当前原频道向 `@用户` 知会**目标频道、接收人、消息 `#seq` 与投递目的（严禁静默跨频道串联或无意义“收到”循环）。
 
 ### 3. 并行提速，冲突现场解决
 

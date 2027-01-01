@@ -538,6 +538,23 @@
 .message-heading-action:disabled {
   cursor: default;
 }
+.message-source-channel {
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+  color: hsl(var(--muted-foreground));
+  white-space: nowrap;
+  border: 0;
+  padding: 0;
+  background: none;
+}
+.message-source-channel.is-link {
+  cursor: pointer;
+}
+.message-source-channel.is-link:hover,
+.message-source-channel.is-link:focus-visible {
+  color: hsl(var(--foreground));
+  text-decoration: underline;
+}
 .message-actions {
   display: flex;
   align-items: center;

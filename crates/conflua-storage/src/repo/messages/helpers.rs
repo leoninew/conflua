@@ -95,13 +95,15 @@ pub(super) async fn insert_message_sqlite_conn(
 ) -> Result<(), DomainError> {
     let caps_json = serde_json::to_string(&message.capabilities).unwrap_or_else(|_| "[]".into());
     let created_str = format_ts(message.created_at);
+    let sender_channel_id = message.sender_channel_id.as_deref().unwrap_or(channel_id);
     sqlx::query(
-        "INSERT INTO messages (id, room_id, channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+        "INSERT INTO messages (id, room_id, channel_id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
     )
     .bind(&message.id)
     .bind(room_id)
     .bind(channel_id)
+    .bind(sender_channel_id)
     .bind(&message.sender_id)
     .bind(&message.reply_to_message_id)
     .bind(message.seq)
@@ -205,13 +207,15 @@ pub(super) async fn insert_message_pg_conn(
     message: &Message,
 ) -> Result<(), DomainError> {
     let caps_json = serde_json::to_string(&message.capabilities).unwrap_or_else(|_| "[]".into());
+    let sender_channel_id = message.sender_channel_id.as_deref().unwrap_or(channel_id);
     sqlx::query(
-        "INSERT INTO messages (id, room_id, channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false)",
+        "INSERT INTO messages (id, room_id, channel_id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false)",
     )
     .bind(&message.id)
     .bind(room_id)
     .bind(channel_id)
+    .bind(sender_channel_id)
     .bind(&message.sender_id)
     .bind(&message.reply_to_message_id)
     .bind(message.seq)
@@ -438,8 +442,10 @@ pub(super) async fn hydrate_messages_sqlite_conn(
     let mut msg_ids: Vec<String> = Vec::with_capacity(rows.len());
     let mut seen_msg_ids: HashSet<String> = HashSet::with_capacity(rows.len());
     let mut has_duplicate_msg_ids = false;
-    let mut sender_ids: Vec<String> = Vec::new();
-    let mut seen_sender_ids: HashSet<String> = HashSet::new();
+    let mut sender_pairs: Vec<(String, String)> = Vec::new();
+    let mut seen_sender_pairs: HashSet<(String, String)> = HashSet::new();
+    let mut cross_channel_ids: Vec<String> = Vec::new();
+    let mut seen_cross_channel_ids: HashSet<String> = HashSet::new();
 
     for row in rows {
         let msg_id: String = row.get("id");
@@ -448,26 +454,54 @@ pub(super) async fn hydrate_messages_sqlite_conn(
         } else {
             has_duplicate_msg_ids = true;
         }
+        let sender_channel_id: String = row.get("sender_channel_id");
         let sender_id: String = row.get("publisher_id");
-        if seen_sender_ids.insert(sender_id.clone()) {
-            sender_ids.push(sender_id);
+        if seen_sender_pairs.insert((sender_channel_id.clone(), sender_id.clone())) {
+            sender_pairs.push((sender_channel_id.clone(), sender_id));
+        }
+        if sender_channel_id != channel_id
+            && seen_cross_channel_ids.insert(sender_channel_id.clone())
+        {
+            cross_channel_ids.push(sender_channel_id);
         }
     }
 
-    // 1. Batch-load sender display names
-    let mut sender_names: HashMap<String, String> = HashMap::with_capacity(sender_ids.len());
-    for chunk in sender_ids.chunks(SQLITE_BATCH_IN_CHUNK_SIZE) {
+    // 1. Batch-load sender display names by (room_id, sender_channel_id, publisher_id)
+    // including soft-deleted members so historical messages keep their sender names.
+    let mut sender_names: HashMap<(String, String), String> =
+        HashMap::with_capacity(sender_pairs.len());
+    for chunk in sender_pairs.chunks(SQLITE_BATCH_IN_CHUNK_SIZE / 2) {
+        let tuples = vec!["(?, ?)"; chunk.len()].join(", ");
         let sql = format!(
-            "SELECT id, name FROM members WHERE room_id = ? AND channel_id = ? AND id IN ({})",
-            sqlite_placeholders(chunk.len())
+            "SELECT channel_id, id, name FROM members
+             WHERE room_id = ? AND (channel_id, id) IN (VALUES {tuples})"
         );
-        let mut q = sqlx::query(&sql).bind(room_id).bind(channel_id);
-        for sid in chunk {
-            q = q.bind(sid);
+        let mut q = sqlx::query(&sql).bind(room_id);
+        for (sc_id, sid) in chunk {
+            q = q.bind(sc_id).bind(sid);
         }
         let member_rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
         for r in member_rows {
-            sender_names.insert(r.get("id"), r.get("name"));
+            sender_names.insert((r.get("channel_id"), r.get("id")), r.get("name"));
+        }
+    }
+
+    // 1b. Batch-load source channel names only when cross-channel messages are present
+    // (including archived and soft-deleted channels).
+    let mut channel_names: HashMap<String, String> =
+        HashMap::with_capacity(cross_channel_ids.len());
+    for chunk in cross_channel_ids.chunks(SQLITE_BATCH_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT id, name FROM channels WHERE room_id = ? AND id IN ({})",
+            sqlite_placeholders(chunk.len())
+        );
+        let mut q = sqlx::query(&sql).bind(room_id);
+        for cid in chunk {
+            q = q.bind(cid);
+        }
+        let ch_rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
+        for r in ch_rows {
+            channel_names.insert(r.get("id"), r.get("name"));
         }
     }
 
@@ -574,8 +608,18 @@ pub(super) async fn hydrate_messages_sqlite_conn(
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let msg_id: String = row.get("id");
+        let raw_sender_channel_id: String = row.get("sender_channel_id");
         let sender_id: String = row.get("publisher_id");
-        let sender_name = sender_names.get(&sender_id).cloned().unwrap_or_default();
+        let sender_name = sender_names
+            .get(&(raw_sender_channel_id.clone(), sender_id.clone()))
+            .cloned()
+            .unwrap_or_default();
+        let (sender_channel_id, sender_channel_name) = if raw_sender_channel_id != channel_id {
+            let name = channel_names.get(&raw_sender_channel_id).cloned();
+            (Some(raw_sender_channel_id), name)
+        } else {
+            (None, None)
+        };
         let (mentioned_member_ids, mentioned_group_ids, group_mentions, recipient_ids, deliveries) =
             if has_duplicate_msg_ids {
                 (
@@ -602,6 +646,8 @@ pub(super) async fn hydrate_messages_sqlite_conn(
             seq: row.get("seq"),
             sender_id,
             sender_name,
+            sender_channel_id,
+            sender_channel_name,
             content: row.get("content"),
             capabilities: parse_capabilities(&caps_raw),
             mentioned_member_ids,
@@ -639,8 +685,11 @@ pub(super) async fn hydrate_messages_pg_conn(
     let mut msg_ids: Vec<String> = Vec::with_capacity(rows.len());
     let mut seen_msg_ids: HashSet<String> = HashSet::with_capacity(rows.len());
     let mut has_duplicate_msg_ids = false;
-    let mut sender_ids: Vec<String> = Vec::new();
-    let mut seen_sender_ids: HashSet<String> = HashSet::new();
+    let mut sender_channel_ids: Vec<String> = Vec::new();
+    let mut sender_member_ids: Vec<String> = Vec::new();
+    let mut seen_sender_pairs: HashSet<(String, String)> = HashSet::new();
+    let mut cross_channel_ids: Vec<String> = Vec::new();
+    let mut seen_cross_channel_ids: HashSet<String> = HashSet::new();
 
     for row in rows {
         let msg_id: String = row.get("id");
@@ -649,25 +698,57 @@ pub(super) async fn hydrate_messages_pg_conn(
         } else {
             has_duplicate_msg_ids = true;
         }
+        let sender_channel_id: String = row.get("sender_channel_id");
         let sender_id: String = row.get("publisher_id");
-        if seen_sender_ids.insert(sender_id.clone()) {
-            sender_ids.push(sender_id);
+        if seen_sender_pairs.insert((sender_channel_id.clone(), sender_id.clone())) {
+            sender_channel_ids.push(sender_channel_id.clone());
+            sender_member_ids.push(sender_id);
+        }
+        if sender_channel_id != channel_id
+            && seen_cross_channel_ids.insert(sender_channel_id.clone())
+        {
+            cross_channel_ids.push(sender_channel_id);
         }
     }
 
-    // 1. Batch-load sender display names
+    // 1. Batch-load sender display names by (room_id, sender_channel_id, publisher_id)
+    // including soft-deleted members so historical messages keep their sender names.
     let member_rows = sqlx::query(
-        "SELECT id, name FROM members WHERE room_id = $1 AND channel_id = $2 AND id = ANY($3)",
+        "SELECT channel_id, id, name
+         FROM members
+         WHERE room_id = $1
+           AND (channel_id, id) IN (
+               SELECT u.channel_id, u.id
+               FROM unnest($2::text[], $3::text[]) AS u(channel_id, id)
+           )",
     )
     .bind(room_id)
-    .bind(channel_id)
-    .bind(&sender_ids)
+    .bind(&sender_channel_ids)
+    .bind(&sender_member_ids)
     .fetch_all(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
-    let mut sender_names: HashMap<String, String> = HashMap::with_capacity(member_rows.len());
+    let mut sender_names: HashMap<(String, String), String> =
+        HashMap::with_capacity(member_rows.len());
     for r in member_rows {
-        sender_names.insert(r.get("id"), r.get("name"));
+        sender_names.insert((r.get("channel_id"), r.get("id")), r.get("name"));
+    }
+
+    // 1b. Batch-load source channel names only when cross-channel messages are present
+    // (including archived and soft-deleted channels).
+    let mut channel_names: HashMap<String, String> =
+        HashMap::with_capacity(cross_channel_ids.len());
+    if !cross_channel_ids.is_empty() {
+        let ch_rows =
+            sqlx::query("SELECT id, name FROM channels WHERE room_id = $1 AND id = ANY($2)")
+                .bind(room_id)
+                .bind(&cross_channel_ids)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+        for r in ch_rows {
+            channel_names.insert(r.get("id"), r.get("name"));
+        }
     }
 
     // 2. Batch-load member mentions ordered by position ASC
@@ -765,8 +846,18 @@ pub(super) async fn hydrate_messages_pg_conn(
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let msg_id: String = row.get("id");
+        let raw_sender_channel_id: String = row.get("sender_channel_id");
         let sender_id: String = row.get("publisher_id");
-        let sender_name = sender_names.get(&sender_id).cloned().unwrap_or_default();
+        let sender_name = sender_names
+            .get(&(raw_sender_channel_id.clone(), sender_id.clone()))
+            .cloned()
+            .unwrap_or_default();
+        let (sender_channel_id, sender_channel_name) = if raw_sender_channel_id != channel_id {
+            let name = channel_names.get(&raw_sender_channel_id).cloned();
+            (Some(raw_sender_channel_id), name)
+        } else {
+            (None, None)
+        };
         let (mentioned_member_ids, mentioned_group_ids, group_mentions, recipient_ids, deliveries) =
             if has_duplicate_msg_ids {
                 (
@@ -792,6 +883,8 @@ pub(super) async fn hydrate_messages_pg_conn(
             seq: row.get("seq"),
             sender_id,
             sender_name,
+            sender_channel_id,
+            sender_channel_name,
             content: row.get("content"),
             capabilities: parse_capabilities(&caps_raw),
             mentioned_member_ids,

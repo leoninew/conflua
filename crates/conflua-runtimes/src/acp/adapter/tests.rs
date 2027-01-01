@@ -18,6 +18,7 @@ fn make_req(sid: &str, seq: i64, content: &str) -> DeliveryRequest {
     DeliveryRequest {
         delivery_id: format!("d-{sid}-{seq}"),
         channel_id: "c1".into(),
+        sender_channel_id: None,
         message_seq: seq,
         sender: "u".into(),
         recipient: "a".into(),

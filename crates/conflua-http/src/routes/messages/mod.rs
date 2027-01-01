@@ -4,15 +4,20 @@ mod query;
 #[cfg(test)]
 mod tests;
 
+use axum::http::HeaderMap;
 use axum::routing::{delete, get, post};
 use axum::Router;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use conflua_domain::domain_error::DomainError;
+use conflua_domain::models::{Channel, Member, MemberKind};
 use conflua_domain::tsid::new_tsid;
 use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicU64, Ordering};
 use uuid::Uuid;
 
+use crate::error::{
+    normalize_source_channel_id, resolve_caller_room_session_member, validate_caller_room_session,
+};
 use crate::state::AppState;
 
 use inbox_queue::{ack_member_inbox, get_member_inbox, queue_clear, queue_delete, queue_list};
@@ -21,6 +26,85 @@ use query::{
     delete_message, get_message, get_message_by_seq, get_publication_human, get_publication_member,
     list_messages, message_updates,
 };
+
+/// Resolve the publishing/querying sender across same-channel and same-room cross-channel calls.
+/// Returns `(sender_channel_id, sender_channel_name, sender_member)`.
+pub(super) async fn resolve_message_sender(
+    state: &AppState,
+    headers: &HeaderMap,
+    ch: &Channel,
+    target_members: &[Member],
+    as_member_id: Option<&str>,
+    source_channel_id: Option<&str>,
+) -> Result<(String, String, Member), DomainError> {
+    let explicit_source = normalize_source_channel_id(source_channel_id)?;
+    match as_member_id {
+        Some(mid) => {
+            if let Some(resolved) = resolve_caller_room_session_member(
+                state,
+                headers,
+                &ch.room_id,
+                &ch.id,
+                mid,
+                explicit_source.as_deref(),
+            )
+            .await?
+            {
+                return Ok((resolved.channel_id, resolved.channel_name, resolved.member));
+            }
+            if explicit_source.as_deref().is_none_or(|src| src == ch.id) {
+                if let Some(member) = target_members.iter().find(|m| m.id == mid) {
+                    return Ok((ch.id.clone(), ch.name.clone(), member.clone()));
+                }
+            }
+            let room_channels = state
+                .storage
+                .list_channels(&ch.room_id, Some("active"))
+                .await?;
+            for src_ch in room_channels {
+                if src_ch.id == ch.id {
+                    continue;
+                }
+                if explicit_source
+                    .as_deref()
+                    .is_some_and(|src| src != src_ch.id)
+                {
+                    continue;
+                }
+                if let Some(member) = state
+                    .storage
+                    .find_member(&ch.room_id, &src_ch.id, mid)
+                    .await?
+                {
+                    return Ok((src_ch.id, src_ch.name, member));
+                }
+            }
+            Err(DomainError::not_found(
+                "member_not_found",
+                "聊天室成员不存在",
+            ))
+        }
+        None => {
+            if let Some(resolved) = validate_caller_room_session(
+                state,
+                headers,
+                &ch.room_id,
+                &ch.id,
+                explicit_source.as_deref(),
+            )
+            .await?
+            {
+                return Ok((resolved.channel_id, resolved.channel_name, resolved.member));
+            }
+            let human = target_members
+                .iter()
+                .find(|m| m.kind == MemberKind::Human)
+                .cloned()
+                .ok_or_else(|| DomainError::not_found("member_not_found", "聊天室成员不存在"))?;
+            Ok((ch.id.clone(), ch.name.clone(), human))
+        }
+    }
+}
 
 pub(super) fn new_uuid_v4_string() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(1);

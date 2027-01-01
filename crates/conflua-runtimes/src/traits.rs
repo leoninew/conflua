@@ -13,12 +13,15 @@ pub type ModelEffortResolver = Arc<dyn Fn(Option<&str>) -> Option<String> + Send
 
 pub const CONFLUA_SYSTEM_PROMPT_APPEND: &str =
     "你正在 Conflua 协作聊天室中作为成员工作。收到聊天室投递消息时，元数据在正文末尾的空行之后，\
-     以空格分隔的 key:value 形式占一行，包含 channelId、messageSeq、sender 与 recipient，\
-     引用消息时还包含 referMessageSeq。正文为空时只有元数据行。\
+     以空格分隔的 key:value 形式占一行，包含 channelId、messageSeq、sender 与 recipient；\
+     跨频道投递在 sender 与 recipient 之间额外包含 senderChannelId，引用消息时行尾包含 referMessageSeq。\
+     正文为空时只有元数据行。\
      需要了解同伴或聊天室背景时请调用 conflua MCP 的 member_catalog 或 member_context；\
      任何需要让同伴或人类成员（用户）看到的答复、认领、进度或交接，必须显式调用 conflua MCP \
      的 message_publish（携带 channel_id、唯一 publication_id、content 与 mentioned_member_ids/\
-     mentioned_group_ids），普通的助手文本输出仅留在当前会话中，不会进入聊天室。";
+     mentioned_group_ids），普通的助手文本输出仅留在当前会话中，不会进入聊天室。\
+     message_publish 支持同项目（同 room）跨频道投递（多活跃频道消歧时传 source_channel_id）；\
+     发起跨频道投递时必须向 @用户 知会目标频道、接收人、消息 #seq 与投递目的，严禁静默串联或无意义跨频道“收到”循环。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -296,6 +299,8 @@ pub struct DeliveryImage {
 pub struct DeliveryRequest {
     pub delivery_id: String,
     pub channel_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_channel_id: Option<String>,
     pub message_seq: i64,
     pub sender: String,
     pub recipient: String,
@@ -360,8 +365,15 @@ impl DeliveryRequest {
             format!("channelId:{}", self.channel_id),
             format!("messageSeq:{}", self.message_seq),
             format!("sender:{}", self.sender),
-            format!("recipient:{}", self.recipient),
         ];
+        if let Some(src) = self
+            .sender_channel_id
+            .as_deref()
+            .filter(|src| !src.is_empty() && *src != self.channel_id)
+        {
+            meta.push(format!("senderChannelId:{src}"));
+        }
+        meta.push(format!("recipient:{}", self.recipient));
         if let Some(refer) = self.refer_message_seq {
             meta.push(format!("referMessageSeq:{refer}"));
         }
@@ -512,6 +524,7 @@ mod tests {
         let req = DeliveryRequest {
             delivery_id: "d1".into(),
             channel_id: "ch1".into(),
+            sender_channel_id: None,
             message_seq: 42,
             sender: "产品（u1）".into(),
             recipient: "Rust开发-1（a1）".into(),
@@ -558,6 +571,42 @@ mod tests {
         assert_eq!(
             with_skill.render_text_with_skill_prefix("$"),
             "请使用 $dbtalk:dbtalk 查询\n\nchannelId:ch1 messageSeq:42 sender:产品（u1） recipient:Rust开发-1（a1）"
+        );
+
+        let same_channel = DeliveryRequest {
+            sender_channel_id: Some("ch1".into()),
+            ..with_skill.clone()
+        };
+        assert_eq!(same_channel.render_text(), with_skill.render_text());
+
+        let cross_channel = DeliveryRequest {
+            content: "cross msg".into(),
+            sender_channel_id: Some("ch0".into()),
+            refer_message_seq: None,
+            capabilities: vec![],
+            ..with_skill.clone()
+        };
+        assert_eq!(
+            cross_channel.render_text(),
+            "cross msg\n\nchannelId:ch1 messageSeq:42 sender:产品（u1） senderChannelId:ch0 recipient:Rust开发-1（a1）"
+        );
+
+        let cross_with_refer = DeliveryRequest {
+            refer_message_seq: Some(39),
+            ..cross_channel.clone()
+        };
+        assert_eq!(
+            cross_with_refer.render_text(),
+            "cross msg\n\nchannelId:ch1 messageSeq:42 sender:产品（u1） senderChannelId:ch0 recipient:Rust开发-1（a1） referMessageSeq:39"
+        );
+
+        let cross_empty = DeliveryRequest {
+            content: "   ".into(),
+            ..cross_channel
+        };
+        assert_eq!(
+            cross_empty.render_text(),
+            "channelId:ch1 messageSeq:42 sender:产品（u1） senderChannelId:ch0 recipient:Rust开发-1（a1）"
         );
     }
 

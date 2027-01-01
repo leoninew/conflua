@@ -11,7 +11,7 @@
       "listChanged": false
     }
   },
-  "instructions": "Use the conflua skill across Codex, Antigravity, Grok Build and Claude Code. Member identity is resolved from MCP session context (threadId, conversationId, ANTIGRAVITY_CONVERSATION_ID or CONFLUA_SESSION_ID); pass channel_id explicitly for channel tools. Ordinary assistant output is NOT visible in the room: call message_publish with a unique publication_id and explicit targets (mention 用户 to reply to the human). Delivered messages end with a blank line followed by channelId, messageSeq, sender, recipient and optional referMessageSeq. Use member_catalog/member_tree to inspect room, workingPath, self and peers, and channel_list to discover channels. Member, group, capability management and read-only message tools (member_add, member_tree, member_sessions, channel_skills, member_mcp, message_list, message_get, etc.) work cross-channel without joining the target channel first. However, member_add(session={kind: existing, ...}) and member_bind require session.cwd == channel.workingPath, and collaboration tools (message_publish, member_context, task_*) require joining the target channel. When creating a new use_worktree=true channel for a new task: NEVER bind your current session as existing and NEVER call message_publish into NEW_CH; instead call member_add(channel_id=NEW_CH, ..., session={kind: new, ...}) to create new member(s) in the worktree, then call message_publish(channel_id=OLD_CH, ...) in your current channel with a copyable handoff prompt for the user to paste and @ the new member in NEW_CH. Never blindly retry unknown writes or *_partial errors: inspect error.channelId (channel_get), publication_id (message_publication_get), session_get, member_tree, sessionCloseFailures or worktreeCleanupFailure first. Before deleting a worktree channel with remove_worktree=true, inspect channel_worktree_removal_preview first and only pass force_delete_branch=true with explicit user confirmation. Do not infer task completion from queued, received or an empty queue. Only pass clear_codex=true to queue_clear or confirmed=true to preferences_apply_codex_proxy when explicitly authorized by the user.",
+  "instructions": "Use the conflua skill across Codex, Antigravity, Grok Build and Claude Code. Member identity is resolved from MCP session context (threadId, conversationId, ANTIGRAVITY_CONVERSATION_ID or CONFLUA_SESSION_ID); pass channel_id explicitly for channel tools. Ordinary assistant output is NOT visible in the room: call message_publish with a unique publication_id and explicit targets (mention 用户 to reply to the human). Delivered messages end with a blank line followed by channelId, messageSeq, sender, optional senderChannelId (only on cross-channel deliveries), recipient and optional referMessageSeq. Use member_catalog/member_tree to inspect room, workingPath, self and peers, and channel_list to discover channels. Member, group, capability management and read-only message tools (member_add, member_tree, member_sessions, channel_skills, member_mcp, message_list, message_get, etc.) work cross-channel without joining the target channel first. message_publish, message_publication_get and image_upload also support cross-channel delivery within the SAME room (pass source_channel_id when your session belongs to multiple active channels in the room); cross-room calls fail with session_not_joined. However, member_add(session={kind: existing, ...}) and member_bind still require session.cwd == channel.workingPath, and member_context, member_catalog and task_* still require joining the target channel. When creating a new use_worktree=true channel for a new task: NEVER bind your current session as existing; call member_add(channel_id=NEW_CH, ..., session={kind: new, ...}) to create new member(s) in the worktree, then you may call message_publish(channel_id=NEW_CH, ...) cross-channel to start them. Whenever you perform ANY cross-channel message_publish via skill/CLI/MCP, you MUST inform @用户 (in your original or appropriate channel) with the target channel, recipients, message #seq and purpose; never chain silent cross-channel sends or meaningless cross-channel acknowledgement loops. Never blindly retry unknown writes or *_partial errors: inspect error.channelId (channel_get), publication_id (message_publication_get), session_get, member_tree, sessionCloseFailures or worktreeCleanupFailure first. Before deleting a worktree channel with remove_worktree=true, inspect channel_worktree_removal_preview first and only pass force_delete_branch=true with explicit user confirmation. Do not infer task completion from queued, received or an empty queue. Only pass clear_codex=true to queue_clear or confirmed=true to preferences_apply_codex_proxy when explicitly authorized by the user.",
   "tools": [
     {
       "annotations": {
@@ -476,7 +476,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Upload one local image and return its service URL and Markdown snippet.",
+      "description": "Upload one local image and return its service URL and Markdown snippet. Supports same-room cross-channel uploads without joining the target channel first.",
       "inputSchema": {
         "properties": {
           "file_path": {
@@ -1621,7 +1621,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "Find your original saved publication without sending again.",
+      "description": "Find your original saved publication without sending again. Supports same-room cross-channel lookup; pass source_channel_id when bound to multiple active channels in the room.",
       "inputSchema": {
         "properties": {
           "channel_id": {
@@ -1631,6 +1631,18 @@
           "publication_id": {
             "title": "Publication Id",
             "type": "string"
+          },
+          "source_channel_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Channel Id"
           }
         },
         "required": [
@@ -1649,7 +1661,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Publish as yourself to explicit members or groups discovered through member_tree.\n        Group targets include eligible members in every descendant group.\n        Optional capabilities attach skill or MCP server references discovered via\n        channel_skills or member_mcp.\n        Mention the human member named 用户 to reply to the user, even with no other Agent present.\n        Human recipients are shown in the room and never enter agent delivery queues.\n        Retain publication_id for lookup. References do not inherit targets. Saved is not received.\n        ",
+      "description": "Publish as yourself to explicit members or groups discovered through member_tree.\n        Group targets include eligible members in every descendant group.\n        Supports same-room cross-channel delivery without joining the target channel first;\n        pass source_channel_id when your session belongs to multiple active channels in the room.\n        Whenever sending cross-channel via skill/CLI/MCP, you MUST inform @用户 (target channel,\n        recipients, message #seq, and purpose) and avoid meaningless cross-channel ack loops.\n        Optional capabilities attach skill or MCP server references discovered via\n        channel_skills or member_mcp.\n        Mention the human member named 用户 to reply to the user, even with no other Agent present.\n        Human recipients are shown in the room and never enter agent delivery queues.\n        Retain publication_id for lookup. References do not inherit targets. Saved is not received.\n        ",
       "inputSchema": {
         "properties": {
           "channel_id": {
@@ -1663,6 +1675,18 @@
           "content": {
             "title": "Content",
             "type": "string"
+          },
+          "source_channel_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Channel Id"
           },
           "mentioned_member_ids": {
             "anyOf": [

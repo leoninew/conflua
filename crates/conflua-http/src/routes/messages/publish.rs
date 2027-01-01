@@ -16,8 +16,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 
 use crate::error::{
-    get_req_id, project_message_images, validate_caller_session, AppError, AppResult,
-    ImagePathMode, JsonBody, RequestId,
+    get_req_id, project_message_images, AppError, AppResult, ImagePathMode, JsonBody, RequestId,
 };
 use crate::state::AppState;
 
@@ -37,6 +36,8 @@ pub(super) struct PublishMessageBody {
     pub(super) reply_to_message_id: Option<String>,
     #[serde(default, alias = "reply_to_message_seq")]
     pub(super) reply_to_message_seq: Option<i64>,
+    #[serde(default, alias = "source_channel_id")]
+    pub(super) source_channel_id: Option<String>,
     #[serde(default)]
     pub(super) capabilities: Vec<CapabilityReference>,
 }
@@ -100,9 +101,22 @@ pub(super) async fn publish_internal(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+
+    let members = state
+        .storage
+        .list_members(&ch.room_id, &ch.id, false)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    let (sender_channel_id, sender_channel_name, sender) = resolve_message_sender(
+        &state,
+        &headers,
+        &ch,
+        &members,
+        as_member_id.as_deref(),
+        body.source_channel_id.as_deref(),
+    )
+    .await
+    .map_err(|e| AppError::new(e, rid.clone()))?;
 
     if content.chars().count() > state.config.message_max_length {
         return Err(AppError::new(
@@ -118,34 +132,6 @@ pub(super) async fn publish_internal(
     }
     ch.require_active()
         .map_err(|e| AppError::new(e, rid.clone()))?;
-
-    let members = state
-        .storage
-        .list_members(&ch.room_id, &ch.id, false)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
-    let sender = match &as_member_id {
-        Some(mid) => members
-            .iter()
-            .find(|m| m.id == *mid)
-            .cloned()
-            .ok_or_else(|| {
-                AppError::new(
-                    DomainError::not_found("member_not_found", "聊天室成员不存在"),
-                    rid.clone(),
-                )
-            })?,
-        None => members
-            .iter()
-            .find(|m| m.kind == MemberKind::Human)
-            .cloned()
-            .ok_or_else(|| {
-                AppError::new(
-                    DomainError::not_found("member_not_found", "聊天室成员不存在"),
-                    rid.clone(),
-                )
-            })?,
-    };
 
     if sender.kind == MemberKind::Human && mentioned_member_ids.iter().any(|id| id == &sender.id) {
         return Err(AppError::new(
@@ -260,11 +246,24 @@ pub(super) async fn publish_internal(
         ));
     }
 
+    let sender_session_lower = sender
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
     let mention_set: HashSet<&str> = mentioned_member_ids.iter().map(String::as_str).collect();
     let recipient_ids: Vec<String> = members
         .iter()
         .filter(|m| {
+            let same_session = sender_session_lower.as_deref().is_some_and(|s| {
+                m.session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|ms| ms.eq_ignore_ascii_case(s))
+            });
             m.id != sender.id
+                && !same_session
                 && (mention_set.contains(m.id.as_str())
                     || m.group_id
                         .as_deref()
@@ -330,12 +329,19 @@ pub(super) async fn publish_internal(
         }
     }
 
+    let (msg_sender_channel_id, msg_sender_channel_name) = if sender_channel_id != ch.id {
+        (Some(sender_channel_id), Some(sender_channel_name))
+    } else {
+        (None, None)
+    };
     let mut message = Message {
         id: msg_id,
         publication_id: Some(body.publication_id),
         seq: 0,
         sender_id: sender.id,
         sender_name: sender.name,
+        sender_channel_id: msg_sender_channel_id,
+        sender_channel_name: msg_sender_channel_name,
         content,
         capabilities,
         mentioned_member_ids,

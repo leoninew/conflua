@@ -164,6 +164,8 @@ async fn storage_delivery_coordinator_probes_claims_atomically_and_completes_wit
         seq: 0,
         sender_id: "u1".into(),
         sender_name: "用户".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "hello bot".into(),
         capabilities: vec![CapabilityReference::Skill {
             id: "flow".into(),
@@ -221,6 +223,8 @@ async fn storage_delivery_coordinator_probes_claims_atomically_and_completes_wit
     assert_eq!(claimed.request.recipient, "Bot（a1）");
     assert_eq!(claimed.request.capabilities.len(), 1);
     assert_eq!(claimed.request.capabilities[0].kind, "skill");
+    assert_eq!(claimed.request.sender_channel_id, None);
+    assert!(!claimed.request.render_text().contains("senderChannelId:"));
     assert!(claimed.request.steer_if_active);
     // Second claim while submitting returns None.
     assert!(coord
@@ -237,6 +241,8 @@ async fn storage_delivery_coordinator_probes_claims_atomically_and_completes_wit
         seq: 0,
         sender_id: "u1".into(),
         sender_name: "用户".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "interrupted".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["a1".into()],
@@ -488,6 +494,8 @@ async fn delivery_outcome_4_state_classification_and_presence_refresher_work() {
                 seq: 0,
                 sender_id: "u1".into(),
                 sender_name: "User".into(),
+                sender_channel_id: None,
+                sender_channel_name: None,
                 content: format!("msg {id}"),
                 capabilities: vec![],
                 mentioned_member_ids: vec!["a1".into()],
@@ -1002,6 +1010,8 @@ for raw in sys.stdin:
         seq: 0,
         sender_id: "u1".into(),
         sender_name: "User".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "hello codex".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["a1".into()],
@@ -1110,6 +1120,8 @@ for raw in sys.stdin:
         seq: 0,
         sender_id: "u1".into(),
         sender_name: "User".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "uncertain codex".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["a1".into()],
@@ -1409,6 +1421,8 @@ async fn coordinator_skips_pull_and_external_and_defers_external_collision_witho
         seq: 0,
         sender_id: "u1".into(),
         sender_name: "用户".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "@m-ext ping".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["m-ext".into()],
@@ -1467,6 +1481,8 @@ async fn coordinator_skips_pull_and_external_and_defers_external_collision_witho
         seq: 0,
         sender_id: "u1".into(),
         sender_name: "用户".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "@m-collide ping".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["m-collide".into()],
@@ -1583,5 +1599,186 @@ fn resolve_sqlite_dispatch_lock_path_prefers_actual_db_path() {
     assert_eq!(
         resolve_sqlite_dispatch_lock_path(user_root, None),
         user_root.join("data").join("conflua.db")
+    );
+}
+
+#[tokio::test]
+async fn storage_delivery_coordinator_forwards_cross_channel_sender_channel_id() {
+    use conflua_domain::models::{
+        Channel, ChannelStatus, HostingMode, Member, MemberKind, Presence, Room, Session,
+        WorkspaceKind,
+    };
+    use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+    use tempfile::tempdir;
+
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("cross_coord.db");
+    let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+    migrate_sqlite(&pool).await.unwrap();
+    let storage = Storage::new(DbPool::Sqlite(pool));
+    let now = Utc::now();
+    let ws = dir.path().to_string_lossy().to_string();
+
+    storage
+        .insert_room(&Room {
+            id: "r1".into(),
+            name: "room".into(),
+            workspace_path: ws.clone(),
+            raw_workspace_path: ws.clone(),
+            description: String::new(),
+            created_at: Some(now),
+            archived_at: None,
+            repository_key: None,
+        })
+        .await
+        .unwrap();
+    for (cid, name, is_default) in [("c1", "main", true), ("c2", "wt-1", false)] {
+        storage
+            .insert_channel(&Channel {
+                id: cid.into(),
+                room_id: "r1".into(),
+                name: name.into(),
+                description: String::new(),
+                working_path: ws.clone(),
+                is_default,
+                status: ChannelStatus::Active,
+                workspace_kind: if is_default {
+                    WorkspaceKind::Existing
+                } else {
+                    WorkspaceKind::Worktree
+                },
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+    }
+    for sid in ["s1", "s2"] {
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: sid.into(),
+                    name: sid.into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    reasoning_effort: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    storage
+        .insert_member(
+            "r1",
+            "c1",
+            &Member {
+                id: "m1".into(),
+                kind: MemberKind::Agent,
+                session_id: Some("s1".into()),
+                group_id: None,
+                name: "产品".into(),
+                initials: "产".into(),
+                presence: Presence::Available,
+                activity: "idle".into(),
+                activity_source: "codex".into(),
+                observed_at: Some(now),
+                deleted_at: None,
+                hosting_mode: HostingMode::Managed,
+                last_external_seen_at: None,
+            },
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            "r1",
+            "c2",
+            &Member {
+                id: "m2".into(),
+                kind: MemberKind::Agent,
+                session_id: Some("s2".into()),
+                group_id: None,
+                name: "实现".into(),
+                initials: "实".into(),
+                presence: Presence::Available,
+                activity: "idle".into(),
+                activity_source: "codex".into(),
+                observed_at: Some(now),
+                deleted_at: None,
+                hosting_mode: HostingMode::Managed,
+                last_external_seen_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut msg = Message {
+        id: new_tsid(),
+        publication_id: Some("pub-cross-coord".into()),
+        seq: 0,
+        sender_id: "m1".into(),
+        sender_name: "产品".into(),
+        sender_channel_id: Some("c1".into()),
+        sender_channel_name: Some("main".into()),
+        content: "请认领任务".into(),
+        capabilities: vec![],
+        mentioned_member_ids: vec!["m2".into()],
+        mentioned_group_ids: vec![],
+        group_mentions: vec![],
+        recipient_ids: vec!["m2".into()],
+        reply_to_message_id: None,
+        created_at: now,
+        deliveries: vec![Delivery {
+            id: new_tsid(),
+            target_member_id: "m2".into(),
+            target_session_id: "s2".into(),
+            client_message_id: "cm-cross-coord".into(),
+            status: DeliveryStatus::Pending,
+            updated_at: now,
+            deleted_at: None,
+            queued_at: None,
+            received_at: None,
+            received_item_id: None,
+            received_turn_id: None,
+            activation_attempted_at: None,
+            note: None,
+            queued_submission_id: None,
+            receipt: None,
+            error: None,
+            submission_method: None,
+            steered_turn_id: None,
+            delivery_mode: conflua_domain::models::DeliveryMode::Push,
+        }],
+    };
+    storage
+        .publish_message_atomic("r1", "c2", &mut msg)
+        .await
+        .unwrap();
+
+    let prefs = Arc::new(PreferencesStore::new(dir.path().join("prefs.json")));
+    let prefs_fn = Arc::new(move || prefs.load().unwrap_or_default());
+    let manager = Arc::new(RuntimeManager::new(
+        RuntimeManagerConfig::new("http://127.0.0.1:0", dir.path().to_path_buf()),
+        prefs_fn,
+    ));
+    let coord = StorageDeliveryCoordinator::new(storage.clone(), manager);
+    let claimed = coord
+        .claim_delivery(&HashSet::new())
+        .await
+        .unwrap()
+        .expect("must claim cross-channel delivery");
+    assert_eq!(claimed.request.channel_id, "c2");
+    assert_eq!(claimed.request.sender_channel_id.as_deref(), Some("c1"));
+    assert_eq!(
+        claimed.request.render_text(),
+        "请认领任务\n\nchannelId:c2 messageSeq:1 sender:产品（m1） senderChannelId:c1 recipient:实现（m2）"
     );
 }

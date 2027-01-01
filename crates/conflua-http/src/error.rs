@@ -650,17 +650,7 @@ pub async fn project_messages_images(
     }
 }
 
-/// Validate `X-Conflua-Session-Id` caller membership against `(room_id, channel_id)`.
-///
-/// Mirrors Python `validate_caller`: if the header is absent or blank, returns `Ok(None)`;
-/// if present, verifies an active (non-deleted) member in `(room_id, channel_id)` is bound
-/// to that session and returns `Ok(Some(member_id))`, otherwise `404 session_not_joined`.
-pub async fn validate_caller_session(
-    state: &AppState,
-    headers: &HeaderMap,
-    room_id: &str,
-    channel_id: &str,
-) -> Result<Option<String>, DomainError> {
+fn extract_caller_session_id(headers: &HeaderMap) -> Result<Option<&str>, DomainError> {
     let Some(raw) = headers.get("x-conflua-session-id") else {
         return Ok(None);
     };
@@ -674,6 +664,92 @@ pub async fn validate_caller_session(
     if sid.is_empty() {
         return Ok(None);
     }
+    Ok(Some(sid))
+}
+
+async fn mark_caller_external_seen(
+    state: &AppState,
+    room_id: &str,
+    channel_id: &str,
+    member_id: &str,
+    sid: &str,
+) {
+    let managed_ids = state
+        .runtime_adapter
+        .active_managed_session_ids()
+        .await
+        .unwrap_or_default();
+    let is_managed_live = managed_ids
+        .iter()
+        .any(|active| active.eq_ignore_ascii_case(sid));
+    if !is_managed_live {
+        state.external_sessions.mark_seen(sid);
+        let throttle_key = format!("{room_id}:{channel_id}:{member_id}");
+        if state
+            .external_sessions
+            .should_persist_member_seen(&throttle_key)
+        {
+            let _ = state
+                .storage
+                .touch_member_external_seen(room_id, channel_id, member_id, chrono::Utc::now())
+                .await;
+        }
+    }
+}
+
+/// Parse optional `source_channel_id` / `sourceChannelId`, rejecting NUL bytes or blank strings.
+pub fn normalize_source_channel_id(raw: Option<&str>) -> Result<Option<String>, DomainError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw.contains('\0') {
+        return Err(DomainError::invalid_input(
+            "validation_error",
+            "Validation error",
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(DomainError::invalid_input(
+            "validation_error",
+            "Validation error",
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+async fn source_channel_mismatch_error(
+    state: &AppState,
+    room_id: &str,
+    explicit_source: Option<&str>,
+) -> DomainError {
+    if let Some(src) = explicit_source {
+        if let Ok(Some(src_ch)) = state.storage.find_channel(src).await {
+            if src_ch.room_id == room_id
+                && src_ch.status == conflua_domain::models::ChannelStatus::Archived
+            {
+                return DomainError::conflict("channel_archived", "来源频道已归档，当前为只读");
+            }
+        }
+        return DomainError::not_found("session_not_joined", "当前会话尚未加入指定的来源频道");
+    }
+    DomainError::not_found("session_not_joined", "当前会话尚未加入此聊天室")
+}
+
+/// Validate `X-Conflua-Session-Id` caller membership against `(room_id, channel_id)`.
+///
+/// Mirrors Python `validate_caller`: if the header is absent or blank, returns `Ok(None)`;
+/// if present, verifies an active (non-deleted) member in `(room_id, channel_id)` is bound
+/// to that session and returns `Ok(Some(member_id))`, otherwise `404 session_not_joined`.
+pub async fn validate_caller_session(
+    state: &AppState,
+    headers: &HeaderMap,
+    room_id: &str,
+    channel_id: &str,
+) -> Result<Option<String>, DomainError> {
+    let Some(sid) = extract_caller_session_id(headers)? else {
+        return Ok(None);
+    };
     let members = state
         .storage
         .list_members(room_id, channel_id, false)
@@ -682,27 +758,7 @@ pub async fn validate_caller_session(
         .into_iter()
         .find(|m| m.session_id.as_deref() == Some(sid))
     {
-        let managed_ids = state
-            .runtime_adapter
-            .active_managed_session_ids()
-            .await
-            .unwrap_or_default();
-        let is_managed_live = managed_ids
-            .iter()
-            .any(|active| active.eq_ignore_ascii_case(sid));
-        if !is_managed_live {
-            state.external_sessions.mark_seen(sid);
-            let throttle_key = format!("{room_id}:{channel_id}:{}", member.id);
-            if state
-                .external_sessions
-                .should_persist_member_seen(&throttle_key)
-            {
-                let _ = state
-                    .storage
-                    .touch_member_external_seen(room_id, channel_id, &member.id, chrono::Utc::now())
-                    .await;
-            }
-        }
+        mark_caller_external_seen(state, room_id, channel_id, &member.id, sid).await;
         Ok(Some(member.id))
     } else {
         Err(DomainError::not_found(
@@ -710,6 +766,265 @@ pub async fn validate_caller_session(
             "当前会话尚未加入此频道",
         ))
     }
+}
+
+async fn find_target_channel_session_member(
+    state: &AppState,
+    room_id: &str,
+    target_channel_id: &str,
+    sid: &str,
+) -> Result<Option<conflua_storage::RoomSessionMember>, DomainError> {
+    let members = state
+        .storage
+        .list_members(room_id, target_channel_id, false)
+        .await?;
+    let Some(member) = members.into_iter().find(|m| {
+        m.session_id
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(sid))
+    }) else {
+        return Ok(None);
+    };
+    let ch = state.storage.find_channel(target_channel_id).await?;
+    let (channel_name, is_default) = ch
+        .map(|c| (c.name, c.is_default))
+        .unwrap_or_else(|| (String::new(), false));
+    Ok(Some(conflua_storage::RoomSessionMember {
+        channel_id: target_channel_id.to_string(),
+        channel_name,
+        is_default,
+        member,
+    }))
+}
+
+/// Validate `X-Conflua-Session-Id` caller membership across active channels in `room_id`.
+///
+/// - When the header is absent/blank, validates `source_channel_id` (if provided) and returns `Ok(None)`.
+/// - When `source_channel_id` is provided, requires the caller session to belong to that exact
+///   active channel in `room_id` (or `target_channel_id` itself, so archived-channel read-only
+///   lookups keep working and write endpoints surface `409 channel_archived` consistently).
+/// - Otherwise prefers `target_channel_id`, falls back to the unique active channel membership
+///   in `room_id`, returns `404 session_not_joined` for zero matches, and returns
+///   `409 ambiguous_source_channel` (with `details.candidates`) for multiple matches.
+pub async fn validate_caller_room_session(
+    state: &AppState,
+    headers: &HeaderMap,
+    room_id: &str,
+    target_channel_id: &str,
+    source_channel_id: Option<&str>,
+) -> Result<Option<conflua_storage::RoomSessionMember>, DomainError> {
+    let explicit_source = normalize_source_channel_id(source_channel_id)?;
+    let Some(sid) = extract_caller_session_id(headers)? else {
+        return Ok(None);
+    };
+    let mut matches = state
+        .storage
+        .list_room_active_members_by_session_id(room_id, sid)
+        .await?;
+
+    let resolved = if let Some(ref src) = explicit_source {
+        if let Some(found) = matches.into_iter().find(|m| m.channel_id == *src) {
+            found
+        } else if src == target_channel_id {
+            if let Some(found) =
+                find_target_channel_session_member(state, room_id, target_channel_id, sid).await?
+            {
+                found
+            } else {
+                return Err(source_channel_mismatch_error(
+                    state,
+                    room_id,
+                    explicit_source.as_deref(),
+                )
+                .await);
+            }
+        } else {
+            return Err(
+                source_channel_mismatch_error(state, room_id, explicit_source.as_deref()).await,
+            );
+        }
+    } else if let Some(pos) = matches
+        .iter()
+        .position(|m| m.channel_id == target_channel_id)
+    {
+        matches.swap_remove(pos)
+    } else if let Some(found) =
+        find_target_channel_session_member(state, room_id, target_channel_id, sid).await?
+    {
+        found
+    } else {
+        match matches.len() {
+            0 => {
+                return Err(source_channel_mismatch_error(state, room_id, None).await);
+            }
+            1 => matches.remove(0),
+            _ => {
+                let candidates: Vec<serde_json::Value> = matches
+                    .iter()
+                    .map(|m| {
+                        json!({
+                            "channelId": m.channel_id,
+                            "channelName": m.channel_name,
+                            "memberId": m.member.id,
+                        })
+                    })
+                    .collect();
+                return Err(DomainError::conflict(
+                    "ambiguous_source_channel",
+                    "当前会话加入了同一聊天室的多个活跃频道，请显式指定 source_channel_id",
+                )
+                .with_extra("details", json!({ "candidates": candidates })));
+            }
+        }
+    };
+
+    mark_caller_external_seen(
+        state,
+        room_id,
+        &resolved.channel_id,
+        &resolved.member.id,
+        sid,
+    )
+    .await;
+    Ok(Some(resolved))
+}
+
+/// Validate `X-Conflua-Session-Id` caller membership in any active channel of `room_id`
+/// (never rejects with `ambiguous_source_channel`, used by `upload_image`).
+pub async fn validate_caller_room_session_any(
+    state: &AppState,
+    headers: &HeaderMap,
+    room_id: &str,
+    target_channel_id: &str,
+) -> Result<Option<conflua_storage::RoomSessionMember>, DomainError> {
+    let Some(sid) = extract_caller_session_id(headers)? else {
+        return Ok(None);
+    };
+    let mut matches = state
+        .storage
+        .list_room_active_members_by_session_id(room_id, sid)
+        .await?;
+    let resolved = if let Some(pos) = matches
+        .iter()
+        .position(|m| m.channel_id == target_channel_id)
+    {
+        matches.swap_remove(pos)
+    } else if let Some(found) =
+        find_target_channel_session_member(state, room_id, target_channel_id, sid).await?
+    {
+        found
+    } else if !matches.is_empty() {
+        matches.remove(0)
+    } else {
+        return Err(source_channel_mismatch_error(state, room_id, None).await);
+    };
+    mark_caller_external_seen(
+        state,
+        room_id,
+        &resolved.channel_id,
+        &resolved.member.id,
+        sid,
+    )
+    .await;
+    Ok(Some(resolved))
+}
+
+/// Validate an explicit `member_id` against `X-Conflua-Session-Id` across active channels in
+/// `room_id` (and `target_channel_id` itself for archived-channel read-only compatibility).
+/// Because `member_id` uniquely identifies both the member and its channel, this never
+/// returns `ambiguous_source_channel`.
+pub async fn resolve_caller_room_session_member(
+    state: &AppState,
+    headers: &HeaderMap,
+    room_id: &str,
+    target_channel_id: &str,
+    member_id: &str,
+    source_channel_id: Option<&str>,
+) -> Result<Option<conflua_storage::RoomSessionMember>, DomainError> {
+    let explicit_source = normalize_source_channel_id(source_channel_id)?;
+    let Some(sid) = extract_caller_session_id(headers)? else {
+        return Ok(None);
+    };
+    let matches = state
+        .storage
+        .list_room_active_members_by_session_id(room_id, sid)
+        .await?;
+    if let Some(found) = matches.iter().find(|m| {
+        m.member.id == member_id
+            && explicit_source
+                .as_deref()
+                .is_none_or(|src| m.channel_id == src)
+    }) {
+        mark_caller_external_seen(state, room_id, &found.channel_id, &found.member.id, sid).await;
+        return Ok(Some(found.clone()));
+    }
+    let target_match = if explicit_source
+        .as_deref()
+        .is_none_or(|src| src == target_channel_id)
+    {
+        find_target_channel_session_member(state, room_id, target_channel_id, sid).await?
+    } else {
+        None
+    };
+    if let Some(found) = target_match.as_ref().filter(|m| m.member.id == member_id) {
+        mark_caller_external_seen(state, room_id, &found.channel_id, &found.member.id, sid).await;
+        return Ok(Some(found.clone()));
+    }
+    if let Some(src) = explicit_source.as_deref() {
+        let joined_src = matches.iter().any(|m| m.channel_id == src)
+            || target_match.as_ref().is_some_and(|m| m.channel_id == src);
+        if !joined_src {
+            return Err(source_channel_mismatch_error(state, room_id, Some(src)).await);
+        }
+        if state
+            .storage
+            .find_member(room_id, src, member_id)
+            .await?
+            .is_some()
+        {
+            return Err(DomainError::forbidden(
+                "member_session_mismatch",
+                "指定的发送成员不属于当前会话",
+            ));
+        }
+        return Err(DomainError::not_found(
+            "member_not_found",
+            "聊天室成员不存在",
+        ));
+    }
+    if matches.is_empty() && target_match.is_none() {
+        return Err(source_channel_mismatch_error(state, room_id, None).await);
+    }
+    let active_channels = state.storage.list_channels(room_id, Some("active")).await?;
+    for ch in active_channels {
+        if state
+            .storage
+            .find_member(room_id, &ch.id, member_id)
+            .await?
+            .is_some()
+        {
+            return Err(DomainError::forbidden(
+                "member_session_mismatch",
+                "指定的发送成员不属于当前会话",
+            ));
+        }
+    }
+    if target_match.is_some()
+        && state
+            .storage
+            .find_member(room_id, target_channel_id, member_id)
+            .await?
+            .is_some()
+    {
+        return Err(DomainError::forbidden(
+            "member_session_mismatch",
+            "指定的发送成员不属于当前会话",
+        ));
+    }
+    Err(DomainError::not_found(
+        "member_not_found",
+        "聊天室成员不存在",
+    ))
 }
 
 pub type AppResult<T = Response> = Result<T, AppError>;
@@ -1284,6 +1599,8 @@ mod tests {
             seq,
             sender_id: "m1".into(),
             sender_name: "User".into(),
+            sender_channel_id: None,
+            sender_channel_name: None,
             content,
             capabilities: Vec::new(),
             mentioned_member_ids: Vec::new(),

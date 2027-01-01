@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Row, SqlitePool};
+use sqlx::{Connection, PgPool, Row, SqlitePool};
 use tracing::info;
 
 use crate::pool::{
@@ -69,6 +69,13 @@ pub const SQLITE_MIGRATIONS: &[MigrationStep] = &[
             "../../../migrations/sqlite/sql/0008_session_reasoning_effort/01_session_reasoning_effort.up.sql"
         ),
     },
+    MigrationStep {
+        revision: "sqlite_cross_channel_message_sender_20270101",
+        down_revision: Some("sqlite_session_reasoning_effort_20261231"),
+        sql: include_str!(
+            "../../../migrations/sqlite/sql/0009_cross_channel_message_sender/01_cross_channel_message_sender.up.sql"
+        ),
+    },
 ];
 
 /// PostgreSQL migrations matching `migrations/postgresql/versions/*.py` revision IDs verbatim.
@@ -125,6 +132,13 @@ pub const POSTGRESQL_MIGRATIONS: &[MigrationStep] = &[
             "../../../migrations/postgresql/sql/0008_session_reasoning_effort/01_session_reasoning_effort.up.sql"
         ),
     },
+    MigrationStep {
+        revision: "postgresql_cross_channel_message_sender_20270101",
+        down_revision: Some("postgresql_session_reasoning_effort_20261231"),
+        sql: include_str!(
+            "../../../migrations/postgresql/sql/0009_cross_channel_message_sender/01_cross_channel_message_sender.up.sql"
+        ),
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,73 +177,166 @@ fn pending_steps<'a>(
 }
 
 /// Apply pending SQLite migrations while maintaining `alembic_version`.
+///
+/// When pending steps exist, `PRAGMA foreign_keys = OFF` is applied on a dedicated connection
+/// outside the migration transaction (so table rebuilds such as `0009` can drop and rename
+/// referenced tables), `PRAGMA foreign_key_check` asserts zero violations before commit, and
+/// `PRAGMA foreign_keys = ON` is always restored afterwards regardless of outcome.
 pub async fn migrate_sqlite(pool: &SqlitePool) -> Result<MigrationResult, StorageError> {
-    let mut tx = pool
-        .begin()
+    let mut conn = pool
+        .acquire()
         .await
         .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
 
-    sqlx::query(
-        "CREATE TABLE IF NOT EXISTS alembic_version (
-            version_num VARCHAR(255) NOT NULL,
-            CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
-        )",
+    let has_alembic: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='alembic_version' LIMIT 1",
     )
-    .execute(&mut *tx)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
 
-    let rows = sqlx::query("SELECT version_num FROM alembic_version")
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
-
-    if rows.len() > 1 {
-        return Err(StorageError::MigrationFailed(
-            "Multiple rows found in alembic_version table".into(),
-        ));
-    }
-
-    let current_rev: Option<String> = rows
-        .first()
-        .map(|row| {
-            row.try_get::<String, _>("version_num")
-                .map_err(|err| StorageError::MigrationFailed(err.to_string()))
-        })
-        .transpose()?;
-
-    let steps = pending_steps(SQLITE_MIGRATIONS, current_rev.as_deref())?;
-    for step in steps {
-        info!(
-            revision = step.revision,
-            backend = "sqlite",
-            "applying migration"
-        );
-        for statement in split_sql_statements(step.sql) {
-            sqlx::query(&statement)
-                .execute(&mut *tx)
-                .await
-                .map_err(|err| {
-                    StorageError::MigrationFailed(format!(
-                        "SQLite migration {} failed: {err}",
-                        step.revision
-                    ))
-                })?;
+    let precheck_rev: Option<String> = if has_alembic.is_some() {
+        let rows = sqlx::query("SELECT version_num FROM alembic_version")
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+        if rows.len() > 1 {
+            return Err(StorageError::MigrationFailed(
+                "Multiple rows found in alembic_version table".into(),
+            ));
         }
-        sqlx::query("DELETE FROM alembic_version")
-            .execute(&mut *tx)
-            .await
-            .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
-        sqlx::query("INSERT INTO alembic_version (version_num) VALUES (?)")
-            .bind(step.revision)
-            .execute(&mut *tx)
-            .await
-            .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+        rows.first()
+            .map(|row| {
+                row.try_get::<String, _>("version_num")
+                    .map_err(|err| StorageError::MigrationFailed(err.to_string()))
+            })
+            .transpose()?
+    } else {
+        None
+    };
+
+    if pending_steps(SQLITE_MIGRATIONS, precheck_rev.as_deref())?.is_empty() {
+        return Ok(MigrationResult::migrated(DbBackend::Sqlite));
     }
 
-    tx.commit()
+    sqlx::query("PRAGMA foreign_keys = OFF")
+        .execute(&mut *conn)
         .await
         .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+    let mig_result: Result<(), StorageError> = async {
+        let mut tx = conn
+            .begin()
+            .await
+            .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+        let tx_result: Result<(), StorageError> = async {
+            sqlx::query(
+                "CREATE TABLE IF NOT EXISTS alembic_version (
+                    version_num VARCHAR(255) NOT NULL,
+                    CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
+                )",
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+            let rows = sqlx::query("SELECT version_num FROM alembic_version")
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+            if rows.len() > 1 {
+                return Err(StorageError::MigrationFailed(
+                    "Multiple rows found in alembic_version table".into(),
+                ));
+            }
+
+            let current_rev: Option<String> = rows
+                .first()
+                .map(|row| {
+                    row.try_get::<String, _>("version_num")
+                        .map_err(|err| StorageError::MigrationFailed(err.to_string()))
+                })
+                .transpose()?;
+
+            let steps = pending_steps(SQLITE_MIGRATIONS, current_rev.as_deref())?;
+            for step in steps {
+                info!(
+                    revision = step.revision,
+                    backend = "sqlite",
+                    "applying migration"
+                );
+                for statement in split_sql_statements(step.sql) {
+                    sqlx::query(&statement)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(|err| {
+                            StorageError::MigrationFailed(format!(
+                                "SQLite migration {} failed: {err}",
+                                step.revision
+                            ))
+                        })?;
+                }
+                sqlx::query("DELETE FROM alembic_version")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+                sqlx::query("INSERT INTO alembic_version (version_num) VALUES (?)")
+                    .bind(step.revision)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+            }
+
+            if !steps.is_empty() {
+                let fk_rows = sqlx::query("PRAGMA foreign_key_check")
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+                if !fk_rows.is_empty() {
+                    let details: Vec<String> = fk_rows
+                        .iter()
+                        .map(|r| {
+                            let table: String = r.try_get("table").unwrap_or_default();
+                            let rowid: Option<i64> = r.try_get("rowid").ok();
+                            let parent: String = r.try_get("parent").unwrap_or_default();
+                            let fkid: Option<i64> = r.try_get("fkid").ok();
+                            format!("{table}(rowid={rowid:?}) -> {parent}(fkid={fkid:?})")
+                        })
+                        .collect();
+                    return Err(StorageError::MigrationFailed(format!(
+                        "SQLite foreign_key_check failed with {} violation(s): {}",
+                        fk_rows.len(),
+                        details.join(", ")
+                    )));
+                }
+            }
+
+            Ok(())
+        }
+        .await;
+
+        match tx_result {
+            Ok(()) => tx
+                .commit()
+                .await
+                .map_err(|err| StorageError::MigrationFailed(err.to_string())),
+            Err(err) => {
+                let _ = tx.rollback().await;
+                Err(err)
+            }
+        }
+    }
+    .await;
+
+    let restore_result = sqlx::query("PRAGMA foreign_keys = ON")
+        .execute(&mut *conn)
+        .await
+        .map_err(|err| StorageError::MigrationFailed(err.to_string()));
+
+    mig_result?;
+    restore_result?;
 
     Ok(MigrationResult::migrated(DbBackend::Sqlite))
 }
@@ -391,7 +498,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_session_reasoning_effort_20261231");
+        assert_eq!(rev, "sqlite_cross_channel_message_sender_20270101");
 
         // Verify PRAGMAs
         let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
@@ -541,7 +648,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_session_reasoning_effort_20261231");
+        assert_eq!(rev, "sqlite_cross_channel_message_sender_20270101");
 
         let has_tasks: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tasks'",
@@ -635,7 +742,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_session_reasoning_effort_20261231");
+        assert_eq!(rev, "sqlite_cross_channel_message_sender_20270101");
 
         let (hosting_mode, last_seen): (String, Option<String>) = sqlx::query_as(
             "SELECT hosting_mode, last_external_seen_at FROM members WHERE id = 'm1'",
@@ -685,7 +792,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_session_reasoning_effort_20261231");
+        assert_eq!(rev, "sqlite_cross_channel_message_sender_20270101");
 
         for idx_name in [
             "channels_id",
@@ -739,7 +846,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_session_reasoning_effort_20261231");
+        assert_eq!(rev, "sqlite_cross_channel_message_sender_20270101");
 
         let session_cols: Vec<String> = sqlx::query("PRAGMA table_info(sessions)")
             .fetch_all(&pool)
@@ -821,5 +928,298 @@ mod tests {
         assert_eq!(total, (tasks_count * writes_per_task) as i64);
 
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_incremental_upgrade_from_0008_rebuilds_messages_and_preserves_indexes() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("upgrade-0008.db");
+        let pool = open_sqlite_pool(Some(&db_path), DEFAULT_SQLITE_BUSY_TIMEOUT_MS, 2)
+            .await
+            .unwrap();
+
+        sqlx::query("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for step in &SQLITE_MIGRATIONS[..8] {
+            for stmt in split_sql_statements(step.sql) {
+                sqlx::query(&stmt).execute(&pool).await.unwrap();
+            }
+        }
+        sqlx::query("INSERT INTO alembic_version (version_num) VALUES (?)")
+            .bind("sqlite_session_reasoning_effort_20261231")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Seed room, two channels, sessions, members, message + reply + child FK rows.
+        sqlx::query(
+            "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, is_deleted)
+             VALUES ('r1', '/tmp/ws', '/tmp/ws', 'Room 1', '', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO channels (id, room_id, name, description, is_default, status, workspace_kind, is_deleted)
+             VALUES ('c1', 'r1', 'main', '', 1, 'active', 'existing', 0),
+                    ('c2', 'r1', 'wt-a', '', 0, 'active', 'worktree', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (id, room_id, name, provider, runtime, presence)
+             VALUES ('s1', 'r1', 'S1', 'codex', 'codex', 'available'),
+                    ('s2', 'r1', 'S2', 'codex', 'codex', 'available')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO member_groups (id, room_id, channel_id, name, is_deleted)
+             VALUES ('g1', 'r1', 'c1', 'Dev', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, is_deleted)
+             VALUES ('m1', 'r1', 'c1', 's1', 'g1', 'Alpha', 'agent', 'A', 'available', '', 'codex', 0),
+                    ('m2', 'r1', 'c2', 's2', NULL, 'Beta', 'agent', 'B', 'available', '', 'codex', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO messages (id, room_id, channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, is_deleted)
+             VALUES ('msg1', 'r1', 'c1', 'm1', NULL, 1, 'pub-1', 'first', '[]', 0),
+                    ('msg2', 'r1', 'c1', 'm1', 'msg1', 2, 'pub-2', 'reply', '[]', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO message_mentions (room_id, message_id, member_id, position, channel_id)
+             VALUES ('r1', 'msg1', 'm1', 0, 'c1')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO message_group_mentions (room_id, message_id, group_id, position, group_name, channel_id)
+             VALUES ('r1', 'msg1', 'g1', 0, 'Dev', 'c1')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO message_recipients (room_id, message_id, member_id, position, channel_id)
+             VALUES ('r1', 'msg1', 'm1', 0, 'c1')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO deliveries (id, room_id, channel_id, message_id, target_member_id, target_session_id, client_message_id, status, attempt_count, is_deleted)
+             VALUES ('d1', 'r1', 'c1', 'msg1', 'm1', 's1', 'cm1', 'pending', 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO member_context_queries (id, room_id, channel_id, member_id, message_id, page_limit, provided_at)
+             VALUES ('q1', 'r1', 'c1', 'm1', 'msg1', 20, '2027-01-01T00:00:00.000000+00:00')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO member_context_messages (room_id, query_id, message_id, position, channel_id)
+             VALUES ('r1', 'q1', 'msg1', 0, 'c1')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        migrate_sqlite(&pool).await.unwrap();
+
+        let rev: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rev, "sqlite_cross_channel_message_sender_20270101");
+
+        // Foreign keys must be restored to ON and pass foreign_key_check with zero violations.
+        let fk_on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(fk_on, 1);
+        let fk_violations = sqlx::query("PRAGMA foreign_key_check")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(
+            fk_violations.is_empty(),
+            "unexpected {} FK violation(s)",
+            fk_violations.len()
+        );
+
+        // sender_channel_id must be NOT NULL and backfilled from channel_id.
+        let msg_cols: Vec<(String, i64)> = sqlx::query("PRAGMA table_info(messages)")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.get::<String, _>("name"), r.get::<i64, _>("notnull")))
+            .collect();
+        assert!(msg_cols.contains(&("sender_channel_id".to_string(), 1)));
+
+        let backfilled: Vec<(String, String, String)> =
+            sqlx::query_as("SELECT id, channel_id, sender_channel_id FROM messages ORDER BY seq")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            backfilled,
+            vec![
+                ("msg1".into(), "c1".into(), "c1".into()),
+                ("msg2".into(), "c1".into(), "c1".into()),
+            ]
+        );
+
+        // Required indexes must all be preserved.
+        for idx_name in [
+            "messages_publication",
+            "messages_sender_page",
+            "messages_active_channel_seq",
+        ] {
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND tbl_name='messages' AND name=?",
+            )
+            .bind(idx_name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(exists, 1, "missing rebuilt index {idx_name}");
+        }
+
+        // Publisher FK must now accept cross-channel (c1/m1 publishing into c2).
+        sqlx::query(
+            "INSERT INTO messages (id, room_id, channel_id, sender_channel_id, publisher_id, seq, publication_id, content, capabilities, is_deleted)
+             VALUES ('msg3', 'r1', 'c2', 'c1', 'm1', 1, 'pub-cross', 'cross hello', '[]', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Publisher FK must reject mismatched sender_channel_id (m1 does not belong to c2).
+        let bad_fk = sqlx::query(
+            "INSERT INTO messages (id, room_id, channel_id, sender_channel_id, publisher_id, seq, publication_id, content, capabilities, is_deleted)
+             VALUES ('msg4', 'r1', 'c2', 'c2', 'm1', 2, 'pub-bad', 'bad fk', '[]', 0)",
+        )
+        .execute(&pool)
+        .await;
+        assert!(
+            bad_fk.is_err(),
+            "expected FK violation for wrong sender_channel_id"
+        );
+
+        // Idempotent rerun succeeds.
+        migrate_sqlite(&pool).await.unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_failed_0009_foreign_key_check_rolls_back_and_restores_foreign_keys() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("fk-fail.db");
+        let pool = open_sqlite_pool(Some(&db_path), DEFAULT_SQLITE_BUSY_TIMEOUT_MS, 1)
+            .await
+            .unwrap();
+
+        sqlx::query("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for step in &SQLITE_MIGRATIONS[..8] {
+            for stmt in split_sql_statements(step.sql) {
+                sqlx::query(&stmt).execute(&pool).await.unwrap();
+            }
+        }
+        sqlx::query("INSERT INTO alembic_version (version_num) VALUES (?)")
+            .bind("sqlite_session_reasoning_effort_20261231")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Insert a dangling message row with foreign_keys temporarily off so 0009 fails check.
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::query("PRAGMA foreign_keys = OFF")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO messages (id, room_id, channel_id, publisher_id, seq, publication_id, content, capabilities, is_deleted)
+             VALUES ('bad', 'missing-room', 'c1', 'missing-member', 1, 'pub-bad', 'orphan', '[]', 0)",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        drop(conn);
+
+        let err = migrate_sqlite(&pool).await.unwrap_err();
+        assert_eq!(err.code(), "migration_failed");
+        assert!(
+            err.to_string().contains("foreign_key_check"),
+            "unexpected error: {err}"
+        );
+
+        // PRAGMA foreign_keys must be restored to ON even after failure.
+        let fk_on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(fk_on, 1);
+
+        // Revision and schema must be cleanly rolled back.
+        let rev: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rev, "sqlite_session_reasoning_effort_20261231");
+
+        let cols: Vec<String> = sqlx::query("PRAGMA table_info(messages)")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect();
+        assert!(!cols.contains(&"sender_channel_id".to_string()));
+
+        pool.close().await;
+    }
+
+    #[test]
+    fn postgres_0009_sql_splits_into_expected_statements() {
+        let step = POSTGRESQL_MIGRATIONS.last().unwrap();
+        assert_eq!(
+            step.revision,
+            "postgresql_cross_channel_message_sender_20270101"
+        );
+        let stmts = split_sql_statements(step.sql);
+        assert_eq!(stmts.len(), 4);
+        assert!(stmts[0].contains("ADD COLUMN IF NOT EXISTS sender_channel_id TEXT"));
+        assert!(stmts[1].contains("SET sender_channel_id = channel_id"));
+        assert!(stmts[2].contains("SET NOT NULL"));
+        assert!(stmts[3].contains("DO $$") && stmts[3].contains("END $$"));
+        assert!(stmts[3].contains("messages_sender_member_fkey"));
     }
 }

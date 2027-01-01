@@ -193,6 +193,8 @@ export type RoomMessage = {
   seq: number;
   senderId: string;
   senderName: string;
+  senderChannelId?: string;
+  senderChannelName?: string;
   content: string;
   capabilities?: CapabilityReference[];
   mentionedMemberIds: string[];

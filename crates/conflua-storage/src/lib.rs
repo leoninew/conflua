@@ -22,8 +22,8 @@ pub use pool::{
 pub use repo::{
     validate_publication_replay, ChannelListFilter, ChannelListPage, ClaimedDeliveryRow,
     MessageFilter, MessageSearchFilter, MessageWindowPage, PublicationRecord, PublishOutcome,
-    QueueMessagePage, QueuedActivationCandidate, RoomAgentChannelBinding, Storage, TaskFilter,
-    UnitOfWork, QUEUED_NOTE,
+    QueueMessagePage, QueuedActivationCandidate, RoomAgentChannelBinding, RoomSessionMember,
+    Storage, TaskFilter, UnitOfWork, QUEUED_NOTE,
 };
 pub use url::{normalize_database_url, redact_secrets, ParsedDatabaseUrl};
 

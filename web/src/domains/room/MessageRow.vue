@@ -50,6 +50,19 @@
               @close-member-session="emit('closeMemberSession', $event)"
               @delete-member="emit('deleteMember', $event)"
             />
+            <button
+              v-if="sourceChannel && sourceChannel.navigable"
+              type="button"
+              class="message-source-channel is-link"
+              :title="t('channel.switch', { name: sourceChannel.label })"
+              :aria-label="t('channel.switch', { name: sourceChannel.label })"
+              @click.stop="emit('selectChannel', sourceChannel.id)"
+            >
+              {{ t("timeline.fromChannel", { name: sourceChannel.label }) }}
+            </button>
+            <span v-else-if="sourceChannel" class="message-source-channel">
+              {{ t("timeline.fromChannel", { name: sourceChannel.label }) }}
+            </span>
             <div
               v-if="recipients.length"
               class="message-mentions"
@@ -276,6 +289,12 @@
     runtime?: AgentRuntime;
   };
 
+  export type MessageRowSourceChannel = {
+    id: string;
+    label: string;
+    navigable: boolean;
+  };
+
   export type MessageRowDeliveryStatus = {
     stage: Exclude<NonNullable<ReturnType<typeof deliveryStage>>, "received">;
     tone: "info" | "error" | "warning";
@@ -300,6 +319,7 @@
     authorActionMember?: Member;
     authorSessionName?: string;
     authorRuntime?: AgentRuntime;
+    sourceChannel?: MessageRowSourceChannel;
     recipients: readonly MessageRowRecipient[];
     status?: MessageRowDeliveryStatus;
     renderedContent: string;
@@ -338,6 +358,7 @@
     editMember: [member: Member];
     closeMemberSession: [member: Member];
     deleteMember: [member: Member];
+    selectChannel: [channelId: string];
   }>();
 
   const { t } = useI18n();

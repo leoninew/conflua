@@ -619,6 +619,7 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
                     request: DeliveryRequest {
                         delivery_id,
                         channel_id: claimed.channel_id,
+                        sender_channel_id: claimed.sender_channel_id,
                         message_seq: claimed.message_seq,
                         sender,
                         recipient,

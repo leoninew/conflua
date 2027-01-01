@@ -712,6 +712,7 @@ pub async fn call_tool(
             let reply_to_message_seq = opt_i64(args, "reply_to_message_seq")?;
             let mentioned_group_ids = opt_str_vec(args, "mentioned_group_ids")?.unwrap_or_default();
             let capabilities = opt_value_vec(args, "capabilities")?;
+            let source_channel_id = opt_str(args, "source_channel_id")?;
             map_client(
                 caller
                     .message_publish(
@@ -723,6 +724,7 @@ pub async fn call_tool(
                         &mentioned_group_ids,
                         reply_to_message_seq,
                         capabilities.as_deref(),
+                        source_channel_id,
                     )
                     .await,
             )
@@ -730,7 +732,12 @@ pub async fn call_tool(
         "message_publication_get" => {
             let caller = scoped_caller(client, meta_session, args)?;
             let publication_id = req_str(args, "publication_id")?;
-            map_client(caller.message_publication_get(publication_id, None).await)
+            let source_channel_id = opt_str(args, "source_channel_id")?;
+            map_client(
+                caller
+                    .message_publication_get(publication_id, None, source_channel_id)
+                    .await,
+            )
         }
         "queue_list" => {
             let caller = scoped_caller(client, meta_session, args)?;

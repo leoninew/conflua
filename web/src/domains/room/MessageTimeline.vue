@@ -38,6 +38,9 @@
             row.message,
             row.isOptimistic,
             row.authorName,
+            row.sourceChannel?.id,
+            row.sourceChannel?.label,
+            row.sourceChannel?.navigable,
             row.status?.stage,
             row.status?.tone,
             row.showDateDivider,
@@ -81,6 +84,7 @@
           :author-action-member="row.authorActionMember"
           :author-session-name="row.authorSessionName"
           :author-runtime="row.authorRuntime"
+          :source-channel="row.sourceChannel"
           :recipients="row.recipients"
           :status="row.status"
           :rendered-content="row.renderedContent"
@@ -116,6 +120,7 @@
           @edit-member="$emit('editMember', $event)"
           @close-member-session="$emit('closeMemberSession', $event)"
           @delete-member="$emit('deleteMember', $event)"
+          @select-channel="$emit('selectChannel', $event)"
         />
         <div v-if="hasNewer" class="timeline-page-actions">
           <AppButton
@@ -181,6 +186,7 @@
   import { isOptimisticMessage, lastConfirmedSeq } from "@/domains/room/optimisticMessage";
   import { renderMessage, type WorkspaceImageContext } from "@/domains/room/messageMarkdown";
   import type { HighlightKeywordInput } from "@/domains/room/roomSearchHighlight";
+  import type { Channel } from "@/services/channelApi";
   import type { AgentRuntime, Member, RoomMessage, Session } from "@/services/roomApi";
   import { isAgentRuntime } from "@/services/runtimeRegistry";
   import { useSpeechPlayback } from "@/services/speechPlayback";
@@ -190,6 +196,8 @@
   const props = withDefaults(
     defineProps<{
       readonly?: boolean;
+      channelId?: string;
+      channels?: Channel[];
       channelKey?: string;
       jumpTargetMessageId?: string;
       messages: RoomMessage[];
@@ -215,6 +223,8 @@
       workspaceImageContext?: WorkspaceImageContext;
     }>(),
     {
+      channelId: "",
+      channels: () => [],
       channelKey: undefined,
       jumpTargetMessageId: undefined,
       selectedMessageId: undefined,
@@ -250,6 +260,7 @@
     editMember: [member: Member];
     closeMemberSession: [member: Member];
     deleteMember: [member: Member];
+    selectChannel: [channelId: string];
     loadOlder: [];
     loadNewer: [];
     latest: [];
@@ -448,11 +459,12 @@
         showMinuteDivider,
         minuteLabel: showMinuteDivider ? formatMinute(message.createdAt) : "",
         isUser: authorActionMember?.kind === "human",
-        authorName: memberName(message.senderId),
-        authorMember: identityMember(message.senderId),
+        authorName: senderMemberName(message),
+        authorMember: senderIdentityMember(message),
         authorActionMember,
         authorSessionName: sessionName(message.senderId),
         authorRuntime: sessionRuntime(message.senderId),
+        sourceChannel: resolveSourceChannel(message),
         recipients,
         status: isOptimistic ? undefined : deliverySummary(message),
         renderedContent: rendered.html,
@@ -654,6 +666,9 @@
   }
 
   const membersById = computed(() => new Map(props.members.map((member) => [member.id, member])));
+  const channelsById = computed(
+    () => new Map(props.channels.map((channel) => [channel.id, channel])),
+  );
   const sessionsById = computed(
     () => new Map(props.sessions.map((session) => [session.id, session])),
   );
@@ -665,8 +680,36 @@
     return memberId ? membersById.value.get(memberId) : undefined;
   }
 
-  function memberName(memberId: string): string {
-    return displayMemberName(findMember(memberId), memberId);
+  function senderMemberName(message: RoomMessage): string {
+    const found = findMember(message.senderId);
+    return found
+      ? displayMemberName(found, message.senderId)
+      : message.senderName || message.senderId;
+  }
+
+  function senderIdentityMember(message: RoomMessage) {
+    return (
+      findMember(message.senderId) ?? {
+        id: message.senderId,
+        name: message.senderName || message.senderId,
+      }
+    );
+  }
+
+  function resolveSourceChannel(
+    message: RoomMessage,
+  ): { id: string; label: string; navigable: boolean } | undefined {
+    const srcId = message.senderChannelId?.trim();
+    if (!srcId || (props.channelId && srcId === props.channelId)) {
+      return undefined;
+    }
+    const live = channelsById.value.get(srcId);
+    const label = live
+      ? live.isDefault
+        ? t("channel.default")
+        : live.name
+      : message.senderChannelName?.trim() || srcId;
+    return { id: srcId, label, navigable: Boolean(live) };
   }
 
   function identityMember(memberId: string) {
@@ -744,7 +787,7 @@
 
   function referenceLabel(messageId: string): string {
     const message = messagesById.value.get(messageId);
-    return message ? `#${message.seq} · ${memberName(message.senderId)}` : messageId;
+    return message ? `#${message.seq} · ${senderMemberName(message)}` : messageId;
   }
 
   function scrollToEnd(): void {

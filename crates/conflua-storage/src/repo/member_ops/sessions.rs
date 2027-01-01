@@ -8,6 +8,7 @@ use sqlx::Row;
 use super::helpers::{collect_ordered_room_and_channel_locks, member_from_pg, member_from_sqlite};
 use super::{
     ActiveBoundSessionRow, ActiveSessionBinding, GlobalSessionRecord, RoomAgentChannelBinding,
+    RoomSessionMember,
 };
 use crate::pool::DbPool;
 use crate::repo::locks::{begin_pg_write, begin_sqlite_write, lock_channels_pg, lock_room_pg};
@@ -64,6 +65,118 @@ impl Storage {
                 .await
                 .map_err(map_sqlx_error)?;
                 Ok(row.as_ref().map(member_from_pg))
+            }
+        }
+    }
+
+    /// Look up all active (non-deleted) members bound to `session_id` (case-insensitive)
+    /// across active channels in a non-deleted `room_id`, ordered by channel display order
+    /// (default first, then `created_at ASC, id ASC`).
+    pub async fn list_room_active_members_by_session_id(
+        &self,
+        room_id: &str,
+        session_id: &str,
+    ) -> Result<Vec<RoomSessionMember>, DomainError> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
+                let rows = sqlx::query(
+                    "SELECT c.id AS channel_id,
+                            c.name AS channel_name,
+                            c.is_default,
+                            m.id,
+                            m.session_id,
+                            m.group_id,
+                            m.name,
+                            m.kind,
+                            m.initials,
+                            m.presence,
+                            m.activity,
+                            m.activity_source,
+                            m.observed_at,
+                            m.deleted_at,
+                            m.hosting_mode,
+                            m.last_external_seen_at
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id
+                      AND c.id = m.channel_id
+                      AND c.is_deleted = 0
+                      AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id
+                      AND r.is_deleted = 0
+                     WHERE m.room_id = ?
+                       AND m.is_deleted = 0
+                       AND m.session_id IS NOT NULL
+                       AND LOWER(m.session_id) = LOWER(?)
+                     ORDER BY c.is_default DESC, c.created_at ASC, c.id ASC",
+                )
+                .bind(room_id)
+                .bind(trimmed)
+                .fetch_all(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(rows
+                    .iter()
+                    .map(|r| RoomSessionMember {
+                        channel_id: r.get("channel_id"),
+                        channel_name: r.get("channel_name"),
+                        is_default: r.get::<i64, _>("is_default") != 0,
+                        member: member_from_sqlite(r),
+                    })
+                    .collect())
+            }
+            PoolRef::Postgres(p) => {
+                let rows = sqlx::query(
+                    "SELECT c.id AS channel_id,
+                            c.name AS channel_name,
+                            c.is_default,
+                            m.id,
+                            m.session_id,
+                            m.group_id,
+                            m.name,
+                            m.kind,
+                            m.initials,
+                            m.presence,
+                            m.activity,
+                            m.activity_source,
+                            m.observed_at,
+                            m.deleted_at,
+                            m.hosting_mode,
+                            m.last_external_seen_at
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id
+                      AND c.id = m.channel_id
+                      AND NOT c.is_deleted
+                      AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id
+                      AND NOT r.is_deleted
+                     WHERE m.room_id = $1
+                       AND NOT m.is_deleted
+                       AND m.session_id IS NOT NULL
+                       AND LOWER(m.session_id) = LOWER($2)
+                     ORDER BY c.is_default DESC, c.created_at ASC, c.id ASC",
+                )
+                .bind(room_id)
+                .bind(trimmed)
+                .fetch_all(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(rows
+                    .iter()
+                    .map(|r| RoomSessionMember {
+                        channel_id: r.get("channel_id"),
+                        channel_name: r.get("channel_name"),
+                        is_default: r.get("is_default"),
+                        member: member_from_pg(r),
+                    })
+                    .collect())
             }
         }
     }

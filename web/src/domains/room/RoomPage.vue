@@ -299,6 +299,8 @@
           />
           <MessageTimeline
             ref="timeline"
+            :channel-id="currentChannelId ?? ''"
+            :channels="orderedActiveChannels"
             :channel-key="timelineChannelKey"
             :readonly="isArchivedChannel"
             :messages="timelineMessages"
@@ -369,6 +371,7 @@
             @edit-member="mutations.editMember"
             @close-member-session="closeMemberSession"
             @delete-member="mutations.openDelete({ kind: 'member', node: $event })"
+            @select-channel="selectDetailChannel"
           />
           <footer v-if="isArchivedChannel" class="archived-banner">
             <div class="archived-banner-inner">

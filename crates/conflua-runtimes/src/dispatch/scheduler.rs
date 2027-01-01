@@ -537,6 +537,7 @@ mod tests {
             request: DeliveryRequest {
                 delivery_id: id.into(),
                 channel_id: "ch1".into(),
+                sender_channel_id: None,
                 message_seq: 1,
                 sender: "u1".into(),
                 recipient: "a1".into(),

@@ -142,6 +142,8 @@ async fn cancel_unfinished_deliveries_for_channel_scopes_by_member_and_records_e
         seq: 1,
         sender_id: "u1".into(),
         sender_name: "用户".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "msg 1".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["a1".into(), "a2".into()],
@@ -162,6 +164,8 @@ async fn cancel_unfinished_deliveries_for_channel_scopes_by_member_and_records_e
         seq: 2,
         sender_id: "a2".into(),
         sender_name: "Beta".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "msg 2".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["a1".into()],
@@ -179,6 +183,8 @@ async fn cancel_unfinished_deliveries_for_channel_scopes_by_member_and_records_e
         seq: 3,
         sender_id: "u1".into(),
         sender_name: "用户".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "msg 3".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["a2".into()],
@@ -370,6 +376,8 @@ async fn interrupt_submitting_deliveries_transitions_to_unknown_and_records_even
         seq: 1,
         sender_id: "u1".into(),
         sender_name: "用户".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "msg 1".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["a1".into(), "a2".into()],
@@ -491,6 +499,8 @@ async fn select_around_message_window_centers_on_target_seq_with_exact_flags() {
             seq: 0,
             sender_id: "u1".into(),
             sender_name: "用户".into(),
+            sender_channel_id: None,
+            sender_channel_name: None,
             content: format!("msg-{seq}"),
             capabilities: vec![],
             mentioned_member_ids: vec![],
@@ -747,6 +757,8 @@ async fn phase3_search_filter_updates_delete_publication_and_queue_pagination() 
         seq: 0,
         sender_id: "u1".into(),
         sender_name: "Alice".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "Hello 100%_check ```rust\nfn main() {}\n```".into(),
         capabilities: vec![CapabilityReference::Skill {
             id: "sk1".into(),
@@ -771,6 +783,8 @@ async fn phase3_search_filter_updates_delete_publication_and_queue_pagination() 
         seq: 0,
         sender_id: "a1".into(),
         sender_name: "Bot1".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "Reply with ![img](https://example.com/a.png)".into(),
         capabilities: vec![],
         mentioned_member_ids: vec![],
@@ -795,6 +809,8 @@ async fn phase3_search_filter_updates_delete_publication_and_queue_pagination() 
         seq: 0,
         sender_id: "u1".into(),
         sender_name: "Alice".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "Plain note without code or image".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["a2".into()],
@@ -1055,6 +1071,8 @@ async fn defer_delivery_atomic_defers_submitting_with_next_attempt_at_gating() {
         seq: 0,
         sender_id: "u1".into(),
         sender_name: "User".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "hello".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["a1".into()],
@@ -1295,6 +1313,8 @@ async fn codex_delivery_reconciliation_and_activation_lifecycle() {
         seq: 0,
         sender_id: "u1".into(),
         sender_name: "User".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "msg 1".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["a1".into(), "a2".into(), "a3".into()],
@@ -1383,6 +1403,8 @@ async fn codex_delivery_reconciliation_and_activation_lifecycle() {
         seq: 0,
         sender_id: "u1".into(),
         sender_name: "User".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
         content: "msg 2".into(),
         capabilities: vec![],
         mentioned_member_ids: vec!["a1".into(), "a2".into()],
@@ -1640,5 +1662,525 @@ async fn codex_delivery_reconciliation_and_activation_lifecycle() {
     assert_eq!(
         unconfirmed_after.get("s-codex-1"),
         Some(&vec!["cm-unknown".to_string()])
+    );
+}
+
+#[tokio::test]
+async fn cross_channel_message_publish_hydrate_serde_claim_and_session_lookup() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("cross_channel.db");
+    let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+    migrate_sqlite(&pool).await.unwrap();
+    let storage = Storage::new(DbPool::Sqlite(pool));
+    let now = Utc::now();
+
+    for (rid, ws) in [("r1", "/tmp/r1"), ("r2", "/tmp/r2")] {
+        storage
+            .insert_room(&Room {
+                id: rid.into(),
+                name: rid.into(),
+                workspace_path: ws.into(),
+                raw_workspace_path: ws.into(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    for (cid, rid, name, is_default, wk, created_offset) in [
+        ("c1", "r1", "main", true, WorkspaceKind::Existing, 0),
+        ("c2", "r1", "wt-feature", false, WorkspaceKind::Worktree, 1),
+        ("c3", "r1", "old-wt", false, WorkspaceKind::Worktree, 2),
+        ("r2c1", "r2", "other-main", true, WorkspaceKind::Existing, 0),
+    ] {
+        storage
+            .insert_channel(&Channel {
+                id: cid.into(),
+                room_id: rid.into(),
+                name: name.into(),
+                description: String::new(),
+                working_path: format!("/tmp/{rid}/{cid}"),
+                is_default,
+                status: ChannelStatus::Active,
+                workspace_kind: wk,
+                branch: (wk == WorkspaceKind::Worktree).then(|| format!("conflua/{name}")),
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now + chrono::Duration::seconds(created_offset)),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    for (rid, sid) in [("r1", "s1"), ("r1", "s2"), ("r1", "s_old"), ("r2", "s1")] {
+        storage
+            .upsert_session(
+                rid,
+                &Session {
+                    id: sid.into(),
+                    name: sid.into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    reasoning_effort: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let mk_member =
+        |id: &str, name: &str, kind: MemberKind, sid: Option<&str>, mode: HostingMode| Member {
+            id: id.into(),
+            kind,
+            session_id: sid.map(str::to_string),
+            group_id: None,
+            name: name.into(),
+            initials: "X".into(),
+            presence: Presence::Available,
+            activity: String::new(),
+            activity_source: "codex".into(),
+            observed_at: Some(now),
+            deleted_at: None,
+            hosting_mode: mode,
+            last_external_seen_at: None,
+        };
+    storage
+        .insert_member(
+            "r1",
+            "c1",
+            &mk_member("u1", "用户", MemberKind::Human, None, HostingMode::Managed),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            "r1",
+            "c1",
+            &mk_member(
+                "a1",
+                "Alpha",
+                MemberKind::Agent,
+                Some("s1"),
+                HostingMode::Managed,
+            ),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            "r1",
+            "c2",
+            &mk_member("u2", "用户", MemberKind::Human, None, HostingMode::Managed),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            "r1",
+            "c2",
+            &mk_member(
+                "a1_c2",
+                "AlphaC2",
+                MemberKind::Agent,
+                Some("s1"),
+                HostingMode::Managed,
+            ),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            "r1",
+            "c2",
+            &mk_member(
+                "a2",
+                "Beta",
+                MemberKind::Agent,
+                Some("s2"),
+                HostingMode::Managed,
+            ),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            "r1",
+            "c2",
+            &mk_member(
+                "a2_pull",
+                "PullBot",
+                MemberKind::Agent,
+                Some("s_old"),
+                HostingMode::External,
+            ),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            "r1",
+            "c3",
+            &mk_member(
+                "a_old",
+                "OldAgent",
+                MemberKind::Agent,
+                Some("s_old"),
+                HostingMode::Managed,
+            ),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            "r2",
+            "r2c1",
+            &mk_member(
+                "r2_a1",
+                "OtherAlpha",
+                MemberKind::Agent,
+                Some("s1"),
+                HostingMode::Managed,
+            ),
+        )
+        .await
+        .unwrap();
+
+    // Verify list_room_active_members_by_session_id ordering and room isolation.
+    let s1_members = storage
+        .list_room_active_members_by_session_id("r1", "S1")
+        .await
+        .unwrap();
+    assert_eq!(
+        s1_members
+            .iter()
+            .map(|r| (
+                r.channel_id.as_str(),
+                r.channel_name.as_str(),
+                r.is_default,
+                r.member.id.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("c1", "main", true, "a1"),
+            ("c2", "wt-feature", false, "a1_c2")
+        ]
+    );
+    assert!(storage
+        .list_room_active_members_by_session_id("r1", "   ")
+        .await
+        .unwrap()
+        .is_empty());
+
+    let mk_delivery =
+        |id: &str, mid: &str, sid: &str, mode: DeliveryMode, status: DeliveryStatus| Delivery {
+            id: id.into(),
+            target_member_id: mid.into(),
+            target_session_id: sid.into(),
+            client_message_id: format!("cm-{id}"),
+            status,
+            updated_at: now,
+            deleted_at: None,
+            queued_at: (status == DeliveryStatus::Queued).then_some(now),
+            received_at: None,
+            received_item_id: None,
+            received_turn_id: None,
+            activation_attempted_at: None,
+            note: None,
+            queued_submission_id: None,
+            receipt: None,
+            error: None,
+            submission_method: None,
+            steered_turn_id: None,
+            delivery_mode: mode,
+        };
+
+    // 1. Same-channel message in c1: sender_channel_id/name must stay None and absent from JSON.
+    let mut same_msg = Message {
+        id: "m_same".into(),
+        publication_id: Some("pub-same".into()),
+        seq: 0,
+        sender_id: "u1".into(),
+        sender_name: "用户".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
+        content: "same channel hi".into(),
+        capabilities: vec![],
+        mentioned_member_ids: vec!["a1".into()],
+        mentioned_group_ids: vec![],
+        group_mentions: vec![],
+        recipient_ids: vec!["a1".into()],
+        reply_to_message_id: None,
+        created_at: now,
+        deliveries: vec![mk_delivery(
+            "d_same",
+            "a1",
+            "s1",
+            DeliveryMode::Push,
+            DeliveryStatus::Pending,
+        )],
+    };
+    storage
+        .publish_message_active_atomic("r1", "c1", &mut same_msg)
+        .await
+        .unwrap();
+    let loaded_same = storage
+        .find_message("r1", "c1", "m_same")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded_same.sender_name, "用户");
+    assert_eq!(loaded_same.sender_channel_id, None);
+    assert_eq!(loaded_same.sender_channel_name, None);
+    let same_json = serde_json::to_value(&loaded_same).unwrap();
+    assert!(same_json.get("senderChannelId").is_none());
+    assert!(same_json.get("senderChannelName").is_none());
+    let roundtrip_same: Message = serde_json::from_value(same_json).unwrap();
+    assert_eq!(roundtrip_same.sender_channel_id, None);
+    assert_eq!(roundtrip_same.sender_channel_name, None);
+
+    let claimed_same = storage
+        .claim_next_pending_delivery_in_channel("r1", "c1", &HashSet::new(), now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed_same.sender_name, "用户");
+    assert_eq!(claimed_same.sender_channel_id, None);
+
+    // 2. Cross-channel message from c1/a1 -> c2/a2 + pull inbox target c2/a2_pull.
+    let mut cross_msg = Message {
+        id: "m_cross".into(),
+        publication_id: Some("pub-cross-1".into()),
+        seq: 0,
+        sender_id: "a1".into(),
+        sender_name: "Alpha".into(),
+        sender_channel_id: Some("c1".into()),
+        sender_channel_name: Some("main".into()),
+        content: "@Beta start worktree".into(),
+        capabilities: vec![],
+        mentioned_member_ids: vec!["a2".into(), "a2_pull".into()],
+        mentioned_group_ids: vec![],
+        group_mentions: vec![],
+        recipient_ids: vec!["a2".into(), "a2_pull".into()],
+        reply_to_message_id: None,
+        created_at: now + chrono::Duration::seconds(1),
+        deliveries: vec![
+            mk_delivery(
+                "d_cross_push",
+                "a2",
+                "s2",
+                DeliveryMode::Push,
+                DeliveryStatus::Pending,
+            ),
+            mk_delivery(
+                "d_cross_pull",
+                "a2_pull",
+                "s_old",
+                DeliveryMode::Pull,
+                DeliveryStatus::Queued,
+            ),
+        ],
+    };
+    let created = storage
+        .publish_message_active_atomic("r1", "c2", &mut cross_msg)
+        .await
+        .unwrap();
+    assert!(matches!(created, PublishOutcome::Created(ref m) if m.seq == 1));
+
+    // Idempotent replay resolves sender_channel_id/name properly.
+    let replay = storage
+        .publish_message_active_atomic("r1", "c2", &mut cross_msg.clone())
+        .await
+        .unwrap();
+    match replay {
+        PublishOutcome::Existing(m) => {
+            assert_eq!(m.sender_name, "Alpha");
+            assert_eq!(m.sender_channel_id.as_deref(), Some("c1"));
+            assert_eq!(m.sender_channel_name.as_deref(), Some("main"));
+        }
+        PublishOutcome::Created(_) => panic!("expected idempotent Existing outcome"),
+    }
+
+    // Publication state lookup hydrates cross-channel provenance.
+    let pub_state = storage
+        .find_publication_state("r1", "c2", "a1", "pub-cross-1")
+        .await
+        .unwrap()
+        .unwrap();
+    match pub_state {
+        PublicationRecord::Active(m) => {
+            assert_eq!(m.sender_name, "Alpha");
+            assert_eq!(m.sender_channel_id.as_deref(), Some("c1"));
+            assert_eq!(m.sender_channel_name.as_deref(), Some("main"));
+            let cross_json = serde_json::to_value(&*m).unwrap();
+            assert_eq!(
+                cross_json.get("senderChannelId").and_then(|v| v.as_str()),
+                Some("c1")
+            );
+            assert_eq!(
+                cross_json.get("senderChannelName").and_then(|v| v.as_str()),
+                Some("main")
+            );
+        }
+        PublicationRecord::Cleared => panic!("expected Active publication"),
+    }
+
+    // Also add a same-channel message in c2 to test mixed-page hydration.
+    let mut c2_same_msg = Message {
+        id: "m_c2_same".into(),
+        publication_id: Some("pub-c2-same".into()),
+        seq: 0,
+        sender_id: "u2".into(),
+        sender_name: "用户".into(),
+        sender_channel_id: None,
+        sender_channel_name: None,
+        content: "local c2 message".into(),
+        capabilities: vec![],
+        mentioned_member_ids: vec!["a2".into()],
+        mentioned_group_ids: vec![],
+        group_mentions: vec![],
+        recipient_ids: vec!["a2".into()],
+        reply_to_message_id: None,
+        created_at: now + chrono::Duration::seconds(2),
+        deliveries: vec![],
+    };
+    storage
+        .publish_message_active_atomic("r1", "c2", &mut c2_same_msg)
+        .await
+        .unwrap();
+
+    let win = storage
+        .select_message_window(
+            "r1",
+            "c2",
+            &MessageFilter {
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(win.len(), 2);
+    assert_eq!(win[0].id, "m_cross");
+    assert_eq!(win[0].sender_name, "Alpha");
+    assert_eq!(win[0].sender_channel_id.as_deref(), Some("c1"));
+    assert_eq!(win[0].sender_channel_name.as_deref(), Some("main"));
+    assert_eq!(win[1].id, "m_c2_same");
+    assert_eq!(win[1].sender_name, "用户");
+    assert_eq!(win[1].sender_channel_id, None);
+    assert_eq!(win[1].sender_channel_name, None);
+
+    // Queue page & pull inbox hydrate cross-channel provenance.
+    let qpage = storage
+        .select_active_queue_page("r1", "c2", None, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(qpage.messages.len(), 1);
+    assert_eq!(qpage.messages[0].sender_channel_id.as_deref(), Some("c1"));
+    assert_eq!(
+        qpage.messages[0].sender_channel_name.as_deref(),
+        Some("main")
+    );
+
+    let inbox = storage
+        .list_member_inbox("r1", "c2", "a2_pull", 10, false)
+        .await
+        .unwrap();
+    assert_eq!(inbox.items.len(), 1);
+    assert_eq!(inbox.items[0].message.sender_name, "Alpha");
+    assert_eq!(
+        inbox.items[0].message.sender_channel_id.as_deref(),
+        Some("c1")
+    );
+    assert_eq!(
+        inbox.items[0].message.sender_channel_name.as_deref(),
+        Some("main")
+    );
+
+    // Claiming cross-channel delivery resolves sender_name from c1 and sets sender_channel_id.
+    let claimed_cross = storage
+        .claim_next_pending_delivery_in_channel("r1", "c2", &HashSet::new(), now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed_cross.sender_id, "a1");
+    assert_eq!(claimed_cross.sender_name, "Alpha");
+    assert_eq!(claimed_cross.sender_channel_id.as_deref(), Some("c1"));
+
+    // 3. Deleted sender + archived/soft-deleted source channel keep historical names.
+    let mut old_cross = Message {
+        id: "m_old_cross".into(),
+        publication_id: Some("pub-old-cross".into()),
+        seq: 0,
+        sender_id: "a_old".into(),
+        sender_name: "OldAgent".into(),
+        sender_channel_id: Some("c3".into()),
+        sender_channel_name: Some("old-wt".into()),
+        content: "from archived channel".into(),
+        capabilities: vec![],
+        mentioned_member_ids: vec!["a2".into()],
+        mentioned_group_ids: vec![],
+        group_mentions: vec![],
+        recipient_ids: vec!["a2".into()],
+        reply_to_message_id: None,
+        created_at: now + chrono::Duration::seconds(3),
+        deliveries: vec![],
+    };
+    storage
+        .publish_message_active_atomic("r1", "c2", &mut old_cross)
+        .await
+        .unwrap();
+    storage
+        .delete_member("r1", "c3", "a_old", now)
+        .await
+        .unwrap();
+    let mut c3 = storage.find_channel("c3").await.unwrap().unwrap();
+    c3.status = ChannelStatus::Archived;
+    c3.archived_at = Some(now);
+    storage.update_channel(&c3).await.unwrap();
+
+    // Archived channel member c3/a_old must no longer appear; only active c2/a2_pull remains.
+    let s_old_members = storage
+        .list_room_active_members_by_session_id("r1", "s_old")
+        .await
+        .unwrap();
+    assert_eq!(
+        s_old_members
+            .iter()
+            .map(|r| (r.channel_id.as_str(), r.member.id.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("c2", "a2_pull")]
+    );
+
+    let loaded_archived = storage
+        .find_message_by_seq("r1", "c2", 3)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded_archived.sender_name, "OldAgent");
+    assert_eq!(loaded_archived.sender_channel_id.as_deref(), Some("c3"));
+    assert_eq!(
+        loaded_archived.sender_channel_name.as_deref(),
+        Some("old-wt")
+    );
+
+    storage.delete_channel("r1", "c3", now).await.unwrap();
+    let loaded_deleted = storage
+        .find_message("r1", "c2", "m_old_cross")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded_deleted.sender_name, "OldAgent");
+    assert_eq!(loaded_deleted.sender_channel_id.as_deref(), Some("c3"));
+    assert_eq!(
+        loaded_deleted.sender_channel_name.as_deref(),
+        Some("old-wt")
     );
 }

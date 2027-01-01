@@ -134,6 +134,7 @@ pub struct ClaimedDeliveryRow {
     pub reply_to_message_seq: Option<i64>,
     pub sender_id: String,
     pub sender_name: String,
+    pub sender_channel_id: Option<String>,
     pub recipient_id: String,
     pub recipient_name: String,
     pub target_member_hosting_mode: HostingMode,

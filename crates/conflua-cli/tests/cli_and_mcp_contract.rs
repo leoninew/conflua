@@ -348,7 +348,47 @@ fn route_stub_request(st: &mut StubState, method: &str, path: &str, body: &str) 
             st.messages.push(msg.clone());
             (201, msg)
         }
-        ("POST", "/api/channel/ch_err/member/m_ext_1/message") => (
+        ("POST", "/api/channel/ch_stub_1/message") => {
+            let msg = json!({
+                "id": "msg_stub_1",
+                "seq": 1,
+                "content": parsed_body.get("content").and_then(Value::as_str).unwrap_or(""),
+                "publicationId": parsed_body.get("publicationId").cloned().unwrap_or(Value::Null),
+            });
+            st.messages.push(msg.clone());
+            (201, msg)
+        }
+        ("POST", "/api/channel/ch_cross/message") => {
+            let src = parsed_body
+                .get("sourceChannelId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let mut msg = json!({
+                "id": "msg_cross_1",
+                "seq": 1,
+                "content": parsed_body.get("content").and_then(Value::as_str).unwrap_or(""),
+                "publicationId": parsed_body.get("publicationId").cloned().unwrap_or(Value::Null),
+                "senderId": "m_src_1",
+                "senderName": "产品",
+            });
+            if let Some(ref s) = src {
+                msg["senderChannelId"] = json!(s);
+                msg["senderChannelName"] = json!("main");
+            }
+            st.messages.push(msg.clone());
+            (201, msg)
+        }
+        ("GET", "/api/channel/ch_cross/publication/pub-cross-1") => (
+            200,
+            st.messages
+                .iter()
+                .rev()
+                .find(|m| m.get("publicationId").and_then(Value::as_str) == Some("pub-cross-1"))
+                .cloned()
+                .unwrap_or_else(|| json!({"id": "msg_cross_1", "seq": 1})),
+        ),
+        ("POST", "/api/channel/ch_err/member/m_ext_1/message")
+        | ("POST", "/api/channel/ch_err/message") => (
             500,
             json!({"error": "Simulated server error", "code": "internal_error", "requestId": "req-stub-1"}),
         ),
@@ -1264,4 +1304,209 @@ async fn cli_external_inbox_pull_ack_wait_live_ws_watch_tasks_and_timeout() {
     assert_eq!(watch_json["data"]["reason"], "task");
     assert_eq!(watch_json["data"]["tasks"][0]["id"], "t_watch_1");
     assert_eq!(watch_json["data"]["tasks"][0]["status"], "done");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cross_channel_cli_and_mcp_publish_and_publication_skip_target_member_lookup() {
+    let stub = StubServer::start().await;
+    let base_url = stub.base_url();
+    let sid = "0194f1c1-1111-7000-8000-0000000000cc";
+
+    // 1. CLI cross-channel message publish + publication lookup with --source-channel-id.
+    let pub_out = clean_cli_cmd()
+        .env("CONFLUA_SESSION_ID", sid)
+        .args([
+            "--base-url",
+            &base_url,
+            "--channel-id",
+            "ch_cross",
+            "-o",
+            "json",
+            "message",
+            "publish",
+            "--publication-id",
+            "pub-cross-1",
+            "--content",
+            "cross hello",
+            "--mention",
+            "m_target_1",
+            "--source-channel-id",
+            "ch_origin",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        pub_out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&pub_out.stderr)
+    );
+    let pub_json: Value = serde_json::from_slice(&pub_out.stdout).unwrap();
+    assert_eq!(pub_json["data"]["senderChannelId"], "ch_origin");
+
+    let get_out = clean_cli_cmd()
+        .env("CONFLUA_SESSION_ID", sid)
+        .args([
+            "--base-url",
+            &base_url,
+            "--channel-id",
+            "ch_cross",
+            "-o",
+            "json",
+            "message",
+            "publication",
+            "pub-cross-1",
+            "--source-channel-id",
+            "ch_origin",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        get_out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&get_out.stderr)
+    );
+    let get_json: Value = serde_json::from_slice(&get_out.stdout).unwrap();
+    assert_eq!(get_json["data"]["id"], "msg_cross_1");
+
+    // 2. Verify NO preflight /session/.../member request was sent to ch_cross, and headers/params match.
+    {
+        let st = stub.state.lock().unwrap();
+        assert!(
+            !st.requests
+                .iter()
+                .any(|r| r.path.contains("/channel/ch_cross/session/")),
+            "cross-channel publish/publication must not preflight target get_session_member"
+        );
+        let post_req = st
+            .requests
+            .iter()
+            .find(|r| r.method == "POST" && r.path == "/api/channel/ch_cross/message")
+            .expect("expected direct POST /api/channel/ch_cross/message");
+        assert_eq!(
+            post_req
+                .headers
+                .get("x-conflua-session-id")
+                .map(String::as_str),
+            Some(sid)
+        );
+        let post_body: Value = serde_json::from_str(&post_req.body).unwrap();
+        assert_eq!(post_body["sourceChannelId"], "ch_origin");
+        let get_req = st
+            .requests
+            .iter()
+            .find(|r| {
+                r.method == "GET"
+                    && r.path
+                        .starts_with("/api/channel/ch_cross/publication/pub-cross-1")
+            })
+            .expect("expected direct GET publication");
+        assert_eq!(
+            get_req.path,
+            "/api/channel/ch_cross/publication/pub-cross-1?sourceChannelId=ch_origin"
+        );
+        assert_eq!(
+            get_req
+                .headers
+                .get("x-conflua-session-id")
+                .map(String::as_str),
+            Some(sid)
+        );
+    }
+
+    // 3. MCP initialize instructions & tools/list expose source_channel_id and user-notice guidance.
+    let mut child = clean_cli_cmd()
+        .args(["mcp", "--base-url", &base_url])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut rpc = |payload: Value, expect_reply: bool| -> Option<Value> {
+        writeln!(stdin, "{}", serde_json::to_string(&payload).unwrap()).unwrap();
+        stdin.flush().unwrap();
+        if !expect_reply {
+            return None;
+        }
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        Some(serde_json::from_str(&line).unwrap())
+    };
+    let init = rpc(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}
+        }),
+        true,
+    )
+    .unwrap();
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("senderChannelId"));
+    assert!(instructions.contains("source_channel_id"));
+    assert!(instructions.contains("@用户"));
+    rpc(
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        false,
+    );
+
+    let tools_resp = rpc(
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        true,
+    )
+    .unwrap();
+    let tools = tools_resp["result"]["tools"].as_array().unwrap();
+    for tool_name in ["message_publish", "message_publication_get"] {
+        let tool = tools.iter().find(|t| t["name"] == tool_name).unwrap();
+        assert!(tool["inputSchema"]["properties"]["source_channel_id"].is_object());
+    }
+
+    let pub_resp = rpc(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "_meta": {"sessionId": sid},
+                "name": "message_publish",
+                "arguments": {
+                    "channel_id": "ch_cross",
+                    "publication_id": "pub-cross-1",
+                    "content": "mcp cross",
+                    "mentioned_member_ids": ["m_target_1"],
+                    "source_channel_id": "ch_origin"
+                }
+            }
+        }),
+        true,
+    )
+    .unwrap();
+    assert_eq!(pub_resp["result"]["isError"], false);
+
+    let get_resp = rpc(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "_meta": {"sessionId": sid},
+                "name": "message_publication_get",
+                "arguments": {
+                    "channel_id": "ch_cross",
+                    "publication_id": "pub-cross-1",
+                    "source_channel_id": "ch_origin"
+                }
+            }
+        }),
+        true,
+    )
+    .unwrap();
+    assert_eq!(get_resp["result"]["isError"], false);
+
+    drop(stdin);
+    let _ = child.wait();
 }

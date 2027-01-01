@@ -98,6 +98,7 @@ async fn codex_adapter_full_lifecycle_tolerance_and_timeout() {
     let req = DeliveryRequest {
         delivery_id: "d1".into(),
         channel_id: "ch1".into(),
+        sender_channel_id: None,
         message_seq: 1,
         sender: "u1".into(),
         recipient: "a1".into(),

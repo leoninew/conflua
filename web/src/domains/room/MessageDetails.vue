@@ -683,6 +683,22 @@
                 @select="$emit('selectMember', $event)"
               />
             </dd>
+            <template v-if="sourceChannel">
+              <dt>{{ t("details.sourceChannel") }}</dt>
+              <dd>
+                <button
+                  v-if="sourceChannel.navigable"
+                  type="button"
+                  class="text-link text-link-caption detail-channel-item-link"
+                  :disabled="busy"
+                  :aria-label="t('channel.switch', { name: sourceChannel.label })"
+                  @click="$emit('selectChannel', sourceChannel.id)"
+                >
+                  {{ sourceChannel.label }}
+                </button>
+                <span v-else>{{ sourceChannel.label }}</span>
+              </dd>
+            </template>
             <dt>{{ t("details.sentAt") }}</dt>
             <dd>
               <time :datetime="message.createdAt">{{ formatDateTime(message.createdAt) }}</time>
@@ -1214,6 +1230,20 @@
           name: message.senderName || message.senderId,
         })
       : undefined;
+  });
+
+  const sourceChannel = computed(() => {
+    const srcId = props.message?.senderChannelId?.trim();
+    if (!srcId || (props.channelId && srcId === props.channelId)) {
+      return undefined;
+    }
+    const live = props.channels.find((channel) => channel.id === srcId);
+    const label = live
+      ? live.isDefault
+        ? t("channel.default")
+        : live.name
+      : props.message?.senderChannelName?.trim() || srcId;
+    return { id: srcId, label, navigable: Boolean(live) };
   });
 
   function resolveMember(memberId: string) {
