@@ -37,7 +37,12 @@
           </tr>
         </thead>
         <tbody>
-          <tr v-for="row in rows" :key="row.message.id">
+          <tr
+            v-for="row in rows"
+            :key="row.message.id"
+            @contextmenu="handleRowContextMenu($event, row.message)"
+            @keydown="handleRowKeydown($event, row.message)"
+          >
             <td>
               <button
                 type="button"
@@ -94,8 +99,10 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppLoading from "@/components/AppLoading.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
+  import { buildMessageQueueContextMenuItems } from "@/domains/room/activityDrawerContextMenu";
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { messageText } from "@/domains/room/inlineSkills";
+  import { openContextMenuFromEvent, openContextMenuFromKeyboard } from "@/services/contextMenu";
   import type { RoomMessage } from "@/services/roomApi";
 
   const props = defineProps<{
@@ -108,12 +115,43 @@
     removeError: MessageDescriptor | null;
   }>();
   const { t } = useI18n();
-  defineEmits<{
+  const emit = defineEmits<{
     select: [messageId: string];
     refresh: [];
     remove: [messageId: string];
     loadMore: [];
   }>();
+
+  const removeDisabled = computed(
+    () => props.loading || props.loadingMore || props.removingId !== null,
+  );
+
+  function queueRowItems(message: RoomMessage) {
+    return buildMessageQueueContextMenuItems({
+      removeDisabled: removeDisabled.value,
+      t,
+      onViewDetails: () => emit("select", message.id),
+      onRemove: () => {
+        if (!removeDisabled.value) {
+          emit("remove", message.id);
+        }
+      },
+    });
+  }
+
+  function handleRowContextMenu(event: MouseEvent, message: RoomMessage): void {
+    openContextMenuFromEvent(event, {
+      ariaLabel: t("queue.viewMessage", { seq: message.seq }),
+      items: queueRowItems(message),
+    });
+  }
+
+  function handleRowKeydown(event: KeyboardEvent, message: RoomMessage): void {
+    openContextMenuFromKeyboard(event, {
+      ariaLabel: t("queue.viewMessage", { seq: message.seq }),
+      items: queueRowItems(message),
+    });
+  }
 
   const rows = computed(() =>
     props.messages.map((message) => {

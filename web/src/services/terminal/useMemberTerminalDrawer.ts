@@ -95,6 +95,7 @@ export type MemberTerminalDrawerController = {
   reconnect: () => void;
   toggleFullscreen: () => void;
   fit: () => void;
+  getTerminalSelection: () => string;
   dispose: () => void;
 };
 
@@ -707,6 +708,9 @@ export function useMemberTerminalDrawer(
     },
     fit() {
       viewport?.fit();
+    },
+    getTerminalSelection(): string {
+      return viewport?.getSelection() ?? "";
     },
     dispose: teardownAll,
   };

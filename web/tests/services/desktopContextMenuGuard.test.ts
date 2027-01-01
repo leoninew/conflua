@@ -223,4 +223,43 @@ describe("desktopContextMenuGuard", () => {
     stop();
     expect(removeSpy).toHaveBeenCalledWith("contextmenu", listener);
   });
+
+  it("locks native edit context menu allowlist for TipTap SkillMessageEditor, search inputs, and form controls", () => {
+    const editorEl = makeTarget({ matchesSelectors: [".ProseMirror", "[contenteditable]"] });
+    const textNodeInsideEditor = { parentElement: editorEl } as unknown as EventTarget;
+    const searchInputEl = makeTarget({ matchesSelectors: ["input"] });
+    const textareaEl = makeTarget({ matchesSelectors: ["textarea"] });
+
+    for (const target of [editorEl, textNodeInsideEditor, searchInputEl, textareaEl]) {
+      const preventDefault = vi.fn();
+      const event = {
+        target,
+        defaultPrevented: false,
+        shiftKey: false,
+        preventDefault,
+      } as unknown as MouseEvent;
+      expect(shouldAllowNativeContextMenu(event, RELEASE_DESKTOP)).toBe(true);
+    }
+
+    // Bubble listener must never call preventDefault on TipTap / input / search targets
+    const addSpy = vi.fn();
+    vi.stubGlobal("window", {
+      addEventListener: addSpy,
+      removeEventListener: vi.fn(),
+      matchMedia: () => ({ matches: false }),
+      getSelection: () => null,
+    });
+    initDesktopContextMenuGuard(RELEASE_DESKTOP);
+    const listener = addSpy.mock.calls[0]?.[1] as (event: MouseEvent) => void;
+    for (const target of [editorEl, textNodeInsideEditor, searchInputEl, textareaEl]) {
+      const preventDefault = vi.fn();
+      listener({
+        target,
+        defaultPrevented: false,
+        shiftKey: false,
+        preventDefault,
+      } as unknown as MouseEvent);
+      expect(preventDefault).not.toHaveBeenCalled();
+    }
+  });
 });

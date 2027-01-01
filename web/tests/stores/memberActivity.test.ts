@@ -2,6 +2,11 @@ import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { shouldDismissActivityDrawerOnPointerDown } from "@/domains/room/MemberActivityDrawer.vue";
+import {
+  markContextMenuDismissEvent,
+  openContextMenu,
+  resetContextMenuForTest,
+} from "@/services/contextMenu";
 import type { Member, RoomMetadata, RoomSnapshot } from "@/services/roomApi";
 import { useMemberActivityStore } from "@/stores/memberActivity";
 import { resetInstanceStores } from "@/stores/remoteSession";
@@ -269,5 +274,49 @@ describe("useMemberActivityStore", () => {
         drawer,
       ),
     ).toBe(false);
+
+    // Context menu host interaction and consumed dismiss events never close the drawer
+    const contextMenuHostTarget = {
+      closest: (selector: string) => (selector.includes("[data-context-menu-host]") ? {} : null),
+    };
+    expect(
+      shouldDismissActivityDrawerOnPointerDown(
+        {
+          pointerType: "mouse",
+          button: 0,
+          target: contextMenuHostTarget as unknown as EventTarget,
+        },
+        drawer,
+      ),
+    ).toBe(false);
+
+    const markedEvent = {
+      pointerType: "mouse",
+      button: 0,
+      target: outsideTarget as unknown as EventTarget,
+    } as unknown as PointerEvent;
+    markContextMenuDismissEvent(markedEvent);
+    expect(shouldDismissActivityDrawerOnPointerDown(markedEvent, drawer)).toBe(false);
+
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+    openContextMenu({
+      x: 10,
+      y: 10,
+      items: [{ id: "a", label: "A", onSelect: vi.fn() }],
+    });
+    expect(
+      shouldDismissActivityDrawerOnPointerDown(
+        { pointerType: "mouse", button: 0, target: outsideTarget as unknown as EventTarget },
+        drawer,
+      ),
+    ).toBe(false);
+    resetContextMenuForTest();
+    vi.unstubAllGlobals();
   });
 });
