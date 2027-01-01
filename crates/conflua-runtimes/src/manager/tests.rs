@@ -1,7 +1,10 @@
 use crate::plugin_sync::discover_skills_in_dir;
-use crate::traits::{DeliveryRequest, RuntimeError, RuntimeKind, SessionStatus};
+#[cfg(unix)]
+use crate::traits::{DeliveryRequest, SessionStatus};
+use crate::traits::{RuntimeError, RuntimeKind};
 use conflua_domain::preferences::StoredPreferences;
 use std::sync::Arc;
+#[cfg(unix)]
 use std::time::Duration;
 
 use super::skills::*;

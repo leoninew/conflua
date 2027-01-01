@@ -11,8 +11,12 @@ use conflua_runtimes::dispatch::{
 };
 use conflua_runtimes::manager::{RuntimeManager, RuntimeManagerConfig};
 use conflua_storage::files::DEFAULT_MAX_IMAGE_BYTES;
-use conflua_storage::{DbPool, LocalImageStore, PreferencesStore, Storage, QUEUED_NOTE};
-use serde_json::{json, Value};
+#[cfg(unix)]
+use conflua_storage::QUEUED_NOTE;
+use conflua_storage::{DbPool, LocalImageStore, PreferencesStore, Storage};
+use serde_json::json;
+#[cfg(unix)]
+use serde_json::Value;
 
 use crate::ports::RuntimeAdapterPort;
 use crate::state::ExternalSessionTracker;

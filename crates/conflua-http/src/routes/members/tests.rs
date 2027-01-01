@@ -3,6 +3,7 @@ use axum::Router;
 use chrono::Utc;
 use conflua_domain::domain_error::DomainError;
 use conflua_domain::models::{Member, MemberGroup, MemberKind, Presence, Session};
+#[cfg(unix)]
 use conflua_storage::repo::member_ops::normalize_workspace_identity;
 use serde_json::{json, Value};
 use std::collections::HashMap;
