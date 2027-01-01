@@ -118,4 +118,38 @@ describe("roomSelection", () => {
     selectInstance("pc-work-02");
     expect(resolveCurrent()).toBe("p3");
   });
+
+  it("lands on the built-in direct room when no valid preferredRoomId exists, while preserving valid last selection", () => {
+    const rooms = [
+      { id: "p1", roomKind: "project" as const },
+      { id: "direct-1", roomKind: "direct" as const },
+      { id: "p2", roomKind: "project" as const },
+    ];
+
+    // Cold start with only the built-in direct room
+    expect(resolveEntryRoomId([{ id: "direct-1", roomKind: "direct" as const }])).toBe("direct-1");
+
+    // Cold start with no preferredRoomId prefers built-in direct room even if orderedRoomIds exists
+    expect(resolveEntryRoomId(rooms, { orderedRoomIds: ["p2", "p1"] })).toBe("direct-1");
+
+    // Stale deleted preferredRoomId falls back to built-in direct room
+    expect(
+      resolveEntryRoomId(rooms, {
+        preferredRoomId: "deleted-project",
+        orderedRoomIds: ["p2", "p1"],
+      }),
+    ).toBe("direct-1");
+
+    // Valid saved regular project selection is preserved
+    expect(
+      resolveEntryRoomId(rooms, {
+        preferredRoomId: "p2",
+        orderedRoomIds: ["p1", "p2"],
+      }),
+    ).toBe("p2");
+
+    // Legacy remote host without roomKind keeps existing fallback order
+    const legacy = [{ id: "r1" }, { id: "r2" }];
+    expect(resolveEntryRoomId(legacy, { orderedRoomIds: ["r2", "r1"] })).toBe("r2");
+  });
 });

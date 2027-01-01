@@ -135,8 +135,8 @@
           <button
             type="button"
             class="icon-button"
-            :aria-label="t('channel.create')"
-            :title="t('channel.create')"
+            :aria-label="t(isDirectCurrentRoom ? 'direct.newChat' : 'channel.create')"
+            :title="t(isDirectCurrentRoom ? 'direct.newChat' : 'channel.create')"
             :disabled="channelBarProps.disabled"
             @click="mutations.openChannelCreate()"
           >
@@ -151,9 +151,14 @@
           <ChannelBar
             v-model:channels="sortableChannels"
             v-bind="channelBarProps"
+            :direct-mode="isDirectCurrentRoom"
             v-on="bindChannelBarEvents(closeNavigation)"
           />
-          <MemberPanel v-bind="memberPanelProps" v-on="bindMemberPanelEvents(closeNavigation)" />
+          <MemberPanel
+            v-if="!isDirectCurrentRoom"
+            v-bind="memberPanelProps"
+            v-on="bindMemberPanelEvents(closeNavigation)"
+          />
         </aside>
       </div>
     </template>
@@ -199,6 +204,7 @@
           :drawer-open="drawerOpen"
           :details-visible="detailsVisible"
           :is-archived-channel="isArchivedChannel"
+          :direct-mode="isDirectCurrentRoom"
           :task-create-disabled="!taskChannelId || tasks.taskSaving.value"
           @open-search="search.openSearch"
           @close-search="search.closeSearch"
@@ -236,11 +242,12 @@
           <ChannelBar
             v-model:channels="sortableChannels"
             v-bind="channelBarProps"
+            :direct-mode="isDirectCurrentRoom"
             v-on="bindChannelBarEvents()"
           />
         </TabsContent>
         <TabsContent
-          v-if="mobile"
+          v-if="mobile && !isDirectCurrentRoom"
           value="members"
           class="conversation-tab-content mobile-tab-scroll"
         >
@@ -309,13 +316,24 @@
             :busy="dataSync.loading.value"
             @reconnect="dataSync.reconnectNow"
           />
-          <MessageTimeline
-            ref="timeline"
+          <DirectChatStage
+            v-if="isDirectCurrentRoom"
+            ref="directStage"
+            external-stream
+            :room-id="snapshot?.room.id ?? currentRoomId ?? ''"
             :channel-id="currentChannelId ?? ''"
             :channels="orderedActiveChannels"
             :channel-key="timelineChannelKey"
-            :readonly="isArchivedChannel"
             :messages="timelineMessages"
+            :readonly="isArchivedChannel"
+            :reply-to="replyTo ?? null"
+            :members="orderedMembers"
+            :sessions="snapshot?.sessions ?? []"
+            :catalog="capabilities.catalog.value"
+            :skill-descriptions="skillDescriptions"
+            :selected-message-id="detailMessage?.id"
+            :jump-target-message-id="dataSync.jumpTargetMessageId.value"
+            :highlight-keyword="search.highlightTerms.value"
             :has-more="
               search.timelineFilterActive.value
                 ? search.hasMore.value
@@ -333,12 +351,6 @@
                 ? false
                 : dataSync.loadError.value !== null && !dataSync.messagesCurrent.value
             "
-            :members="orderedMembers"
-            :sessions="snapshot?.sessions ?? []"
-            :skill-descriptions="skillDescriptions"
-            :selected-message-id="detailMessage?.id"
-            :jump-target-message-id="dataSync.jumpTargetMessageId.value"
-            :highlight-keyword="search.highlightTerms.value"
             :loading="
               search.timelineFilterActive.value
                 ? search.loading.value
@@ -357,36 +369,136 @@
               mutations.clearing.value ||
               messageDelete.deleting.value
             "
-            :interrupting-member-ids="interruptingMemberIds"
-            :resuming-member-ids="resumingMemberIds"
-            :closing-session-member-ids="closingSessionMemberIds"
             :workspace-links-enabled="true"
             :workspace-image-context="messageWorkspaceImageContext"
             :can-open-local-actions="canOpenLocalDesktopWorkspace"
+            @ensure-capabilities="capabilities.ensureLoaded"
+            @refresh-capabilities="capabilities.refresh"
             @load-older="handleTimelineLoadOlder"
-            @open-workspace-file="handleOpenWorkspaceFile"
-            @open-workspace-file-external="handleOpenWorkspaceFileExternal"
             @load-newer="dataSync.loadNewer"
             @latest="dataSync.loadLatest"
-            @reply="quoteMessage"
+            @open-workspace-file="handleOpenWorkspaceFile"
+            @open-workspace-file-external="handleOpenWorkspaceFileExternal"
+            @open-activity="handleDirectOpenActivity"
+            @select="selectTimelineMessage"
+            @open-message-details="viewTimelineMessageDetails"
             @copy-link="interactions.copyMessageLink"
             @reference="dataSync.showReference"
-            @select="selectTimelineMessage"
-            @view-message-details="viewTimelineMessageDetails"
             @export-message="interactions.exportMessageMarkdown"
             @delete-message="messageDelete.open"
-            @message-member="messageMember"
-            @filter-member-messages="filterMemberMessages"
-            @view-member-details="viewMemberDetails"
-            @open-activity="openMemberActivity"
-            @interrupt-member="interruptMember"
-            @resume-member="resumeMember"
-            @toggle-hosting-mode="mutations.toggleMemberHostingMode"
-            @edit-member="mutations.editMember"
-            @close-member-session="closeMemberSession"
-            @delete-member="mutations.openDelete({ kind: 'member', node: $event })"
+            @reply-message="quoteMessage"
+            @cancel-reply="cancelReply"
             @select-channel="selectDetailChannel"
+            @message-sent="handleDirectMessageSent"
+            @selection-changed="handleDirectSelectionChanged"
+            @navigate-settings="navigateToAgentSettings"
           />
+          <template v-else>
+            <MessageTimeline
+              ref="timeline"
+              :channel-id="currentChannelId ?? ''"
+              :channels="orderedActiveChannels"
+              :channel-key="timelineChannelKey"
+              :readonly="isArchivedChannel"
+              :messages="timelineMessages"
+              :has-more="
+                search.timelineFilterActive.value
+                  ? search.hasMore.value
+                  : (snapshot?.hasMore ?? false)
+              "
+              :has-newer="search.timelineFilterActive.value ? false : (snapshot?.hasNewer ?? false)"
+              :loading-older="
+                search.timelineFilterActive.value
+                  ? search.loadingMore.value
+                  : dataSync.loadingOlder.value
+              "
+              :loading-newer="
+                search.timelineFilterActive.value ? false : dataSync.loadingNewer.value
+              "
+              :unavailable="
+                search.timelineFilterActive.value
+                  ? false
+                  : dataSync.loadError.value !== null && !dataSync.messagesCurrent.value
+              "
+              :members="orderedMembers"
+              :sessions="snapshot?.sessions ?? []"
+              :skill-descriptions="skillDescriptions"
+              :selected-message-id="detailMessage?.id"
+              :jump-target-message-id="dataSync.jumpTargetMessageId.value"
+              :highlight-keyword="search.highlightTerms.value"
+              :loading="
+                search.timelineFilterActive.value
+                  ? search.loading.value
+                  : dataSync.loading.value && !dataSync.messagesCurrent.value
+              "
+              :skeleton-visible="skeletonVisible"
+              :refreshing="
+                search.timelineFilterActive.value
+                  ? false
+                  : dataSync.loading.value && dataSync.messagesCurrent.value
+              "
+              :searching="search.timelineFilterActive.value"
+              :busy="
+                sending ||
+                mutations.saving.value ||
+                mutations.clearing.value ||
+                messageDelete.deleting.value
+              "
+              :interrupting-member-ids="interruptingMemberIds"
+              :resuming-member-ids="resumingMemberIds"
+              :closing-session-member-ids="closingSessionMemberIds"
+              :workspace-links-enabled="true"
+              :workspace-image-context="messageWorkspaceImageContext"
+              :can-open-local-actions="canOpenLocalDesktopWorkspace"
+              @load-older="handleTimelineLoadOlder"
+              @open-workspace-file="handleOpenWorkspaceFile"
+              @open-workspace-file-external="handleOpenWorkspaceFileExternal"
+              @load-newer="dataSync.loadNewer"
+              @latest="dataSync.loadLatest"
+              @reply="quoteMessage"
+              @copy-link="interactions.copyMessageLink"
+              @reference="dataSync.showReference"
+              @select="selectTimelineMessage"
+              @view-message-details="viewTimelineMessageDetails"
+              @export-message="interactions.exportMessageMarkdown"
+              @delete-message="messageDelete.open"
+              @message-member="messageMember"
+              @filter-member-messages="filterMemberMessages"
+              @view-member-details="viewMemberDetails"
+              @open-activity="openMemberActivity"
+              @interrupt-member="interruptMember"
+              @resume-member="resumeMember"
+              @toggle-hosting-mode="mutations.toggleMemberHostingMode"
+              @edit-member="mutations.editMember"
+              @close-member-session="closeMemberSession"
+              @delete-member="mutations.openDelete({ kind: 'member', node: $event })"
+              @select-channel="selectDetailChannel"
+            />
+            <RoomComposer
+              v-if="!isArchivedChannel"
+              ref="composer"
+              v-model:draft="drafts[composerScope]"
+              :channel-id="currentChannelId ?? ''"
+              :room-id="snapshot?.room.id ?? currentRoomId ?? ''"
+              :members="orderedMembers"
+              :groups="orderedGroups"
+              :messages="dataSync.messagesCurrent.value ? visibleMessages : []"
+              :sessions="snapshot?.sessions ?? []"
+              :reply-to="replyTo"
+              :send-failure="interactions.sendFailure.value"
+              :sending="sending || mutations.clearing.value"
+              :ready="Boolean(snapshot)"
+              :collapsible="mobile"
+              :catalog="capabilities.catalog.value"
+              :skill-descriptions="skillDescriptions"
+              @ensure-capabilities="capabilities.ensureLoaded"
+              @refresh-capabilities="capabilities.refresh"
+              @send="sendMessage"
+              @retry-send="interactions.retryFailedSend"
+              @dismiss-send-failure="interactions.dismissSendFailure"
+              @cancel-reply="cancelReply"
+            />
+          </template>
           <footer v-if="isArchivedChannel" class="archived-banner">
             <div class="archived-banner-inner">
               <AppIcon name="archive" class="archived-banner-icon" />
@@ -408,32 +520,9 @@
               </span>
             </div>
           </footer>
-          <RoomComposer
-            v-else
-            ref="composer"
-            v-model:draft="drafts[composerScope]"
-            :channel-id="currentChannelId ?? ''"
-            :room-id="snapshot?.room.id ?? currentRoomId ?? ''"
-            :members="orderedMembers"
-            :groups="orderedGroups"
-            :messages="dataSync.messagesCurrent.value ? visibleMessages : []"
-            :sessions="snapshot?.sessions ?? []"
-            :reply-to="replyTo"
-            :send-failure="interactions.sendFailure.value"
-            :sending="sending || mutations.clearing.value"
-            :ready="Boolean(snapshot)"
-            :collapsible="mobile"
-            :catalog="capabilities.catalog.value"
-            :skill-descriptions="skillDescriptions"
-            @ensure-capabilities="capabilities.ensureLoaded"
-            @refresh-capabilities="capabilities.refresh"
-            @send="sendMessage"
-            @retry-send="interactions.retryFailedSend"
-            @dismiss-send-failure="interactions.dismissSendFailure"
-            @cancel-reply="cancelReply"
-          />
         </TabsContent>
         <TabsContent
+          v-if="!isDirectCurrentRoom"
           ref="tasksPullRef"
           value="tasks"
           class="conversation-tab-content"
@@ -492,7 +581,7 @@
 
     <template #details="{ collapse, drawer }">
       <TaskDetails
-        v-if="showingTaskDetails"
+        v-if="!isDirectCurrentRoom && showingTaskDetails"
         :readonly="isArchivedChannel"
         :drawer="drawer"
         :task="tasks.selectedTask.value"
@@ -512,6 +601,7 @@
       <MessageDetails
         v-else
         :readonly="isArchivedChannel"
+        :direct-mode="isDirectCurrentRoom"
         :drawer="drawer"
         :details-tab="detailsTab"
         :room-id="snapshot?.room.id ?? currentRoomId ?? ''"
@@ -625,6 +715,7 @@
     watch,
   } from "vue";
   import { useI18n } from "vue-i18n";
+  import { useRouter } from "vue-router";
 
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
@@ -657,12 +748,13 @@
   import MemberPanel from "@/domains/room/MemberPanel.vue";
   import MessageDetails from "@/domains/room/MessageDetails.vue";
   import MessageQueue from "@/domains/room/MessageQueue.vue";
+  import DirectChatStage from "@/domains/direct/DirectChatStage.vue";
   import MessageTimeline from "@/domains/room/MessageTimeline.vue";
   import { createComposerRouting } from "@/domains/room/composerRecipients";
   import type { WorkspaceImageContext } from "@/domains/room/messageMarkdown";
   import { createMessagePublication } from "@/domains/room/messagePublication";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
-  import { resolveChannelDisplayWorkingPath } from "@/domains/room/projectDisplay";
+  import { isDirectRoom, resolveChannelDisplayWorkingPath } from "@/domains/room/projectDisplay";
   import { buildSenderSearchQuery } from "@/domains/room/roomSearchQuery";
   import { resolveSkillTargetRuntimes } from "@/domains/room/skillTargetRuntimes";
   import RoomComposer from "@/domains/room/RoomComposer.vue";
@@ -674,7 +766,7 @@
   import RoomWorkbench from "@/domains/room/RoomWorkbench.vue";
   import TaskDetails from "@/domains/room/TaskDetails.vue";
   import TaskPanel from "@/domains/room/TaskPanel.vue";
-  import { useComposerFocus } from "@/domains/room/useComposerFocus";
+  import { useComposerFocus, type ComposerFocusInstance } from "@/domains/room/useComposerFocus";
   import { useDelayedSkeleton } from "@/domains/room/useDelayedSkeleton";
   import { useMemberInterrupt } from "@/domains/room/useMemberInterrupt";
   import { useMemberResume } from "@/domains/room/useMemberResume";
@@ -685,6 +777,7 @@
   import { useRoomCapabilities } from "@/domains/room/useRoomCapabilities";
   import { hasRoomWorkbenchContext, useRoomDataSync } from "@/domains/room/useRoomDataSync";
   import { useRoomDraft } from "@/domains/room/useRoomDraft";
+  import type { TimelineHandle } from "@/domains/room/useRoomEventStream";
   import { useRoomInteractions } from "@/domains/room/useRoomInteractions";
   import {
     createRoomMainTabStorage,
@@ -727,10 +820,16 @@
     openWorkspaceInExplorer,
     openWorkspaceInTerminal,
   } from "@/services/desktopShellUx";
+  import type {
+    SendDirectMessageResponse,
+    UpdateDirectSelectionResponse,
+  } from "@/services/directChatApi";
   import { useNetworkStatus } from "@/services/networkStatus";
   import { activePeer } from "@/services/remoteContext";
   import { type Member, type MemberGroup, type RoomMessage } from "@/services/roomApi";
+  import { isAgentRuntime } from "@/services/runtimeRegistry";
   import { useChannelsStore } from "@/stores/channels";
+  import { useDirectChatStore } from "@/stores/directChat";
   import { useMemberActivityStore } from "@/stores/memberActivity";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useRoomsStore } from "@/stores/rooms";
@@ -741,9 +840,11 @@
 
   const props = defineProps<{ roomId?: string; channelId?: string }>();
   const { t } = useI18n();
+  const router = useRouter();
   const displayMemberName = useMemberDisplayName();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
+  const directChatStore = useDirectChatStore();
   const memberActivityStore = useMemberActivityStore();
   const preferencesStore = usePreferencesStore();
   const toasts = useToastsStore();
@@ -780,6 +881,7 @@
   const currentRoom = computed(
     () => snapshot.value?.room ?? roomsStore.rooms.find((room) => room.id === currentRoomId.value),
   );
+  const isDirectCurrentRoom = computed(() => isDirectRoom(currentRoom.value));
   const currentRoomChannelsLoaded = computed(() =>
     Boolean(
       currentRoomId.value &&
@@ -1032,14 +1134,33 @@
     },
     { flush: "sync" },
   );
+  watch(
+    [isDirectCurrentRoom, mobile, activeMainTab, detailsTab],
+    ([isDirect, isMobile, mainTab, dTab]) => {
+      if (!isDirect) {
+        return;
+      }
+      if (mainTab === "tasks" || (isMobile && mainTab === "members")) {
+        withoutMainTabPersist(() => {
+          activeMainTab.value = "chat";
+        });
+      }
+      if (dTab === "queue") {
+        roomPanel.selectDetailsTab("details");
+      }
+    },
+    { immediate: true, flush: "sync" },
+  );
   const showingTaskDetails = computed(
     () =>
+      !isDirectCurrentRoom.value &&
       activeMainTab.value === "tasks" &&
       (!detailTarget.value || detailTarget.value.kind === "task"),
   );
   const queueEnabled = computed(
     () =>
       active.value &&
+      !isDirectCurrentRoom.value &&
       detailsVisible.value &&
       detailsTab.value === "queue" &&
       !showingTaskDetails.value &&
@@ -1097,12 +1218,19 @@
   });
   const conversationHeader = ref<InstanceType<typeof RoomConversationHeader>>();
   const composer = ref<InstanceType<typeof RoomComposer>>();
+  const directStage = ref<InstanceType<typeof DirectChatStage>>();
+  const timeline = ref<InstanceType<typeof MessageTimeline>>();
+  const activeComposer = computed<ComposerFocusInstance | undefined>(() =>
+    isDirectCurrentRoom.value ? directStage.value : composer.value,
+  );
+  const activeTimeline = computed<TimelineHandle | undefined>(() =>
+    isDirectCurrentRoom.value ? directStage.value : timeline.value,
+  );
   const composerFocus = useComposerFocus({
     activeMainTab,
-    composer,
+    composer: activeComposer,
     readonly: isArchivedChannel,
   });
-  const timeline = ref<InstanceType<typeof MessageTimeline>>();
 
   const { drafts, open: openDraft, finish: finishDraft } = useRoomDraft();
   const publication = createMessagePublication(sessionStorage, toasts, (scope, sent, draftCopy) => {
@@ -1115,6 +1243,12 @@
     createComposerRouting(orderedMembers.value, orderedGroups.value),
   );
   const skillTargetRuntimes = computed(() => {
+    if (isDirectCurrentRoom.value) {
+      const runtime =
+        directChatStore.getState(currentChannelId.value)?.runtime ??
+        directStage.value?.selection.runtime;
+      return runtime && isAgentRuntime(runtime) ? [runtime] : [];
+    }
     const draft = composerScope.value ? drafts.value[composerScope.value] : undefined;
     const recipientIds = draft ? composerRouting.value.resolve(draft).recipientIds : [];
     return resolveSkillTargetRuntimes(
@@ -1166,13 +1300,13 @@
     onFilteredResultsLoaded: async () => {
       await nextTick();
       if (search.timelineFilterActive.value && !search.loading.value) {
-        timeline.value?.scrollToEnd();
+        activeTimeline.value?.scrollToEnd();
       }
     },
     onFocusFilteredMessage: async (message) => {
       selectTimelineMessage(message.id);
       await nextTick();
-      timeline.value?.scrollToMessage(message.id);
+      activeTimeline.value?.scrollToMessage(message.id);
     },
   });
 
@@ -1198,7 +1332,7 @@
         !search.viewingContext.value &&
         !snapshot.value?.hasNewer
       ) {
-        void nextTick(() => timeline.value?.scrollToEnd());
+        void nextTick(() => activeTimeline.value?.scrollToEnd());
       }
     },
   );
@@ -1228,7 +1362,7 @@
     roomPanel,
     messageQueue,
     queueCursor,
-    timeline,
+    timeline: activeTimeline,
     markTasksStale: tasks.markTasksStale,
     selectMessage: (messageId) => interactions.selectMessage(messageId),
     onBeforeOpenRoom: () => {
@@ -1358,7 +1492,7 @@
     sending,
     replyTo,
     composer,
-    timeline,
+    timeline: activeTimeline,
     currentRoomName: () => currentRoom.value?.name,
     currentChannelMeta: () =>
       currentChannel.value
@@ -1475,10 +1609,10 @@
       await dataSync.loadOlder();
       return;
     }
-    timeline.value?.rememberScroll();
+    activeTimeline.value?.rememberScroll();
     await search.loadMoreResults();
     await nextTick();
-    timeline.value?.restoreScroll();
+    activeTimeline.value?.restoreScroll();
   }
 
   async function filterMemberMessages(member: Member): Promise<void> {
@@ -1543,11 +1677,53 @@
       messageGroup,
     });
 
+  function handleDirectOpenActivity(payload: {
+    sessionId: string;
+    memberId?: string | null;
+  }): void {
+    const member =
+      (payload.memberId
+        ? orderedMembers.value.find((item) => item.id === payload.memberId)
+        : undefined) ?? orderedMembers.value.find((item) => item.sessionId === payload.sessionId);
+    if (member) {
+      openMemberActivity(member);
+    }
+  }
+
+  function handleDirectMessageSent(response: SendDirectMessageResponse): void {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    if (!roomId || !channelId) {
+      return;
+    }
+    const incoming = [response.noticeMessage, response.message].filter(
+      (item): item is RoomMessage => Boolean(item),
+    );
+    if (incoming.length) {
+      roomsStore.applyMessages(roomId, incoming, search.filters(), channelId);
+      directChatStore.reconcileMessages(channelId, incoming);
+    }
+  }
+
+  function handleDirectSelectionChanged(response: UpdateDirectSelectionResponse): void {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    if (!roomId || !channelId || !response.noticeMessage) {
+      return;
+    }
+    roomsStore.applyMessages(roomId, [response.noticeMessage], search.filters(), channelId);
+  }
+
+  function navigateToAgentSettings(): void {
+    void router.push({ name: "preferences", hash: "#settings-agents" });
+  }
+
   const { workbenchShortcutsEnabled } = useRoomWorkbenchShortcuts({
     active: () => active.value,
     mobile: () => mobile.value,
     hasRoomContext: () => hasRoomContext.value,
     isArchivedChannel: () => isArchivedChannel.value,
+    tasksEnabled: () => !isDirectCurrentRoom.value,
     drawerOpen: () => drawerOpen.value,
     orderedActiveChannels: () => orderedActiveChannels.value,
     currentChannelId: () => currentChannelId.value,

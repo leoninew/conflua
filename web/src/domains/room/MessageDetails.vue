@@ -2,7 +2,7 @@
   <aside class="message-details" :aria-label="panelLabel">
     <header class="room-panel-heading message-details-heading">
       <div
-        v-if="!readonly"
+        v-if="!readonly && !directMode"
         class="detail-mode-tabs"
         role="tablist"
         :aria-label="t('sidebar.details')"
@@ -54,10 +54,14 @@
       </div>
     </header>
     <div
-      :id="readonly ? undefined : detailsPanelId"
-      :role="readonly ? undefined : 'tabpanel'"
+      :id="readonly || directMode ? undefined : detailsPanelId"
+      :role="readonly || directMode ? undefined : 'tabpanel'"
       :aria-labelledby="
-        readonly ? undefined : effectiveDetailsTab === 'queue' ? queueTabId : detailsTabId
+        readonly || directMode
+          ? undefined
+          : effectiveDetailsTab === 'queue'
+            ? queueTabId
+            : detailsTabId
       "
       class="message-details-content"
     >
@@ -705,7 +709,7 @@
             </dd>
           </dl>
         </section>
-        <section v-if="dispatchRows.length" class="message-detail-section">
+        <section v-if="!directMode && dispatchRows.length" class="message-detail-section">
           <h3>{{ t("sidebar.members") }}</h3>
           <table class="dispatch-table" :aria-label="t('sidebar.members')">
             <thead>
@@ -819,6 +823,7 @@
   const props = withDefaults(
     defineProps<{
       readonly?: boolean;
+      directMode?: boolean;
       drawer?: boolean;
       detailsTab?: "details" | "queue";
       roomId: string;
@@ -842,6 +847,7 @@
     }>(),
     {
       drawer: false,
+      directMode: false,
       detailsTab: "details",
       message: undefined,
       channel: undefined,
@@ -860,7 +866,9 @@
   );
   const { t } = useI18n();
   const displayMemberName = useMemberDisplayName();
-  const effectiveDetailsTab = computed(() => (props.readonly ? "details" : props.detailsTab));
+  const effectiveDetailsTab = computed(() =>
+    props.readonly || props.directMode ? "details" : props.detailsTab,
+  );
   const toasts = useToastsStore();
   const mobileQuery =
     typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -1159,6 +1167,9 @@
   const queueTabButton = ref<HTMLButtonElement>();
 
   function onTabKeydown(current: "details" | "queue", event: KeyboardEvent): void {
+    if (props.readonly || props.directMode) {
+      return;
+    }
     let next: "details" | "queue" | undefined;
     if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
       next = current === "details" ? "queue" : "details";

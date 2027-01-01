@@ -2,6 +2,7 @@ import type { Pinia } from "pinia";
 
 import { onRemoteInstanceChange } from "@/services/remoteContext";
 import { useChannelsStore } from "@/stores/channels";
+import { useDirectChatStore } from "@/stores/directChat";
 import { useMemberActivityStore } from "@/stores/memberActivity";
 import { useNavigationActivity } from "@/stores/navigationActivity";
 import { usePanelPreferencesStore } from "@/stores/panelPreferences";
@@ -16,6 +17,7 @@ export function resetInstanceStores(pinia?: Pinia): void {
   useMemberActivityStore(pinia).reset();
   useRoomsStore(pinia).reset();
   useChannelsStore(pinia).reset();
+  useDirectChatStore(pinia).reset();
   usePanelPreferencesStore(pinia).reset();
   useRuntimeModelsStore(pinia).reset();
   useSessionModelsStore(pinia).reset();

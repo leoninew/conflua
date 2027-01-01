@@ -10,6 +10,7 @@ export interface RoomWorkbenchShortcutsOptions {
   mobile: () => boolean;
   hasRoomContext: () => boolean;
   isArchivedChannel: () => boolean;
+  tasksEnabled?: () => boolean;
   drawerOpen: () => boolean;
   orderedActiveChannels: () => readonly Pick<Channel, "id">[];
   currentChannelId: () => string | undefined;
@@ -84,7 +85,7 @@ export function useRoomWorkbenchShortcuts(options: RoomWorkbenchShortcutsOptions
       options.activeMainTab.value = "tasks";
     },
     {
-      enabled: workbenchShortcutsEnabled,
+      enabled: () => workbenchShortcutsEnabled() && (options.tasksEnabled?.() ?? true),
     },
   );
 

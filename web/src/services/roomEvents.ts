@@ -1,3 +1,4 @@
+import { isDirectStreamEvent, type DirectStreamEvent } from "@/services/directChatApi";
 import { fetchRoomEvents } from "@/services/roomApi";
 import type { RoomEventPage } from "@/services/roomApi";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
@@ -74,6 +75,7 @@ export function subscribeRoomEvents(
   apply: (page: RoomEventPage) => Promise<void>,
   status: ((state: SyncState) => void) | undefined,
   channelId: string,
+  onDirectEvent?: (event: DirectStreamEvent) => void,
 ): () => void {
   const remoteTarget = captureRemoteTarget();
   let stopped = false;
@@ -406,6 +408,10 @@ export function subscribeRoomEvents(
         if (parsed.code === "grant_revoked" || parsed.code === "grant_missing") {
           stop();
           notifyRemoteRevoked(parsed.code, remoteTarget);
+          return;
+        }
+        if (isDirectStreamEvent(parsed)) {
+          onDirectEvent?.(parsed);
           return;
         }
         pendingFrames.push(parsed);

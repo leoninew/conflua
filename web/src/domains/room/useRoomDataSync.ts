@@ -12,12 +12,12 @@ import {
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter, type LocationQuery, type LocationQueryRaw } from "vue-router";
 
-import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
 import { readSeqQuery, stripSeqQuery } from "@/domains/room/messageDeepLink";
 import { messageQueryKey } from "@/domains/room/roomMessageQuery";
 import { createRoomMetadataLoader } from "@/domains/room/roomMetadataLoader";
+import { resolveEntryRoomId } from "@/domains/room/roomSelection";
 import type { useMessageQueue } from "@/domains/room/useMessageQueue";
-import { useRoomEventStream } from "@/domains/room/useRoomEventStream";
+import { useRoomEventStream, type TimelineHandle } from "@/domains/room/useRoomEventStream";
 import { useRoomMessageSync } from "@/domains/room/useRoomMessageSync";
 import {
   defaultMainTabForViewport,
@@ -44,6 +44,7 @@ import {
 } from "@/services/roomApi";
 import { useSpeechPlayback } from "@/services/speechPlayback";
 import { useChannelsStore } from "@/stores/channels";
+import { useDirectChatStore } from "@/stores/directChat";
 import { useNavigationActivity } from "@/stores/navigationActivity";
 import { usePreferencesStore } from "@/stores/preferences";
 import { useRoomsStore } from "@/stores/rooms";
@@ -156,7 +157,7 @@ export type RoomDataSyncOptions = {
   roomPanel: ReturnType<typeof useRoomPanel>;
   messageQueue: ReturnType<typeof useMessageQueue>;
   queueCursor: ReturnType<ReturnType<typeof useMessageQueue>["followEvents"]>;
-  timeline: Ref<InstanceType<typeof MessageTimeline> | undefined>;
+  timeline: Ref<TimelineHandle | undefined>;
   markTasksStale: () => void;
   selectMessage: (messageId: string) => void;
   onBeforeOpenRoom: () => void;
@@ -173,6 +174,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
   const router = useRouter();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
+  const directChatStore = useDirectChatStore();
   const preferencesStore = usePreferencesStore();
   const sessionModelsStore = useSessionModelsStore();
   const activity = useNavigationActivity();
@@ -592,7 +594,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
       } else if (routeProps.channelId) {
         await openDirectChannel(routeProps.channelId, { roomsLoaded: true });
       } else if (roomsStore.rooms.length) {
-        const targetRoomId = roomsStore.entryRoomId();
+        const targetRoomId = roomsStore.entryRoomId() ?? resolveEntryRoomId(roomsStore.rooms);
         if (targetRoomId) {
           await router.replace({
             name: "room-entry",
@@ -903,6 +905,16 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
         timeline.value?.scrollToEnd();
       }
     }
+    const isDirect = roomsStore.rooms.some(
+      (room) => room.id === roomId && room.roomKind === "direct",
+    );
+    if (isDirect) {
+      void directChatStore
+        .loadState(channelId, {
+          knownMessages: roomsStore.snapshots[scope]?.messages,
+        })
+        .catch(() => undefined);
+    }
     if (!(await loadPromise)) {
       return;
     }
@@ -1017,6 +1029,23 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
   watch([currentRoomId, currentChannelId], () => {
     speech.stopSpeech();
   });
+
+  watch(
+    visibleMessages,
+    (messages) => {
+      const channelId = currentChannelId.value;
+      if (!channelId || !messages.length) {
+        return;
+      }
+      const isDirect = roomsStore.rooms.some(
+        (room) => room.id === currentRoomId.value && room.roomKind === "direct",
+      );
+      if (isDirect) {
+        directChatStore.reconcileMessages(channelId, messages);
+      }
+    },
+    { flush: "sync" },
+  );
 
   onDeactivated(() => {
     active.value = false;

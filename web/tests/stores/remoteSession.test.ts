@@ -11,6 +11,7 @@ import {
 import { fetchMemberModels, fetchSessionModels } from "@/services/roomApi";
 import type * as roomApi from "@/services/roomApi";
 import { useChannelsStore } from "@/stores/channels";
+import { useDirectChatStore } from "@/stores/directChat";
 import { useNavigationActivity } from "@/stores/navigationActivity";
 import { usePanelPreferencesStore } from "@/stores/panelPreferences";
 import { usePreferencesStore } from "@/stores/preferences";
@@ -91,6 +92,7 @@ describe("remote instance store isolation & reset", () => {
 
       const rooms = useRoomsStore();
       const channels = useChannelsStore();
+      const directChat = useDirectChatStore();
       const activity = useNavigationActivity();
       const panels = usePanelPreferencesStore();
       const prefs = usePreferencesStore();
@@ -107,6 +109,16 @@ describe("remote instance store isolation & reset", () => {
       uiOrder.memberTrees = { [`${snapshot.room.id}:ch-1`]: ["member:m1"] };
       uiOrder.loaded = true;
       channels.loadedRooms[channelCacheKey(snapshot.room.id, "channel-default")] = true;
+      directChat.applyStreamEvent({
+        type: "direct_stream_started",
+        channelId: "direct-ch-1",
+        sessionId: "s-direct",
+        turnId: "t-direct",
+        runtime: "claude",
+        model: "claude-sonnet-4-6",
+        status: "streaming",
+        startedAt: "2027-01-02T00:00:00.000Z",
+      });
       activity.apply([{ roomId: snapshot.room.id, channelId: "channel-default", latestSeq: 5 }]);
       activity.apply([{ roomId: snapshot.room.id, channelId: "channel-default", latestSeq: 8 }]);
       panels.reset();
@@ -150,6 +162,7 @@ describe("remote instance store isolation & reset", () => {
       expect(rooms.rooms).toEqual([]);
       expect(rooms.snapshots).toEqual({});
       expect(channels.loadedRooms).toEqual({});
+      expect(directChat.entries).toEqual({});
       expect(activity.unread.size).toBe(0);
       expect(panels.collapsed).toEqual({ navigation: false, details: true });
       expect(panels.taskView).toBe("list");

@@ -1,6 +1,6 @@
 import { nextTick, onScopeDispose, type ComputedRef, type Ref } from "vue";
 
-import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
+import type { TimelineHandle } from "@/domains/room/useRoomEventStream";
 import { findLastConfirmedMessage, isOptimisticMessage } from "@/domains/room/optimisticMessage";
 import { loadRoomEventUpdates, tasksChanged } from "@/domains/room/roomEventUpdates";
 import { messageQueryKey, mergeRefreshedSnapshot } from "@/domains/room/roomMessageQuery";
@@ -44,7 +44,7 @@ export type RoomMessageSyncOptions = {
   resetSearch: () => void;
   cancelReply: () => void;
   roomPanel: ReturnType<typeof useRoomPanel>;
-  timeline: Ref<InstanceType<typeof MessageTimeline> | undefined>;
+  timeline: Ref<TimelineHandle | undefined>;
   getLoadVersion: () => number;
   getSignal: () => AbortSignal | undefined;
   cancelQueries: () => number;

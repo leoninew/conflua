@@ -5,7 +5,20 @@
   <div v-if="showMinuteDivider" class="timeline-time">
     <time :datetime="message.createdAt">{{ minuteLabel }}</time>
   </div>
+  <div
+    v-if="message.messageKind === 'system_notice'"
+    class="direct-system-notice"
+    data-testid="direct-system-notice"
+    role="note"
+  >
+    <span class="direct-system-notice-line" aria-hidden="true" />
+    <span class="direct-system-notice-text">
+      {{ formatDirectSwitchNotice(message.directMeta, message.content, t) }}
+    </span>
+    <span class="direct-system-notice-line" aria-hidden="true" />
+  </div>
   <article
+    v-else
     class="message"
     :data-message-id="message.id"
     :class="{
@@ -63,8 +76,11 @@
             <span v-else-if="sourceChannel" class="message-source-channel">
               {{ t("timeline.fromChannel", { name: sourceChannel.label }) }}
             </span>
+            <span v-if="directMode && message.directMeta?.model" class="message-direct-model">
+              · {{ message.directMeta.model }}
+            </span>
             <div
-              v-if="recipients.length"
+              v-if="!directMode && recipients.length"
               class="message-mentions"
               :aria-label="t('timeline.mentions')"
             >
@@ -273,6 +289,7 @@
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import { formatDirectSwitchNotice } from "@/domains/direct/directModelSelection";
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
   import MemberActionMenuButton from "@/domains/room/MemberActionMenuButton.vue";
   import type { deliveryStage } from "@/domains/room/deliveryStage";
@@ -327,6 +344,7 @@
     skillDescriptions: ReadonlyMap<string, string>;
     referenceLabel: string;
     readonly: boolean;
+    directMode?: boolean;
     busy: boolean;
     speechSupported: boolean;
     interruptingMemberIds: readonly string[];
@@ -395,3 +413,29 @@
     event.preventDefault();
   }
 </script>
+
+<style>
+  .message-direct-model {
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .direct-system-notice {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 10px 20px;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .direct-system-notice-line {
+    flex: 1 1 0;
+    height: 1px;
+    background: hsl(var(--border));
+  }
+  .direct-system-notice-text {
+    flex: 0 1 auto;
+    text-align: center;
+  }
+</style>

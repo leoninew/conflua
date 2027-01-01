@@ -459,4 +459,60 @@ describe("roomEvents remote mode & revocation", () => {
     ]);
     stopBurst();
   });
+
+  it("routes direct_stream_* WS frames to onDirectEvent without calling apply or corrupting afterEventId", async () => {
+    const emptyPage = { events: [], nextEventId: 7, hasMore: false, resyncRequired: false };
+    vi.mocked(fetchRoomEvents).mockResolvedValueOnce(emptyPage);
+    const apply = vi.fn(async () => {});
+    const onDirectEvent = vi.fn();
+
+    const stop = subscribeRoomEvents("room-1", 5, apply, undefined, "ch-direct", onDirectEvent);
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = FakeWebSocket.instances[0]!;
+    socket.onopen?.();
+
+    // Advance numeric cursor to 7
+    socket.onmessage?.(new MessageEvent("message", { data: JSON.stringify(emptyPage) }));
+    await Promise.resolve();
+    expect(apply).toHaveBeenCalledTimes(1);
+
+    // Direct stream frames must be forwarded to onDirectEvent and never enter apply()
+    const deltaFrame = {
+      type: "direct_stream_delta",
+      channelId: "ch-direct",
+      sessionId: "s1",
+      turnId: "t1",
+      itemId: "i1",
+      delta: "Hi",
+      content: "Hi",
+    };
+    const finishedFrame = {
+      type: "direct_stream_finished",
+      channelId: "ch-direct",
+      sessionId: "s1",
+      turnId: "t1",
+      runtime: "claude",
+      content: "Hi",
+      steps: [],
+      status: "completed",
+      startedAt: "2027-01-02T00:00:00Z",
+      finishedAt: "2027-01-02T00:00:01Z",
+      messageId: "m1",
+      messageSeq: 1,
+    };
+    socket.onmessage?.(new MessageEvent("message", { data: JSON.stringify(deltaFrame) }));
+    socket.onmessage?.(new MessageEvent("message", { data: JSON.stringify(finishedFrame) }));
+    await Promise.resolve();
+
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(onDirectEvent).toHaveBeenCalledTimes(2);
+    expect(onDirectEvent).toHaveBeenNthCalledWith(1, deltaFrame);
+    expect(onDirectEvent).toHaveBeenNthCalledWith(2, finishedFrame);
+
+    // Reconnect backfill must still request cursor 7 (never undefined/corrupted)
+    socket.onclose?.({ code: 1006 } as CloseEvent);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetchRoomEvents).toHaveBeenCalledWith("room-1", 7, expect.any(AbortSignal), "ch-direct");
+    stop();
+  });
 });

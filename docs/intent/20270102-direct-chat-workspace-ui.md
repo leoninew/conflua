@@ -1,10 +1,10 @@
 # Intent / 意图：direct-chat-workspace-ui
 
-最后修改时间: 2027-01-02 00:05:00
+最后修改时间: 2027-01-02 01:48:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Background and goals / 背景与目标
 

@@ -1,4 +1,5 @@
 import { appCacheKey } from "@/services/cacheKeys";
+import type { RoomKind } from "@/services/roomApi";
 import type { JSONStorage } from "@/services/storage";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 
@@ -37,7 +38,7 @@ export function readStoredRoomOrder(storage?: JSONStorage | null): string[] {
   return Array.isArray(saved) && saved.every((id) => typeof id === "string") ? saved : [];
 }
 
-export function resolveEntryRoomId<RoomItem extends { id: string }>(
+export function resolveEntryRoomId<RoomItem extends { id: string; roomKind?: RoomKind }>(
   rooms: readonly RoomItem[],
   options: {
     preferredRoomId?: string;
@@ -49,6 +50,10 @@ export function resolveEntryRoomId<RoomItem extends { id: string }>(
   }
   if (options.preferredRoomId && rooms.some((room) => room.id === options.preferredRoomId)) {
     return options.preferredRoomId;
+  }
+  const directRoom = rooms.find((room) => room.roomKind === "direct");
+  if (directRoom) {
+    return directRoom.id;
   }
   const orderedIds = options.orderedRoomIds ?? [];
   if (orderedIds.length) {

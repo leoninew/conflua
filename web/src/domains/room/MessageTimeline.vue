@@ -16,9 +16,11 @@
       <div v-else-if="unavailable" class="timeline-placeholder">
         {{ t("timeline.unavailable") }}
       </div>
-      <div v-else-if="messages.length === 0" class="timeline-placeholder">
-        <span class="empty-icon"><AppIcon name="chat" /></span>
-        <h3>{{ t(searching ? "timeline.noMatches" : "timeline.empty") }}</h3>
+      <div v-else-if="messages.length === 0 && !hasAfterMessages" class="timeline-placeholder">
+        <slot name="empty">
+          <span class="empty-icon"><AppIcon name="chat" /></span>
+          <h3>{{ t(searching ? "timeline.noMatches" : "timeline.empty") }}</h3>
+        </slot>
       </div>
       <div
         v-else
@@ -26,7 +28,7 @@
         class="message-timeline-content"
         @contextmenu="handleTimelineContextMenu"
       >
-        <div v-if="hasMore" class="timeline-page-actions">
+        <div v-if="hasMore && messages.length > 0" class="timeline-page-actions">
           <AppButton
             variant="plain"
             :loading="loadingOlder"
@@ -64,6 +66,7 @@
             speechSupported,
             readonly,
             busy,
+            directMode,
             membersById,
             sessionsById,
             skillDescriptions,
@@ -98,6 +101,7 @@
           :reference-label="row.referenceLabel"
           :readonly="Boolean(readonly)"
           :busy="busy"
+          :direct-mode="directMode"
           :speech-supported="speechSupported"
           :interrupting-member-ids="interruptingMemberIds"
           :resuming-member-ids="resumingMemberIds"
@@ -127,6 +131,7 @@
           @delete-member="$emit('deleteMember', $event)"
           @select-channel="$emit('selectChannel', $event)"
         />
+        <slot name="after-messages" />
         <div v-if="hasNewer" class="timeline-page-actions">
           <AppButton
             variant="plain"
@@ -211,6 +216,8 @@
   const props = withDefaults(
     defineProps<{
       readonly?: boolean;
+      directMode?: boolean;
+      hasAfterMessages?: boolean;
       channelId?: string;
       channels?: Channel[];
       channelKey?: string;
@@ -239,6 +246,8 @@
       canOpenLocalActions?: boolean;
     }>(),
     {
+      directMode: false,
+      hasAfterMessages: false,
       channelId: "",
       channels: () => [],
       channelKey: undefined,
@@ -392,7 +401,9 @@
 
   const showScrollToBottom = computed(
     () =>
-      !props.loading && props.messages.length > 0 && (sticky.isScrolledAway(120) || props.hasNewer),
+      !props.loading &&
+      (props.messages.length > 0 || props.hasAfterMessages) &&
+      (sticky.isScrolledAway(120) || props.hasNewer),
   );
 
   const scrollToBottomLabel = computed(() => {

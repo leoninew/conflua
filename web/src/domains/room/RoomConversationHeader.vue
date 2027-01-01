@@ -6,9 +6,9 @@
     <TabsList class="conversation-tabs" :aria-label="t('room.mainTabs')">
       <template v-if="mobile">
         <TabsTrigger value="channels" class="conversation-tab">{{
-          t("channel.label")
+          t(directMode ? "direct.chatsLabel" : "channel.label")
         }}</TabsTrigger>
-        <TabsTrigger value="members" class="conversation-tab">{{
+        <TabsTrigger v-if="!directMode" value="members" class="conversation-tab">{{
           t("sidebar.members")
         }}</TabsTrigger>
       </template>
@@ -25,6 +25,7 @@
         </TabsTrigger>
       </AppTooltip>
       <AppTooltip
+        v-if="!directMode"
         :text="tasksTabShortcutKeys.length > 0 ? t('tasks.panel') : undefined"
         :shortcut="tasksTabShortcutKeys"
       >
@@ -205,6 +206,7 @@
     drawerOpen: boolean;
     detailsVisible?: boolean;
     isArchivedChannel: boolean;
+    directMode?: boolean;
     taskCreateDisabled: boolean;
   }>();
 
@@ -259,10 +261,14 @@
     desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("switch-tab-chat") : undefined,
   );
   const tasksTabShortcutKeys = computed(() =>
-    desktopShortcutsEnabled.value ? formatShortcutKeys("switch-tab-tasks") : [],
+    desktopShortcutsEnabled.value && !props.directMode
+      ? formatShortcutKeys("switch-tab-tasks")
+      : [],
   );
   const tasksTabAriaKeyshortcuts = computed(() =>
-    desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("switch-tab-tasks") : undefined,
+    desktopShortcutsEnabled.value && !props.directMode
+      ? formatAriaKeyshortcuts("switch-tab-tasks")
+      : undefined,
   );
   const searchShortcutKeys = computed(() =>
     desktopShortcutsEnabled.value ? formatShortcutKeys("search-messages") : [],

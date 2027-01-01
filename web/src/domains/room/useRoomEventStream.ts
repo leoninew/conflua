@@ -10,6 +10,7 @@ import { notifyIncomingAgentMessage } from "@/services/messageAlerts";
 import type { MessageQuery, RoomEventPage, RoomMessage, RoomMetadata } from "@/services/roomApi";
 import { subscribeRoomEvents, type SyncState } from "@/services/roomEvents";
 import { planIncomingSpeech, useSpeechPlayback } from "@/services/speechPlayback";
+import { useDirectChatStore } from "@/stores/directChat";
 import { useRoomsStore } from "@/stores/rooms";
 
 const RECONNECT_BANNER_DEBOUNCE_MS = 1500;
@@ -23,6 +24,17 @@ function buildAlertPreview(message: RoomMessage): string {
   return `${normalized.slice(0, ALERT_PREVIEW_MAX_LENGTH - 1).trimEnd()}…`;
 }
 
+export type TimelineHandle = Pick<
+  InstanceType<typeof MessageTimeline>,
+  | "scrollToEnd"
+  | "isAtEnd"
+  | "scrollToMessage"
+  | "rememberScroll"
+  | "restoreScroll"
+  | "capturePosition"
+  | "restorePosition"
+>;
+
 export type RoomEventStreamOptions = {
   active: Ref<boolean>;
   locale: Ref<string>;
@@ -35,7 +47,7 @@ export type RoomEventStreamOptions = {
   roomPanel: ReturnType<typeof useRoomPanel>;
   messageQueue: ReturnType<typeof useMessageQueue>;
   queueCursor: ReturnType<ReturnType<typeof useMessageQueue>["followEvents"]>;
-  timeline: Ref<InstanceType<typeof MessageTimeline> | undefined>;
+  timeline: Ref<TimelineHandle | undefined>;
   getLoadVersion: () => number;
   getSignal: () => AbortSignal | undefined;
   markTasksStale: () => void;
@@ -82,6 +94,7 @@ function mergeEventPages(pages: readonly RoomEventPage[]): RoomEventPage {
 
 export function useRoomEventStream(options: RoomEventStreamOptions) {
   const roomsStore = useRoomsStore();
+  const directChatStore = useDirectChatStore();
   const speech = useSpeechPlayback();
   const {
     active,
@@ -401,6 +414,16 @@ export function useRoomEventStream(options: RoomEventStreamOptions) {
         handleSyncStatus(state);
       },
       channelId,
+      (directEvent) => {
+        if (
+          activeStreamGeneration !== streamGeneration ||
+          version !== options.getLoadVersion() ||
+          isArchivedChannel.value
+        ) {
+          return;
+        }
+        directChatStore.applyStreamEvent(directEvent, roomsStore.snapshots[scope]?.messages);
+      },
     );
   }
 

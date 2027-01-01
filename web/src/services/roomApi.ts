@@ -188,6 +188,19 @@ export async function fetchRoomSkills(
   return data;
 }
 
+export type MessageKind = "chat" | "system_notice";
+
+export type DirectMessageMeta = {
+  runtime?: string | null;
+  model?: string | null;
+  reasoningEffort?: string | null;
+  turnId?: string | null;
+  turnStatus?: string | null;
+  noticeKind?: string | null;
+  previousRuntime?: string | null;
+  previousModel?: string | null;
+};
+
 export type RoomMessage = {
   id: string;
   publicationId: string | null;
@@ -205,6 +218,8 @@ export type RoomMessage = {
   replyToMessageId: string | null;
   createdAt: string;
   deliveries: Delivery[];
+  messageKind?: MessageKind;
+  directMeta?: DirectMessageMeta | null;
 };
 
 export type RoomMetadata = {

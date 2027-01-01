@@ -303,3 +303,21 @@
   flex: none;
   color: hsl(var(--destructive));
 }
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.composer-upload-button,
+.composer-voice-button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.composer-voice-button.is-listening {
+  color: hsl(var(--primary));
+  background: hsl(var(--primary) / 0.12);
+}
+.capability-input {
+  flex: 1;
+  min-width: 0;
+}

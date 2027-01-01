@@ -1,7 +1,7 @@
 <template>
   <RoomSidebarSection
-    :title="t('channel.label')"
-    :action-label="t('channel.create')"
+    :title="t(directMode ? 'direct.chatsLabel' : 'channel.label')"
+    :action-label="t(directMode ? 'direct.newChat' : 'channel.create')"
     :busy="disabled"
     @create="$emit('create')"
   >
@@ -18,7 +18,10 @@
         <AppIcon name="check-check" />
       </button>
     </template>
-    <nav class="sidebar-list sidebar-channel-list" :aria-label="t('channel.navigation')">
+    <nav
+      class="sidebar-list sidebar-channel-list"
+      :aria-label="t(directMode ? 'direct.chatsNavigation' : 'channel.navigation')"
+    >
       <TooltipProvider :delay-duration="200" :skip-delay-duration="0">
         <TreeRoot
           v-slot="{ flattenItems }"
@@ -29,7 +32,7 @@
           :get-children="getNodeChildren"
           selection-behavior="replace"
           class="sidebar-tree-root"
-          :aria-label="t('channel.navigation')"
+          :aria-label="t(directMode ? 'direct.chatsNavigation' : 'channel.navigation')"
           @update:expanded="handleExpandedChange"
           @dragleave="handleTreeDragLeave"
         >
@@ -247,8 +250,9 @@
   import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
-  import AppIcon from "@/components/AppIcon.vue";
+  import AppIcon, { type AppIconName } from "@/components/AppIcon.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
+  import { runtimeIconName } from "@/domains/direct/directModelSelection";
   import {
     buildChannelActions,
     buildChannelContextMenuItems,
@@ -258,11 +262,7 @@
     type ChannelActionNode,
     type ChannelMenuEntry,
   } from "@/domains/channel/channelActions";
-  import {
-    channelDescriptionTooltip,
-    channelIconName,
-    type ChannelIconName,
-  } from "@/domains/channel/channelDisplay";
+  import { channelDescriptionTooltip, channelIconName } from "@/domains/channel/channelDisplay";
   import {
     ARCHIVED_ROOT_KEY,
     buildChannelTree,
@@ -288,6 +288,7 @@
     type DesktopWorkspaceOpenResult,
   } from "@/services/desktopShellUx";
   import { useChannelsStore } from "@/stores/channels";
+  import { useDirectChatStore } from "@/stores/directChat";
   import { hasChannelDraft } from "@/stores/messageDrafts";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useToastsStore } from "@/stores/toasts";
@@ -299,6 +300,7 @@
     archivedChannels: Channel[];
     archivedTotal?: number;
     channelId?: string;
+    directMode?: boolean;
     disabled: boolean;
   }>();
   const emit = defineEmits<{
@@ -316,6 +318,7 @@
   const channels = defineModel<Channel[]>("channels", { required: true });
 
   const channelsStore = useChannelsStore();
+  const directChatStore = useDirectChatStore();
   const activity = useNavigationActivity();
   const toasts = useToastsStore();
   const expanded = ref(false);
@@ -442,7 +445,11 @@
 
   function channelNodeIcon(
     node: Extract<ChannelTreeNode, { kind: "default" | "custom" | "archived" }>,
-  ): ChannelIconName {
+  ): AppIconName {
+    if (props.directMode) {
+      const runtime = directChatStore.getState(node.channel.id)?.runtime;
+      return runtime ? runtimeIconName(runtime) : "chat";
+    }
     if (node.kind === "default") {
       return "chat";
     }

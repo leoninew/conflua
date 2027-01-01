@@ -1,7 +1,7 @@
 import { nextTick, ref, watch, watchPostEffect, type ComputedRef, type Ref } from "vue";
 
-import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
 import type RoomComposer from "@/domains/room/RoomComposer.vue";
+import type { TimelineHandle } from "@/domains/room/useRoomEventStream";
 import {
   buildChannelExportFilename,
   buildMessageExportFilename,
@@ -67,7 +67,7 @@ export type RoomInteractionsOptions = {
   sending: Ref<boolean>;
   replyTo: Ref<RoomMessage | undefined>;
   composer: Ref<InstanceType<typeof RoomComposer> | undefined>;
-  timeline: Ref<InstanceType<typeof MessageTimeline> | undefined>;
+  timeline: Ref<TimelineHandle | undefined>;
   currentRoomName?: () => string | undefined;
   currentChannelMeta?: () => { name?: string; isDefault?: boolean } | undefined;
   composerFocus: ReturnType<typeof useComposerFocus>;
@@ -129,7 +129,7 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
   const { selectedMemberId, drawerOpen, mainTab: activeMainTab } = roomPanel;
 
   let pendingScrollMessageId: string | undefined;
-  let savedChatPosition: ReturnType<InstanceType<typeof MessageTimeline>["capturePosition"]>;
+  let savedChatPosition: ReturnType<TimelineHandle["capturePosition"]>;
   let savedChatQuery: string | undefined;
   const sendFailure = ref<FailedSendState | null>(null);
   const exportingChannelId = ref<string | null>(null);

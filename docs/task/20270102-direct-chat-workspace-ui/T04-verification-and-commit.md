@@ -1,10 +1,10 @@
 # Task / 子任务 T04：verification-and-commit
 
-最后修改时间: 2027-01-02 00:20:00
+最后修改时间: 2027-01-02 02:24:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Scope and plan / 范围与方案
 
@@ -22,7 +22,13 @@ Draft
 
 ## Delivery and evidence / 交付与验证证据
 
-- 工作区与基线：待实施
-- 实际变更与偏差：待实施
-- 检查结果：待实施
-- 风险与阻塞：无
+- 工作区与基线：当前仓库 `develop @ bde0a92f`（严格隔离 `crates/`、`src/`、`web/pnpm-lock.yaml`，未提前混入意图 4，未自行执行 `git commit` / `git push`）
+- 实际变更与偏差：
+  - 完成 `T01`–`T03` 两轮独立真实 diff 审查：首轮打回 5 项实质缺陷（#1 WS+SSE 双流与 `direct_stream_delta` 缺少单调守卫、#2 替换 `MessageTimeline` 引发未读清零/搜索跳转高亮/历史翻页/Markdown 交互/归档横幅与文件引用回归、#3 `/skill` 自动补全未触发懒加载、#4 发送/切模型/中断静默吞错及缺少回滚/`publicationId`/跨 runtime 模型清理、#5 复用未挂载 `RoomComposer` scoped 样式与跨路由自包含样式缺口），复验确认 5 项定向修复与新增回归单测全部闭环；
+  - 产出独立验证报告 [docs/verification/20270102-direct-chat-workspace-ui.md](../../verification/20270102-direct-chat-workspace-ui.md)（审查状态：`Accepted`），覆盖 `A01`–`A07`（待主责统筹复核后执行意图 3 独立提交）。
+- 检查结果：
+  - `cd web && corepack pnpm run typecheck && corepack pnpm run lint && corepack pnpm run format && corepack pnpm run test && corepack pnpm run build`：通过（exit 0，Vitest `241 files / 1588 tests passed`，零告警，Vite `built in 33.41s`）
+  - `make check`：通过（exit 0，`mypy` 14 files、`ruff check/format` 1045 files、`web` check、`cargo fmt`/`clippy -D warnings` 全绿）
+  - `make test-python`：通过（exit 0，`219 passed in 5.49s`）
+  - `git diff --check`：通过（exit 0）
+- 风险与阻塞：无阻塞项；真实浏览器/移动端视口实机视觉点检及零 Rust 变更说明已如实记录在验证报告。
