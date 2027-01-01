@@ -21,6 +21,7 @@ import type { Member } from "@/services/roomApi";
 import * as taskApi from "@/services/taskApi";
 import { useChannelTasks } from "@/stores/tasks";
 import { useToastsStore } from "@/stores/toasts";
+import { formatCompactDateTime, formatDateTime } from "@/utils/time";
 import { taskFixture } from "../../fixtures/task";
 
 vi.mock("reka-ui", async (importOriginal) => {
@@ -111,19 +112,69 @@ describe("TaskPanel responsive layout and columns", () => {
     expect(editableHtml).toContain('class="task-title-col"');
     expect(editableHtml).toContain('class="task-assignee-col"');
     expect(editableHtml).toContain('class="task-status-col"');
+    expect(editableHtml).toContain('class="task-started-at-col"');
     expect(editableHtml).toContain('class="task-elapsed-col"');
     expect(editableHtml).toContain('class="task-dependencies-col"');
     expect(editableHtml).toContain('class="task-actions-col"');
+    expect(editableHtml.indexOf('class="task-started-at-col"')).toBeLessThan(
+      editableHtml.indexOf('class="task-elapsed-col"'),
+    );
+    expect(editableHtml.indexOf(">Started<")).toBeGreaterThan(-1);
+    expect(editableHtml.indexOf(">Started<")).toBeLessThan(editableHtml.indexOf(">Elapsed<"));
     expect(editableHtml).toContain("Actions");
     expect(editableHtml).toContain("task-chevron-spacer");
     expect(editableHtml).toContain("—");
+
+    const zhHtml = await renderTaskPanel({ tasks, locale: "zh-CN" });
+    expect(zhHtml.indexOf(">开始时间<")).toBeGreaterThan(-1);
+    expect(zhHtml.indexOf(">开始时间<")).toBeLessThan(zhHtml.indexOf(">耗时<"));
 
     const readonlyHtml = await renderTaskPanel({ tasks, readonly: true, locale: "en" });
     expect(readonlyHtml).not.toContain('class="task-actions-col"');
     expect(readonlyHtml).not.toContain("Actions");
   });
 
-  it("removes leaf chevron spacer and hides empty elapsed/dependencies placeholders on mobile cards", async () => {
+  it("renders startedAt time element with datetime/title when valid and em dash when missing or invalid", async () => {
+    const startedIso = "2026-12-02T00:00:00Z";
+    const startedTask = taskFixture(1, {
+      id: "task-started",
+      title: "Started task",
+      status: "done",
+      startedAt: startedIso,
+      finishedAt: "2026-12-02T00:10:00Z",
+    });
+    const pendingTask = taskFixture(2, {
+      id: "task-pending",
+      title: "Pending task",
+      status: "todo",
+      startedAt: null,
+    });
+    const invalidStartedTask = taskFixture(3, {
+      id: "task-invalid",
+      title: "Invalid startedAt task",
+      status: "todo",
+      startedAt: "not-a-timestamp",
+    });
+
+    const html = await renderTaskPanel({
+      tasks: [startedTask, pendingTask, invalidStartedTask],
+      locale: "zh-CN",
+    });
+
+    const expectedCompact = formatCompactDateTime(startedIso);
+    const expectedFull = formatDateTime(startedIso);
+    const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(html).toMatch(
+      new RegExp(
+        `<time datetime="${escapeRegExp(startedIso)}" title="${escapeRegExp(expectedFull)}"[^>]*>${escapeRegExp(expectedCompact)}</time>`,
+      ),
+    );
+    expect(html.indexOf("task-started-at")).toBeLessThan(html.indexOf("task-elapsed"));
+    expect(html).toContain('class="task-cell-empty task-meta task-started-at"');
+    expect(html).not.toContain('datetime="not-a-timestamp"');
+  });
+
+  it("removes leaf chevron spacer and hides empty startedAt/elapsed/dependencies placeholders on mobile cards", async () => {
     stubMobileViewport(true);
     const parent = taskFixture(1, {
       id: "task-parent",
@@ -150,19 +201,21 @@ describe("TaskPanel responsive layout and columns", () => {
     // Parent retains toggle chevron button; leaf task renders no empty spacer
     expect(html).toContain('aria-label="展开或折叠子任务"');
     expect(html).not.toContain("task-chevron-spacer");
-    // Empty elapsed and dependencies placeholders ("—") are not rendered on mobile cards
+    // Empty startedAt, elapsed, and dependencies placeholders ("—") are not rendered on mobile cards
+    expect(html).not.toContain("task-meta task-started-at");
     expect(html).not.toContain("task-meta task-elapsed");
     expect(html).not.toContain("task-dependencies-cell");
     expect(html).not.toContain("—");
   });
 
-  it("still renders non-empty elapsed time and dependency tags on mobile cards", async () => {
+  it("still renders non-empty startedAt, elapsed time, and dependency tags on mobile cards", async () => {
     stubMobileViewport(true);
+    const startedIso = "2026-12-02T00:00:00Z";
     const prereq = taskFixture(1, {
       id: "task-1",
       title: "Prerequisite task",
       status: "done",
-      startedAt: "2026-12-02T00:00:00Z",
+      startedAt: startedIso,
       finishedAt: "2026-12-02T00:05:00Z",
     });
     const dependent = taskFixture(2, {
@@ -173,8 +226,12 @@ describe("TaskPanel responsive layout and columns", () => {
     });
 
     const html = await renderTaskPanel({ tasks: [prereq, dependent], locale: "en" });
+    expect(html).toContain("task-started-at");
+    expect(html).toContain(`datetime="${startedIso}"`);
+    expect(html).toContain(formatCompactDateTime(startedIso));
     expect(html).toContain("task-elapsed");
     expect(html).toContain("5m");
+    expect(html.indexOf("task-started-at")).toBeLessThan(html.indexOf("task-elapsed"));
     expect(html).toContain("task-dependencies-cell");
     expect(html).toContain("T1");
     expect(html).not.toContain("—");

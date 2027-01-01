@@ -60,6 +60,7 @@
           <col class="task-title-col" />
           <col class="task-assignee-col" />
           <col class="task-status-col" />
+          <col class="task-started-at-col" />
           <col class="task-elapsed-col" />
           <col class="task-dependencies-col" />
           <col v-if="!readonly" class="task-actions-col" />
@@ -69,6 +70,7 @@
             <th scope="col" role="columnheader">{{ t("tasks.title") }}</th>
             <th scope="col" role="columnheader">{{ t("tasks.assignee") }}</th>
             <th scope="col" role="columnheader">{{ t("tasks.status") }}</th>
+            <th scope="col" role="columnheader">{{ t("tasks.startedAt") }}</th>
             <th scope="col" role="columnheader">{{ t("tasks.elapsed") }}</th>
             <th scope="col" role="columnheader">{{ t("tasks.dependencyColumn") }}</th>
             <th v-if="!readonly" scope="col" role="columnheader">{{ t("tasks.actions") }}</th>
@@ -164,6 +166,20 @@
                   </DropdownMenuContent>
                 </DropdownMenuPortal>
               </DropdownMenuRoot>
+            </td>
+            <td
+              v-if="!mobile || row.hasStartedAt"
+              class="task-meta task-started-at"
+              :class="{ 'task-cell-empty': !row.hasStartedAt }"
+              role="cell"
+            >
+              <time
+                v-if="row.hasStartedAt && row.task.startedAt"
+                :datetime="row.task.startedAt"
+                :title="row.startedAtTitle"
+                >{{ row.startedAt }}</time
+              >
+              <template v-else>—</template>
             </td>
             <td
               v-if="!mobile || row.hasElapsed"
@@ -302,6 +318,7 @@
   import type { Member } from "@/services/roomApi";
   import { taskStatuses, type Task, type TaskStatus } from "@/services/taskApi";
   import { usePanelPreferencesStore } from "@/stores/panelPreferences";
+  import { formatCompactDateTime, formatDateTime } from "@/utils/time";
 
   const props = defineProps<{
     channelId?: string;
@@ -407,6 +424,13 @@
       const assigneeTitle = task.assigneeMemberId
         ? (names.get(task.assigneeMemberId) ?? task.assigneeMemberId)
         : undefined;
+      const startedAtRaw = task.startedAt;
+      const hasStartedAt =
+        typeof startedAtRaw === "string" &&
+        startedAtRaw.trim().length > 0 &&
+        Number.isFinite(Date.parse(startedAtRaw));
+      const startedAt = hasStartedAt ? formatCompactDateTime(startedAtRaw) : "—";
+      const startedAtTitle = hasStartedAt ? formatDateTime(startedAtRaw) : undefined;
       const elapsed = formatTaskElapsed(task, currentLocale);
       const dependencies = task.dependsOnTaskIds.map((id) => {
         const dep = taskMap.get(id);
@@ -430,6 +454,9 @@
         assigneeLabel: assigneeTitle ?? t("tasks.unassigned"),
         statusTone: taskStatusTone(task.status),
         statusLabel: t(`tasks.states.${task.status}`),
+        startedAt,
+        startedAtTitle,
+        hasStartedAt,
         elapsed,
         hasElapsed: elapsed !== "—",
         parentTagLabel: hiddenParentId
@@ -605,7 +632,7 @@
   }
   .task-tree {
     width: 100%;
-    min-width: 38rem;
+    min-width: 45.5rem;
     table-layout: fixed;
     border-collapse: collapse;
   }
@@ -617,6 +644,9 @@
   }
   .task-status-col {
     width: 6.25rem;
+  }
+  .task-started-at-col {
+    width: 7.5rem;
   }
   .task-elapsed-col {
     width: 5rem;
@@ -642,6 +672,7 @@
   .task-title-cell {
     overflow: hidden;
   }
+  .task-started-at,
   .task-elapsed {
     color: hsl(var(--muted-foreground));
     font-variant-numeric: tabular-nums;
