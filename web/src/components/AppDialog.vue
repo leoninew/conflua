@@ -8,8 +8,8 @@
         :class="contentClass"
         :aria-describedby="undefined"
         @open-auto-focus="focusInitial"
-        @escape-key-down="preventBusyClose"
-        @interact-outside="preventBusyClose"
+        @escape-key-down="handleEscapeKeyDown"
+        @interact-outside="handleInteractOutside"
         @close-auto-focus="restoreFocus"
       >
         <header class="dialog-heading">
@@ -45,6 +45,11 @@
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import {
+    isContextMenuDismissEvent,
+    isContextMenuOpen,
+    isInteractionInContextMenuHost,
+  } from "@/services/contextMenu";
   import { useBackHandler } from "@/services/mobileBack";
 
   const { t } = useI18n();
@@ -84,8 +89,19 @@
     () => updateOpen(false),
   );
 
-  function preventBusyClose(event: Event): void {
-    if (props.busy) {
+  function handleEscapeKeyDown(event: Event): void {
+    if (props.busy || isContextMenuOpen() || isContextMenuDismissEvent(event)) {
+      event.preventDefault();
+    }
+  }
+
+  function handleInteractOutside(event: Event): void {
+    if (
+      props.busy ||
+      isContextMenuOpen() ||
+      isContextMenuDismissEvent(event) ||
+      isInteractionInContextMenuHost(event)
+    ) {
       event.preventDefault();
     }
   }

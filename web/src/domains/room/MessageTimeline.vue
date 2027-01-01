@@ -20,7 +20,12 @@
         <span class="empty-icon"><AppIcon name="chat" /></span>
         <h3>{{ t(searching ? "timeline.noMatches" : "timeline.empty") }}</h3>
       </div>
-      <div v-else ref="timelineContent" class="message-timeline-content">
+      <div
+        v-else
+        ref="timelineContent"
+        class="message-timeline-content"
+        @contextmenu="handleTimelineContextMenu"
+      >
         <div v-if="hasMore" class="timeline-page-actions">
           <AppButton
             variant="plain"
@@ -181,12 +186,22 @@
   import MessageTimelineSkeleton from "@/domains/room/MessageTimelineSkeleton.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
+  import {
+    buildMessageContextMenuItems,
+    downloadSafeMessageImage,
+    normalizeTargetElement,
+    openSafeExternalLink,
+    resolveMessageContextHit,
+    type WorkspaceFileLinkPayload,
+  } from "@/domains/room/messageContextMenu";
+  import type { MemberMenuActionKey } from "@/domains/room/memberSidebarAction";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import { messageText } from "@/domains/room/inlineSkills";
   import { isOptimisticMessage, lastConfirmedSeq } from "@/domains/room/optimisticMessage";
   import { renderMessage, type WorkspaceImageContext } from "@/domains/room/messageMarkdown";
   import type { HighlightKeywordInput } from "@/domains/room/roomSearchHighlight";
   import type { Channel } from "@/services/channelApi";
+  import { onContextMenuOpen, openContextMenuFromEvent } from "@/services/contextMenu";
   import type { AgentRuntime, Member, RoomMessage, Session } from "@/services/roomApi";
   import { isAgentRuntime } from "@/services/runtimeRegistry";
   import { useSpeechPlayback } from "@/services/speechPlayback";
@@ -221,6 +236,7 @@
       closingSessionMemberIds?: readonly string[];
       workspaceLinksEnabled?: boolean;
       workspaceImageContext?: WorkspaceImageContext;
+      canOpenLocalActions?: boolean;
     }>(),
     {
       channelId: "",
@@ -240,6 +256,7 @@
       closingSessionMemberIds: () => [],
       workspaceLinksEnabled: false,
       workspaceImageContext: undefined,
+      canOpenLocalActions: false,
     },
   );
   const emit = defineEmits<{
@@ -264,7 +281,8 @@
     loadOlder: [];
     loadNewer: [];
     latest: [];
-    openWorkspaceFile: [payload: { path: string; line?: number; column?: number }];
+    openWorkspaceFile: [payload: WorkspaceFileLinkPayload];
+    openWorkspaceFileExternal: [payload: WorkspaceFileLinkPayload];
   }>();
 
   const timeline = ref<HTMLElement>();
@@ -675,6 +693,152 @@
   const messagesById = computed(
     () => new Map(props.messages.map((message) => [message.id, message])),
   );
+  const rowsById = computed(() => new Map(rows.value.map((row) => [row.message.id, row])));
+
+  async function copyValueWithToast(text: string, successKey = "notice.copied"): Promise<void> {
+    try {
+      await copyText(text);
+      toasts.success({ key: successKey });
+    } catch {
+      toasts.error({ key: "notice.copyFailed" });
+    }
+  }
+
+  async function copyMemberSessionId(member: Member): Promise<void> {
+    const sessionId = member.sessionId?.trim();
+    if (!sessionId) {
+      return;
+    }
+    await copyValueWithToast(sessionId, "sidebar.sessionIdCopied");
+  }
+
+  function handleMemberContextAction(key: MemberMenuActionKey, member: Member): void {
+    switch (key) {
+      case "viewDetails":
+        emit("viewMemberDetails", member);
+        return;
+      case "sendMessage":
+        emit("messageMember", member);
+        return;
+      case "filterMessages":
+        emit("filterMemberMessages", member);
+        return;
+      case "copySessionId":
+        void copyMemberSessionId(member);
+        return;
+      case "activity":
+        emit("openActivity", member);
+        return;
+      case "interrupt":
+        emit("interruptMember", member);
+        return;
+      case "toggleHostingMode":
+        emit("toggleHostingMode", member);
+        return;
+      case "edit":
+        emit("editMember", member);
+        return;
+      case "resume":
+        emit("resumeMember", member);
+        return;
+      case "closeSession":
+        emit("closeMemberSession", member);
+        return;
+      case "delete":
+        emit("deleteMember", member);
+        return;
+    }
+  }
+
+  async function handleDownloadImage(src: string, alt: string): Promise<void> {
+    try {
+      await downloadSafeMessageImage(src, alt);
+    } catch {
+      toasts.error({ key: "timeline.downloadImageFailed" });
+    }
+  }
+
+  function handleTimelineContextMenu(event: MouseEvent): void {
+    const target = normalizeTargetElement(event.target);
+    const article =
+      target && typeof target.closest === "function" ? target.closest("[data-message-id]") : null;
+    if (!article) {
+      return;
+    }
+    const messageId =
+      (article as HTMLElement).dataset?.messageId ?? article.getAttribute?.("data-message-id");
+    const row = messageId ? rowsById.value.get(messageId) : undefined;
+    if (!row) {
+      return;
+    }
+    const selection =
+      typeof window !== "undefined" && typeof window.getSelection === "function"
+        ? window.getSelection()
+        : null;
+    const hit = resolveMessageContextHit({
+      target: event.target,
+      articleEl: article,
+      selection,
+      workspaceLinksEnabled: props.workspaceLinksEnabled,
+    });
+    const targetMember = hit.kind === "member" ? membersById.value.get(hit.memberId) : undefined;
+    const items = buildMessageContextMenuItems({
+      hit,
+      message: row.message,
+      isOptimistic: row.isOptimistic,
+      readonly: Boolean(props.readonly),
+      busy: Boolean(props.busy),
+      speechSupported: speechSupported.value,
+      isSpeaking: row.isSpeaking,
+      showCollapseToggle: row.showCollapseToggle,
+      isCollapsed: row.isCollapsed,
+      canOpenLocalActions: Boolean(props.canOpenLocalActions),
+      targetMember,
+      memberActionOptions: {
+        busy: Boolean(props.busy),
+        resumingMemberIds: props.resumingMemberIds,
+        interruptingMemberIds: props.interruptingMemberIds,
+        closingSessionMemberIds: props.closingSessionMemberIds,
+      },
+      t,
+      callbacks: {
+        copySelection: (text) => copyValueWithToast(text),
+        copyCode: (code) => copyValueWithToast(code),
+        copyPath: (path) => copyValueWithToast(path, "timeline.pathCopied"),
+        copyUrl: (url) => copyValueWithToast(url, "timeline.urlCopied"),
+        copyImageUrl: (src) => copyValueWithToast(src, "timeline.urlCopied"),
+        openWorkspaceFile: (payload) => emit("openWorkspaceFile", payload),
+        openWorkspaceFileExternal: (payload) => emit("openWorkspaceFileExternal", payload),
+        openExternalLink: openSafeExternalLink,
+        viewFullImage: (imageEl) => {
+          const collected = collectMessageLightboxImages(article, imageEl);
+          if (collected) {
+            lightboxImages.value = collected.images;
+            lightboxIndex.value = collected.index;
+            lightboxOpen.value = true;
+          }
+        },
+        downloadImage: handleDownloadImage,
+        reply: (message) => emit("reply", message),
+        copyMessage: copyMessage,
+        toggleSpeak: toggleSpeakMessage,
+        viewDetails: (message) => emit("viewMessageDetails", message),
+        copyLink: (message) => emit("copyLink", message),
+        exportMessage: (message) => emit("exportMessage", message),
+        toggleCollapse: toggleMessageCollapsed,
+        deleteMessage: (message) => emit("deleteMessage", message),
+        onMemberAction: handleMemberContextAction,
+      },
+    });
+    if (items.length === 0) {
+      return;
+    }
+    openContextMenuFromEvent(event, {
+      targetEl: article as HTMLElement,
+      ariaLabel: t("timeline.authorMessage", { name: row.authorName }),
+      items,
+    });
+  }
 
   function findMember(memberId: string | null): Member | undefined {
     return memberId ? membersById.value.get(memberId) : undefined;
@@ -865,12 +1029,19 @@
     });
   }
 
+  let stopContextMenuOpen: (() => void) | undefined;
+
   onMounted(() => {
     sticky.observe();
+    stopContextMenuOpen = onContextMenuOpen(() => {
+      openMessageMenuId.value = null;
+    });
   });
 
   onBeforeUnmount(() => {
     sticky.disconnect();
+    stopContextMenuOpen?.();
+    stopContextMenuOpen = undefined;
     scrollRequest++;
     for (const timer of codeCopyTimers.values()) {
       clearTimeout(timer);

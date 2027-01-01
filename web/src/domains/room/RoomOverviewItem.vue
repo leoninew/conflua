@@ -9,6 +9,7 @@
     }"
     :data-highlighted="highlighted ? 'true' : undefined"
     :data-keyboard-highlighted="keyboardHighlighted ? 'true' : undefined"
+    @contextmenu="handleRowContextMenu"
   >
     <button
       v-if="draggable"
@@ -83,42 +84,24 @@
             :side-offset="4"
             :collision-padding="12"
           >
-            <DropdownMenuItem
-              v-if="showMarkRead"
-              class="room-menu-action"
-              @select="emit('markRead')"
+            <template
+              v-for="(entry, entryIndex) in menuEntries"
+              :key="entry.kind === 'separator' ? `sep-${entryIndex}` : entry.key"
             >
-              <AppIcon name="check-check" />{{ t("navigation.markRoomRead") }}
-            </DropdownMenuItem>
-            <DropdownMenuItem class="room-menu-action" @select="emit('edit')">
-              <AppIcon name="edit" />{{ t("navigation.edit") }}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              v-if="showCollapseAction && collapsed"
-              class="room-menu-action"
-              @select="emit('uncollapse')"
-            >
-              <AppIcon name="chevrons-up-down" />{{ t("navigation.uncollapse") }}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              v-else-if="showCollapseAction"
-              class="room-menu-action"
-              :disabled="!canCollapse"
-              @select="emit('collapse')"
-            >
-              <AppIcon name="chevrons-down-up" />{{ t("navigation.collapse") }}
-            </DropdownMenuItem>
-            <template v-if="showOpenActions">
-              <DropdownMenuItem class="room-menu-action" @select="emit('openExplorer')">
-                <AppIcon name="folder-open" />{{ t("desktopShell.openInExplorer") }}
-              </DropdownMenuItem>
-              <DropdownMenuItem class="room-menu-action" @select="emit('openTerminal')">
-                <AppIcon name="terminal" />{{ t("desktopShell.openInTerminal") }}
+              <DropdownMenuSeparator
+                v-if="entry.kind === 'separator'"
+                class="context-menu-separator"
+              />
+              <DropdownMenuItem
+                v-else
+                class="room-menu-action"
+                :class="{ 'room-menu-danger': entry.tone === 'destructive' }"
+                :disabled="entry.disabled"
+                @select="runAction(entry.key)"
+              >
+                <AppIcon :name="entry.icon" />{{ t(entry.labelKey) }}
               </DropdownMenuItem>
             </template>
-            <DropdownMenuItem class="room-menu-action room-menu-danger" @select="emit('delete')">
-              <AppIcon name="trash" />{{ t("common.delete") }}
-            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenuPortal>
       </DropdownMenuRoot>
@@ -132,6 +115,7 @@
     DropdownMenuItem,
     DropdownMenuPortal,
     DropdownMenuRoot,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
   } from "reka-ui";
   import { computed } from "vue";
@@ -139,6 +123,12 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import { formatProjectPathSummary, projectDisplayPath } from "@/domains/room/projectDisplay";
+  import {
+    buildRoomActions,
+    buildRoomContextMenuItems,
+    type RoomActionKey,
+  } from "@/domains/room/roomActions";
+  import { openContextMenuFromEvent } from "@/services/contextMenu";
   import { canOpenLocalDesktopWorkspace } from "@/services/desktopShellUx";
   import { isMobileViewport } from "@/services/keyboardShortcuts";
   import type { Room } from "@/services/roomApi";
@@ -170,6 +160,7 @@
     delete: [];
     openExplorer: [];
     openTerminal: [];
+    openEditor: [];
     move: [delta: -1 | 1];
   }>();
 
@@ -178,10 +169,57 @@
   const displayPath = computed(() => projectDisplayPath(props.room));
   const hasDraft = computed(() => !props.active && hasRoomDraft(props.room.id));
   const showOpenActions = computed(
-    () =>
-      (props.canOpenWorkspace ?? (canOpenLocalDesktopWorkspace.value && !isMobileViewport())) &&
-      Boolean(props.room.workspacePath),
+    () => props.canOpenWorkspace ?? (canOpenLocalDesktopWorkspace.value && !isMobileViewport()),
   );
+  const actionParams = computed(() => ({
+    room: props.room,
+    hasUnread: showMarkRead.value,
+    canOpenWorkspace: showOpenActions.value,
+    collapsed: props.collapsed,
+    canCollapse: props.canCollapse,
+    showCollapseAction: props.showCollapseAction,
+  }));
+  const menuEntries = computed(() => buildRoomActions(actionParams.value));
+
+  function runAction(actionKey: RoomActionKey): void {
+    switch (actionKey) {
+      case "markRead":
+        emit("markRead");
+        return;
+      case "edit":
+        emit("edit");
+        return;
+      case "collapse":
+        emit("collapse");
+        return;
+      case "uncollapse":
+        emit("uncollapse");
+        return;
+      case "openExplorer":
+        emit("openExplorer");
+        return;
+      case "openTerminal":
+        emit("openTerminal");
+        return;
+      case "openEditor":
+        emit("openEditor");
+        return;
+      case "delete":
+        emit("delete");
+        return;
+    }
+  }
+
+  function handleRowContextMenu(event: MouseEvent): void {
+    openContextMenuFromEvent(event, {
+      ariaLabel: t("navigation.manageRoom", { name: props.room.name }),
+      items: buildRoomContextMenuItems({
+        ...actionParams.value,
+        t,
+        onAction: runAction,
+      }),
+    });
+  }
 
   function handleAltMove(delta: -1 | 1, event: KeyboardEvent): void {
     if (!props.draggable) {

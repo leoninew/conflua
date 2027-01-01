@@ -6,6 +6,7 @@ import { renderToString } from "vue/server-renderer";
 import { createAppI18n } from "@/i18n";
 import { channelCacheKey, roomCacheKey } from "@/services/cacheKeys";
 import type { Channel } from "@/services/channelApi";
+import { isContextMenuOpen, resetContextMenuForTest, useContextMenu } from "@/services/contextMenu";
 import { resetDesktopShellUxForTest } from "@/services/desktopShellUx";
 import { resetRemoteContextForTest } from "@/services/remoteContext";
 import { useChannelsStore } from "@/stores/channels";
@@ -18,7 +19,13 @@ type CapturedMenuItem = {
   onSelect?: () => void;
 };
 
+type CapturedTreeItem = {
+  id: string;
+  onContextmenu?: (event: MouseEvent) => void;
+};
+
 const capturedItems: CapturedMenuItem[] = [];
+const capturedTreeItems: CapturedTreeItem[] = [];
 const capturedCloseAutoFocusHandlers: Array<(event: Event) => void> = [];
 let currentChannelLabel: string | undefined;
 
@@ -44,7 +51,7 @@ vi.mock("reka-ui", () => {
     const walk = (nodes: unknown[]) => {
       for (const node of nodes) {
         const key = getKey(node);
-        flattened.push({ _id: key, bind: {}, value: node });
+        flattened.push({ _id: key, bind: { value: node }, value: node });
         if (expandedSet.has(key)) {
           const children = getChildren(node);
           if (children?.length) {
@@ -82,11 +89,19 @@ vi.mock("reka-ui", () => {
     return h("button", { type: "button" }, rendered);
   };
 
+  const TreeItem = (props: { value?: { key?: string } }, { attrs, slots }: SetupContext) => {
+    const id = String(props.value?.key ?? "");
+    const onContextmenu = attrs.onContextmenu as ((event: MouseEvent) => void) | undefined;
+    capturedTreeItems.push({ id, onContextmenu });
+    return h("div", { "data-channel-key": id }, slots.default?.());
+  };
+
   return {
     DropdownMenuContent,
     DropdownMenuItem,
     DropdownMenuPortal: passthrough,
     DropdownMenuRoot: passthrough,
+    DropdownMenuSeparator: () => h("hr"),
     DropdownMenuTrigger: passthrough,
     TooltipArrow: passthrough,
     TooltipContent: passthrough,
@@ -94,7 +109,7 @@ vi.mock("reka-ui", () => {
     TooltipProvider: passthrough,
     TooltipRoot: passthrough,
     TooltipTrigger: passthrough,
-    TreeItem: passthrough,
+    TreeItem,
     TreeRoot,
   };
 });
@@ -137,15 +152,18 @@ function makeChannel(overrides: Partial<Channel> = {}): Channel {
 describe("ChannelBar archived channel menu", () => {
   beforeEach(() => {
     capturedItems.length = 0;
+    capturedTreeItems.length = 0;
     capturedCloseAutoFocusHandlers.length = 0;
     currentChannelLabel = undefined;
     setActivePinia(createPinia());
+    resetContextMenuForTest();
     resetRemoteContextForTest();
     resetDesktopShellUxForTest();
     resetDraftPresenceForTest();
   });
 
   afterEach(() => {
+    resetContextMenuForTest();
     resetRemoteContextForTest();
     resetDesktopShellUxForTest();
     resetDraftPresenceForTest();
@@ -214,12 +232,14 @@ describe("ChannelBar archived channel menu", () => {
 
     expect(defaultItems.map((item) => item.label)).toEqual([
       i18n.global.t("timeline.view"),
+      i18n.global.t("channel.exportMarkdown"),
       i18n.global.t("channel.clear"),
     ]);
     expect(customItems[0]?.label).toBe(i18n.global.t("timeline.view"));
     expect(archivedItems.map((item) => item.label)).toEqual([
       i18n.global.t("timeline.view"),
       i18n.global.t("common.edit"),
+      i18n.global.t("channel.exportMarkdown"),
       i18n.global.t("channel.restoreAction"),
       i18n.global.t("common.delete"),
     ]);
@@ -242,7 +262,7 @@ describe("ChannelBar archived channel menu", () => {
     expect(onDelete).not.toHaveBeenCalled();
   });
 
-  it("omits Export Markdown and workspace open actions from sidebar channel menus while showing draft badges only on inactive non-archived channels", async () => {
+  it("exposes Export Markdown and local desktop workspace open actions in sidebar menus, hides local open actions outside desktop, and opens right-click menu without switching channel", async () => {
     const i18n = createAppI18n("zh-CN");
     const pinia = createPinia();
     setActivePinia(pinia);
@@ -293,6 +313,8 @@ describe("ChannelBar archived channel menu", () => {
     });
 
     const customChannels = ref<Channel[]>([activeWithDraft, activeWithoutDraft]);
+    const onSelect = vi.fn();
+    const onExport = vi.fn();
 
     const app = createSSRApp({
       setup() {
@@ -308,6 +330,8 @@ describe("ChannelBar archived channel menu", () => {
             archivedTotal: 1,
             channelId: defaultChannel.id,
             disabled: false,
+            onSelect,
+            onExport,
           });
       },
     });
@@ -321,12 +345,77 @@ describe("ChannelBar archived channel menu", () => {
     expect(badges).toHaveLength(1);
     expect(html).toContain('title="有未发送草稿"');
 
-    // Export Markdown and local workspace actions live in channel details, not sidebar menus
-    expect(html).not.toContain(i18n.global.t("channel.exportMarkdown"));
-    expect(html).not.toContain(i18n.global.t("desktopShell.openInExplorer"));
-    expect(html).not.toContain(i18n.global.t("desktopShell.openInTerminal"));
+    // Local desktop shell shows Export Markdown + Explorer/Terminal/IDE actions
+    expect(html).toContain(i18n.global.t("channel.exportMarkdown"));
+    expect(html).toContain(i18n.global.t("desktopShell.openInExplorer"));
+    expect(html).toContain(i18n.global.t("desktopShell.openInTerminal"));
+    expect(html).toContain(i18n.global.t("externalEditor.openAction"));
 
-    // Selecting an archived channel expands the archived tree without a draft badge or moved actions
+    // Right-clicking static archived-root node does not open a business menu
+    const archivedRootItem = capturedTreeItems.find((item) => item.id === "archived-root");
+    const rootPrevent = vi.fn();
+    archivedRootItem?.onContextmenu?.({
+      clientX: 40,
+      clientY: 60,
+      currentTarget: null,
+      preventDefault: rootPrevent,
+      stopPropagation: vi.fn(),
+    } as unknown as MouseEvent);
+    expect(isContextMenuOpen()).toBe(false);
+    expect(rootPrevent).not.toHaveBeenCalled();
+
+    // Right-clicking an inactive custom channel opens its menu without emitting select
+    const draftItem = capturedTreeItems.find((item) => item.id === `channel:${activeWithDraft.id}`);
+    const draftPrevent = vi.fn();
+    draftItem?.onContextmenu?.({
+      clientX: 120,
+      clientY: 160,
+      currentTarget: null,
+      preventDefault: draftPrevent,
+      stopPropagation: vi.fn(),
+    } as unknown as MouseEvent);
+    expect(isContextMenuOpen()).toBe(true);
+    expect(draftPrevent).toHaveBeenCalledOnce();
+    expect(onSelect).not.toHaveBeenCalled();
+
+    const exportAction = useContextMenu().state.items.find((item) => item.id === "export");
+    expect(exportAction).toBeDefined();
+    if (exportAction && exportAction.kind !== "separator" && exportAction.kind !== "submenu") {
+      void exportAction.onSelect();
+    }
+    expect(onExport).toHaveBeenCalledWith(activeWithDraft);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // Mobile viewport never intercepts right-click / long-press
+    resetContextMenuForTest();
+    vi.stubGlobal("window", {
+      matchMedia: (query: string) => ({
+        matches: query.includes("720px"),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
+    });
+    const mobilePrevent = vi.fn();
+    draftItem?.onContextmenu?.({
+      clientX: 120,
+      clientY: 160,
+      currentTarget: null,
+      preventDefault: mobilePrevent,
+      stopPropagation: vi.fn(),
+    } as unknown as MouseEvent);
+    expect(isContextMenuOpen()).toBe(false);
+    expect(mobilePrevent).not.toHaveBeenCalled();
+
+    // Selecting an archived channel keeps Export Markdown and local workspace actions without a draft badge
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
+    });
     const archivedApp = createSSRApp({
       setup() {
         return () =>
@@ -348,9 +437,10 @@ describe("ChannelBar archived channel menu", () => {
     archivedApp.use(i18n);
     const archivedHtml = await renderToString(archivedApp);
     expect(archivedHtml).not.toContain('Archived Draft</span><span class="channel-draft-badge"');
-    expect(archivedHtml).not.toContain(i18n.global.t("channel.exportMarkdown"));
-    expect(archivedHtml).not.toContain(i18n.global.t("desktopShell.openInExplorer"));
-    expect(archivedHtml).not.toContain(i18n.global.t("desktopShell.openInTerminal"));
+    expect(archivedHtml).toContain(i18n.global.t("channel.exportMarkdown"));
+    expect(archivedHtml).toContain(i18n.global.t("desktopShell.openInExplorer"));
+    expect(archivedHtml).toContain(i18n.global.t("desktopShell.openInTerminal"));
+    expect(archivedHtml).toContain(i18n.global.t("externalEditor.openAction"));
   });
 
   it("renders chat icon for archived regular channels and git-branch icon for archived worktree channels", async () => {

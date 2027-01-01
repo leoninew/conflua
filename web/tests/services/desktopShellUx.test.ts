@@ -154,12 +154,58 @@ describe("desktopShellUx", () => {
       code: "room_not_found",
     });
 
-    // Remote peer active -> refuses bridge call and returns unsupported
+    await expect(
+      openWorkspaceInExplorer("room-1", "ch-1", {
+        rootId: "worktree:0123456789ab",
+        relativePath: "src/main.rs",
+      }),
+    ).resolves.toEqual({ status: "ok" });
+    expect(open_workspace_in_explorer).toHaveBeenLastCalledWith("room-1", "ch-1", {
+      rootId: "worktree:0123456789ab",
+      relativePath: "src/main.rs",
+    });
+
+    open_workspace_in_terminal.mockResolvedValueOnce({ status: "ok" });
+    await expect(
+      openWorkspaceInTerminal("room-1", null, {
+        rootId: "main",
+        relativePath: "src/main.rs",
+      }),
+    ).resolves.toEqual({ status: "ok" });
+    expect(open_workspace_in_terminal).toHaveBeenLastCalledWith("room-1", null, {
+      rootId: "main",
+      relativePath: "src/main.rs",
+    });
+
+    open_workspace_in_explorer.mockResolvedValueOnce({
+      status: "invalid_path",
+      code: "path_escape",
+    });
+    await expect(
+      openWorkspaceInExplorer("room-1", null, {
+        rootId: "main",
+        relativePath: "../secret",
+      }),
+    ).resolves.toEqual({ status: "invalid_path", code: "path_escape" });
+
+    // Remote peer active -> refuses bridge call (with or without options) and returns unsupported
     selectDesktopPeer(desktopPeer({ targetId: "peer-1" }));
     await expect(openWorkspaceInExplorer("room-1")).resolves.toEqual({ status: "unsupported" });
     await expect(openWorkspaceInTerminal("room-1")).resolves.toEqual({ status: "unsupported" });
-    expect(open_workspace_in_explorer).toHaveBeenCalledTimes(2);
-    expect(open_workspace_in_terminal).toHaveBeenCalledTimes(2);
+    await expect(
+      openWorkspaceInExplorer("room-1", "ch-1", {
+        rootId: "main",
+        relativePath: "src/main.rs",
+      }),
+    ).resolves.toEqual({ status: "unsupported" });
+    await expect(
+      openWorkspaceInTerminal("room-1", "ch-1", {
+        rootId: "main",
+        relativePath: "src/main.rs",
+      }),
+    ).resolves.toEqual({ status: "unsupported" });
+    expect(open_workspace_in_explorer).toHaveBeenCalledTimes(4);
+    expect(open_workspace_in_terminal).toHaveBeenCalledTimes(3);
 
     selectDesktopPeer(undefined);
     open_workspace_in_explorer.mockResolvedValueOnce({ status: "unexpected" });

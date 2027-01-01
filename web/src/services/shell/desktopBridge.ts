@@ -28,6 +28,11 @@ export interface DesktopUpdateRemoteGatewayInput {
   enabled?: boolean;
 }
 
+export interface DesktopWorkspaceTargetOptions {
+  rootId?: string | null;
+  relativePath?: string | null;
+}
+
 export interface DesktopWorkspaceEditorInput {
   roomId: string;
   channelId?: string | null;
@@ -87,10 +92,12 @@ export interface DesktopShellBridge {
   open_workspace_in_explorer?: (
     roomId: string,
     channelId?: string | null,
+    options?: DesktopWorkspaceTargetOptions,
   ) => Promise<unknown> | unknown;
   open_workspace_in_terminal?: (
     roomId: string,
     channelId?: string | null,
+    options?: DesktopWorkspaceTargetOptions,
   ) => Promise<unknown> | unknown;
   open_workspace_in_editor?: (payload: DesktopWorkspaceEditorInput) => Promise<unknown> | unknown;
 }

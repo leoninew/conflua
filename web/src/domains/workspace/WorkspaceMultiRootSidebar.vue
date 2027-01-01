@@ -93,6 +93,8 @@
                 class="ws-match-row"
                 :title="match.path"
                 @click="onOpenFile({ rootId: match.rootId, path: match.path })"
+                @contextmenu="onSearchMatchContextMenu($event, match)"
+                @keydown="onSearchMatchContextMenuKeydown($event, match)"
               >
                 <FileText class="ws-match-icon" :size="14" aria-hidden="true" />
                 <span class="ws-match-copy">
@@ -140,14 +142,34 @@
             :workspace="workspace"
             :active-channel-id="activeChannelId"
             :show-external-ide-button="showExternalIdeButton"
+            :can-open-local-actions="effectiveCanOpenLocalActions"
+            :can-quote-to-chat="canQuoteToChat"
             :external-ide-label="externalIdeLabel"
             @open-file="onOpenFile"
+            @open-diff="onOpenDiff"
             @open-external-root="emit('open-external-root', $event)"
+            @open-external="emit('open-external', $event)"
+            @open-explorer="emit('open-explorer', $event)"
+            @open-terminal="emit('open-terminal', $event)"
+            @quote-path="emit('quote-path', $event)"
           />
         </template>
       </template>
 
-      <WorkspaceChangesList v-else :workspace="workspace" @open-diff="onOpenDiff" />
+      <WorkspaceChangesList
+        v-else
+        :workspace="workspace"
+        :show-external-ide-button="showExternalIdeButton"
+        :can-open-local-actions="effectiveCanOpenLocalActions"
+        :can-quote-to-chat="canQuoteToChat"
+        :external-ide-label="externalIdeLabel"
+        @open-diff="onOpenDiff"
+        @open-external-root="emit('open-external-root', $event)"
+        @open-external="emit('open-external', $event)"
+        @open-explorer="emit('open-explorer', $event)"
+        @open-terminal="emit('open-terminal', $event)"
+        @quote-path="emit('quote-path', $event)"
+      />
     </div>
   </aside>
 </template>
@@ -156,7 +178,19 @@
   import { FileDiff, FileText, LoaderCircle, RefreshCw, Search, X } from "@lucide/vue";
   import { computed, nextTick, ref } from "vue";
 
-  import type { WorkspaceMultiRootStore } from "./useWorkspaceMultiRoot";
+  import { openContextMenuFromEvent, openContextMenuFromKeyboard } from "@/services/contextMenu";
+  import type { WorkspaceSearchMatch } from "@/services/workspaceFilesApi";
+  import type {
+    WorkspaceExternalOpenPayload,
+    WorkspaceMultiRootStore,
+  } from "./useWorkspaceMultiRoot";
+  import {
+    buildWorkspaceFileContextMenuItems,
+    copyWorkspaceText,
+    workspaceFileDisplayName,
+    workspaceNormalizedPath,
+    type WorkspaceLocalTargetPayload,
+  } from "./workspaceContextMenu";
   import WorkspaceChangesList from "./WorkspaceChangesList.vue";
   import WorkspaceFileTree from "./WorkspaceFileTree.vue";
   import { useWorkspaceText } from "./workspaceI18n";
@@ -167,12 +201,16 @@
       activeChannelId?: string | null;
       showHeader?: boolean;
       showExternalIdeButton?: boolean;
+      canOpenLocalActions?: boolean;
+      canQuoteToChat?: boolean;
       externalIdeLabel?: string;
     }>(),
     {
       activeChannelId: null,
       showHeader: true,
       showExternalIdeButton: false,
+      canOpenLocalActions: undefined,
+      canQuoteToChat: true,
       externalIdeLabel: "",
     },
   );
@@ -181,7 +219,15 @@
     (e: "open-file", payload: { rootId: string; path: string }): void;
     (e: "open-diff", payload: { rootId: string; path: string }): void;
     (e: "open-external-root", payload: { rootId: string; channelId: string | null }): void;
+    (e: "open-external", payload: WorkspaceExternalOpenPayload): void;
+    (e: "open-explorer", payload: WorkspaceLocalTargetPayload): void;
+    (e: "open-terminal", payload: WorkspaceLocalTargetPayload): void;
+    (e: "quote-path", path: string): void;
   }>();
+
+  const effectiveCanOpenLocalActions = computed(
+    () => props.canOpenLocalActions ?? props.showExternalIdeButton,
+  );
 
   const t = useWorkspaceText();
   const searchInputRef = ref<HTMLInputElement | null>(null);
@@ -212,14 +258,63 @@
     searchInputRef.value?.focus();
   }
 
-  function onOpenFile(payload: { rootId: string; path: string }): void {
-    props.workspace.openFile(payload.rootId, payload.path);
-    emit("open-file", payload);
+  function onOpenFile(payload: {
+    rootId: string;
+    path: string;
+    viewKind?: "preview" | "source";
+  }): void {
+    props.workspace.openFile(
+      payload.rootId,
+      payload.path,
+      payload.viewKind ? { viewKind: payload.viewKind } : undefined,
+    );
+    emit("open-file", { rootId: payload.rootId, path: payload.path });
   }
 
   function onOpenDiff(payload: { rootId: string; path: string }): void {
     props.workspace.openDiff(payload.rootId, payload.path);
     emit("open-diff", payload);
+  }
+
+  function buildSearchMatchMenuOptions(match: WorkspaceSearchMatch) {
+    const normalized = workspaceNormalizedPath(match.path);
+    const channelId = props.workspace.rootById.value.get(match.rootId)?.channelId ?? null;
+    const changeStatus = props.workspace.getFileStatus(match.rootId, normalized);
+    return {
+      ariaLabel: workspaceFileDisplayName(normalized),
+      items: buildWorkspaceFileContextMenuItems({
+        path: normalized,
+        changeStatus,
+        canQuoteToChat: props.canQuoteToChat,
+        canOpenLocalActions: effectiveCanOpenLocalActions.value,
+        externalIdeLabel: props.externalIdeLabel,
+        translate: t,
+        onOpen: () => onOpenFile({ rootId: match.rootId, path: match.path }),
+        onOpenPreview: () =>
+          onOpenFile({ rootId: match.rootId, path: match.path, viewKind: "preview" }),
+        onOpenSource: () =>
+          onOpenFile({ rootId: match.rootId, path: match.path, viewKind: "source" }),
+        onOpenDiff: () => onOpenDiff({ rootId: match.rootId, path: match.path }),
+        onCopyRelativePath: () => copyWorkspaceText(normalized),
+        onCopyFileName: () => copyWorkspaceText(workspaceFileDisplayName(normalized)),
+        onQuotePath: () => emit("quote-path", normalized),
+        onOpenExternalIde: () =>
+          emit("open-external", { rootId: match.rootId, channelId, path: normalized }),
+        onRevealInExplorer: () =>
+          emit("open-explorer", { rootId: match.rootId, channelId, relativePath: normalized }),
+      }),
+    };
+  }
+
+  function onSearchMatchContextMenu(event: MouseEvent, match: WorkspaceSearchMatch): void {
+    openContextMenuFromEvent(event, buildSearchMatchMenuOptions(match));
+  }
+
+  function onSearchMatchContextMenuKeydown(
+    event: KeyboardEvent,
+    match: WorkspaceSearchMatch,
+  ): void {
+    openContextMenuFromKeyboard(event, buildSearchMatchMenuOptions(match));
   }
 
   async function focusSearch(): Promise<void> {

@@ -13,6 +13,8 @@
           role="treeitem"
           :aria-expanded="isRootExpanded(root.rootId)"
           @click="workspace.toggleRoot(root.rootId)"
+          @contextmenu="onRootContextMenu($event, root)"
+          @keydown="onRootContextMenuKeydown($event, root)"
         >
           <ChevronRight
             class="ws-chevron"
@@ -54,7 +56,15 @@
           path=""
           :depth="1"
           :active-file-key="activeFileKey"
+          :can-quote-to-chat="canQuoteToChat"
+          :can-open-local-actions="effectiveCanOpenLocalActions"
+          :external-ide-label="externalIdeLabel"
           @open-file="emit('open-file', $event)"
+          @open-diff="emit('open-diff', $event)"
+          @open-external="emit('open-external', $event)"
+          @open-explorer="emit('open-explorer', $event)"
+          @open-terminal="emit('open-terminal', $event)"
+          @quote-path="emit('quote-path', $event)"
         />
       </div>
     </li>
@@ -65,7 +75,17 @@
   import { ChevronRight, ExternalLink, Folder, FolderOpen, GitBranch } from "@lucide/vue";
   import { computed } from "vue";
 
-  import type { WorkspaceMultiRootStore } from "./useWorkspaceMultiRoot";
+  import { openContextMenuFromEvent, openContextMenuFromKeyboard } from "@/services/contextMenu";
+  import type { WorkspaceRoot } from "@/services/workspaceFilesApi";
+  import type {
+    WorkspaceExternalOpenPayload,
+    WorkspaceMultiRootStore,
+  } from "./useWorkspaceMultiRoot";
+  import {
+    buildWorkspaceRootContextMenuItems,
+    copyWorkspaceText,
+    type WorkspaceLocalTargetPayload,
+  } from "./workspaceContextMenu";
   import WorkspaceTreeBranch from "./WorkspaceTreeBranch.vue";
   import { useWorkspaceText } from "./workspaceI18n";
 
@@ -74,21 +94,73 @@
       workspace: WorkspaceMultiRootStore;
       activeChannelId?: string | null;
       showExternalIdeButton?: boolean;
+      canOpenLocalActions?: boolean;
+      canQuoteToChat?: boolean;
       externalIdeLabel?: string;
     }>(),
     {
       activeChannelId: null,
       showExternalIdeButton: false,
+      canOpenLocalActions: undefined,
+      canQuoteToChat: true,
       externalIdeLabel: "",
     },
   );
 
   const emit = defineEmits<{
-    (e: "open-file", payload: { rootId: string; path: string }): void;
+    (
+      e: "open-file",
+      payload: { rootId: string; path: string; viewKind?: "preview" | "source" },
+    ): void;
+    (e: "open-diff", payload: { rootId: string; path: string }): void;
     (e: "open-external-root", payload: { rootId: string; channelId: string | null }): void;
+    (e: "open-external", payload: WorkspaceExternalOpenPayload): void;
+    (e: "open-explorer", payload: WorkspaceLocalTargetPayload): void;
+    (e: "open-terminal", payload: WorkspaceLocalTargetPayload): void;
+    (e: "quote-path", path: string): void;
   }>();
 
   const t = useWorkspaceText();
+
+  const effectiveCanOpenLocalActions = computed(
+    () => props.canOpenLocalActions ?? props.showExternalIdeButton,
+  );
+
+  function buildRootMenuOptions(root: WorkspaceRoot) {
+    return {
+      ariaLabel: root.label,
+      items: buildWorkspaceRootContextMenuItems({
+        canOpenLocalActions: effectiveCanOpenLocalActions.value,
+        externalIdeLabel: props.externalIdeLabel,
+        translate: t,
+        onRefreshRoot: () => props.workspace.refreshDir(root.rootId, ""),
+        onCollapseSubdirs: () => props.workspace.collapseRootSubdirs(root.rootId),
+        onCopyDirPath: () => copyWorkspaceText(root.path),
+        onOpenExternalIde: () =>
+          emit("open-external-root", { rootId: root.rootId, channelId: root.channelId }),
+        onOpenInExplorer: () =>
+          emit("open-explorer", {
+            rootId: root.rootId,
+            channelId: root.channelId,
+            relativePath: null,
+          }),
+        onOpenInTerminal: () =>
+          emit("open-terminal", {
+            rootId: root.rootId,
+            channelId: root.channelId,
+            relativePath: null,
+          }),
+      }),
+    };
+  }
+
+  function onRootContextMenu(event: MouseEvent, root: WorkspaceRoot): void {
+    openContextMenuFromEvent(event, buildRootMenuOptions(root));
+  }
+
+  function onRootContextMenuKeydown(event: KeyboardEvent, root: WorkspaceRoot): void {
+    openContextMenuFromKeyboard(event, buildRootMenuOptions(root));
+  }
 
   const activeFileKey = computed(() => {
     const tab = props.workspace.activeTab.value;

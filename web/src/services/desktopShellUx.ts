@@ -7,6 +7,7 @@ import {
   onDesktopShellReady,
   type DesktopShellBridge,
   type DesktopWorkspaceEditorInput,
+  type DesktopWorkspaceTargetOptions,
 } from "@/services/shell/desktopBridge";
 import type { ExternalEditorPreference } from "@/services/preferencesApi";
 
@@ -173,10 +174,11 @@ export async function syncDesktopUnreadState(
   }
 }
 
-/** Opens the local registered room/channel workspace directory in the OS file manager. */
+/** Opens the local registered room/channel workspace directory (or reveals a file) in the OS file manager. */
 export async function openWorkspaceInExplorer(
   roomId: string,
   channelId?: string | null,
+  options?: DesktopWorkspaceTargetOptions,
 ): Promise<DesktopWorkspaceOpenResult> {
   if (!canOpenLocalDesktopWorkspace.value) {
     return { status: "unsupported" };
@@ -185,13 +187,18 @@ export async function openWorkspaceInExplorer(
   if (typeof api?.open_workspace_in_explorer !== "function") {
     return { status: "unsupported" };
   }
-  return parseWorkspaceOpenResult(await api.open_workspace_in_explorer(roomId, channelId ?? null));
+  const result =
+    options !== undefined
+      ? await api.open_workspace_in_explorer(roomId, channelId ?? null, options)
+      : await api.open_workspace_in_explorer(roomId, channelId ?? null);
+  return parseWorkspaceOpenResult(result);
 }
 
-/** Opens a native OS terminal in the local registered room/channel workspace directory. */
+/** Opens a native OS terminal in the local registered room/channel workspace directory (or file parent directory). */
 export async function openWorkspaceInTerminal(
   roomId: string,
   channelId?: string | null,
+  options?: DesktopWorkspaceTargetOptions,
 ): Promise<DesktopWorkspaceOpenResult> {
   if (!canOpenLocalDesktopWorkspace.value) {
     return { status: "unsupported" };
@@ -200,7 +207,11 @@ export async function openWorkspaceInTerminal(
   if (typeof api?.open_workspace_in_terminal !== "function") {
     return { status: "unsupported" };
   }
-  return parseWorkspaceOpenResult(await api.open_workspace_in_terminal(roomId, channelId ?? null));
+  const result =
+    options !== undefined
+      ? await api.open_workspace_in_terminal(roomId, channelId ?? null, options)
+      : await api.open_workspace_in_terminal(roomId, channelId ?? null);
+  return parseWorkspaceOpenResult(result);
 }
 
 /** Opens the local registered room/channel/root workspace (and optional file/line) in an external IDE. */

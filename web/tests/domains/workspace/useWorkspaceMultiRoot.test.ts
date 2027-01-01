@@ -320,4 +320,73 @@ describe("useWorkspaceMultiRoot", () => {
     store.setSidebarMode("changes");
     await vi.waitFor(() => expect(mockedChanges).toHaveBeenCalledTimes(1));
   });
+
+  it("supports closeOtherTabs, closeTabsToRight, closeAllTabs and aborts closed in-flight requests", async () => {
+    const signals = new Map<string, AbortSignal | undefined>();
+    mockedFile.mockImplementation((_roomId, opts) => {
+      signals.set(opts.path, opts.signal);
+      return new Promise(() => {});
+    });
+
+    const store = createStore({ roomId: "room-1", autoLoad: false });
+    await store.loadRoots(true);
+
+    const t1 = store.openFile("main", "a.ts");
+    const t2 = store.openFile("main", "b.ts");
+    store.openFile("main", "c.ts");
+    const t4 = store.openFile("main", "d.ts");
+    expect(store.activeTabKey.value).toBe(t4.key);
+
+    // closeTabsToRight moves activeTabKey to target when active tab was to the right
+    store.closeTabsToRight(t2.key);
+    expect(store.tabs.value.map((tab) => tab.key)).toEqual([t1.key, t2.key]);
+    expect(store.activeTabKey.value).toBe(t2.key);
+    expect(signals.get("c.ts")?.aborted).toBe(true);
+    expect(signals.get("d.ts")?.aborted).toBe(true);
+    expect(signals.get("a.ts")?.aborted).toBe(false);
+    expect(signals.get("b.ts")?.aborted).toBe(false);
+
+    // closeOtherTabs keeps only target and aborts others
+    store.closeOtherTabs(t1.key);
+    expect(store.tabs.value.map((tab) => tab.key)).toEqual([t1.key]);
+    expect(store.activeTabKey.value).toBe(t1.key);
+    expect(signals.get("b.ts")?.aborted).toBe(true);
+    expect(signals.get("a.ts")?.aborted).toBe(false);
+
+    // Unknown key is a no-op
+    store.closeOtherTabs("missing-key");
+    expect(store.tabs.value.map((tab) => tab.key)).toEqual([t1.key]);
+
+    // closeAllTabs clears tabs, resets activeTabKey, and aborts remaining request
+    store.closeAllTabs();
+    expect(store.tabs.value).toHaveLength(0);
+    expect(store.activeTabKey.value).toBeNull();
+    expect(signals.get("a.ts")?.aborted).toBe(true);
+  });
+
+  it("collapses only target root subdirectories and refreshes a single directory forcefully", async () => {
+    const store = createStore({ roomId: "room-1", autoLoad: false });
+    await store.loadRoots(true);
+
+    store.expandedRootIds.add("main");
+    store.expandedRootIds.add("channel:ch-wb");
+    store.expandedDirKeys.add("main\0src");
+    store.expandedDirKeys.add("main\0src/utils");
+    store.expandedDirKeys.add("channel:ch-wb\0src");
+
+    store.collapseRootSubdirs("main");
+    expect(store.expandedRootIds.has("main")).toBe(true);
+    expect(store.expandedDirKeys.has("main\0src")).toBe(false);
+    expect(store.expandedDirKeys.has("main\0src/utils")).toBe(false);
+    expect(store.expandedDirKeys.has("channel:ch-wb\0src")).toBe(true);
+
+    mockedTree.mockClear();
+    await store.refreshDir("main", "src");
+    await store.refreshDir("main", "src");
+    expect(mockedTree).toHaveBeenCalledTimes(2);
+    expect(mockedTree).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ rootId: "main", path: "src" }),
+    );
+  });
 });

@@ -126,6 +126,10 @@ pub struct WorkspaceActionRequest {
     pub room_id: String,
     #[serde(default)]
     pub channel_id: Option<String>,
+    #[serde(default)]
+    pub root_id: Option<String>,
+    #[serde(default)]
+    pub relative_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -608,7 +612,12 @@ impl DesktopHostService {
         DesktopWorkspaceActionService::new(ArcWorkspaceResolver(Arc::clone(
             &self.workspace_resolver,
         )))
-        .open_in_explorer(&req.room_id, req.channel_id.as_deref())
+        .open_in_explorer(
+            &req.room_id,
+            req.channel_id.as_deref(),
+            req.root_id.as_deref(),
+            req.relative_path.as_deref(),
+        )
     }
 
     /// `POST /local/desktop/workspace/terminal`
@@ -619,7 +628,12 @@ impl DesktopHostService {
         DesktopWorkspaceActionService::new(ArcWorkspaceResolver(Arc::clone(
             &self.workspace_resolver,
         )))
-        .open_in_terminal(&req.room_id, req.channel_id.as_deref())
+        .open_in_terminal(
+            &req.room_id,
+            req.channel_id.as_deref(),
+            req.root_id.as_deref(),
+            req.relative_path.as_deref(),
+        )
     }
 
     /// `POST /local/desktop/workspace/editor`

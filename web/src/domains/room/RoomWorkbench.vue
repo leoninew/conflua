@@ -117,6 +117,8 @@
           class="room-context-panel room-details-drawer"
           :aria-describedby="undefined"
           @close-auto-focus="restoreDetailsFocus"
+          @escape-key-down="handleDetailsEscapeKeyDown"
+          @interact-outside="handleDetailsInteractOutside"
         >
           <DialogTitle class="sr-only">{{ t("sidebar.details") }}</DialogTitle>
           <slot name="details" :collapse="collapseDetails" :drawer="true" />
@@ -150,6 +152,11 @@
     setDesktopSidebarMounted,
   } from "@/domains/room/desktopSidebarState";
   import { isAndroidShell } from "@/services/capacitorShell";
+  import {
+    isContextMenuDismissEvent,
+    isContextMenuOpen,
+    isInteractionInContextMenuHost,
+  } from "@/services/contextMenu";
   import { formatAriaKeyshortcuts, formatShortcutKeys } from "@/services/keyboardShortcuts";
   import { useBackHandler } from "@/services/mobileBack";
   import { useRemoteContext } from "@/services/remoteContext";
@@ -256,6 +263,26 @@
     if (previousDetailsFocus?.isConnected) {
       event.preventDefault();
       previousDetailsFocus.focus({ preventScroll: true });
+    }
+  }
+
+  function shouldBlockDetailsDismiss(event: Event): boolean {
+    return (
+      isContextMenuOpen() ||
+      isContextMenuDismissEvent(event) ||
+      isInteractionInContextMenuHost(event)
+    );
+  }
+
+  function handleDetailsEscapeKeyDown(event: Event): void {
+    if (shouldBlockDetailsDismiss(event)) {
+      event.preventDefault();
+    }
+  }
+
+  function handleDetailsInteractOutside(event: Event): void {
+    if (shouldBlockDetailsDismiss(event)) {
+      event.preventDefault();
     }
   }
 

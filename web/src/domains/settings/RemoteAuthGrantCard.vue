@@ -1,5 +1,10 @@
 <template>
-  <li class="entity-card remote-auth-card" :class="{ 'is-revoked': !isActive }">
+  <li
+    class="entity-card remote-auth-card"
+    :class="{ 'is-revoked': !isActive }"
+    @contextmenu="onCardContextMenu"
+    @keydown="onCardKeydown"
+  >
     <AppTooltip>
       <div class="remote-auth-main" tabindex="0">
         <AppIcon
@@ -47,7 +52,7 @@
           </span>
         </AppTooltip>
       </div>
-      <DropdownMenuRoot v-if="isActive" :modal="false">
+      <DropdownMenuRoot v-if="isActive" v-model:open="menuOpen" :modal="false">
         <DropdownMenuTrigger as-child>
           <button
             type="button"
@@ -94,7 +99,7 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed } from "vue";
+  import { computed, onBeforeUnmount, ref } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -105,6 +110,12 @@
     type AggregatedDeviceGrant,
     type RemoteAccessChannel,
   } from "@/domains/settings/remoteAuthGrants";
+  import { buildAuthGrantCardMenuItems } from "@/domains/settings/settingsCardContextMenu";
+  import {
+    onContextMenuOpen,
+    openContextMenuFromEvent,
+    openContextMenuFromKeyboard,
+  } from "@/services/contextMenu";
   import { formatCompactDateTime, formatDateTime } from "@/utils/time";
 
   const props = defineProps<{
@@ -117,8 +128,51 @@
   }>();
 
   const { t } = useI18n();
+  const menuOpen = ref(false);
+
+  const stopContextMenuListener = onContextMenuOpen(() => {
+    menuOpen.value = false;
+  });
+
+  onBeforeUnmount(() => {
+    stopContextMenuListener();
+  });
 
   const isActive = computed(() => props.device.status === "active");
+
+  function buildCardContextMenuOptions() {
+    const items = buildAuthGrantCardMenuItems({
+      isActive: isActive.value,
+      busy: props.busy,
+      translate: t,
+      onRevoke: () => {
+        if (isActive.value && !props.busy) {
+          emit("requestRevoke", props.device);
+        }
+      },
+    });
+    if (!items.length) {
+      return null;
+    }
+    return {
+      ariaLabel: t("remoteAccess.manageDevice", { device: props.device.deviceLabel }),
+      items,
+    };
+  }
+
+  function onCardContextMenu(event: MouseEvent): void {
+    const options = buildCardContextMenuOptions();
+    if (options) {
+      openContextMenuFromEvent(event, options);
+    }
+  }
+
+  function onCardKeydown(event: KeyboardEvent): void {
+    const options = buildCardContextMenuOptions();
+    if (options) {
+      openContextMenuFromKeyboard(event, options);
+    }
+  }
 
   const deviceTitle = computed(() =>
     [props.device.fingerprint, props.device.clientDeviceId]

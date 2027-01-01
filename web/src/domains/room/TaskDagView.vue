@@ -15,6 +15,7 @@
       @pointerup="endPan"
       @pointercancel="endPan"
       @wheel.prevent="onWheel"
+      @contextmenu="handleCanvasContextMenu($event)"
     >
       <div
         v-if="hasRenderableDag"
@@ -48,7 +49,9 @@
             :aria-current="group.id === selectedTaskId ? 'true' : undefined"
             :title="group.task.title"
             @click="onGroupClick(group.id)"
-            @pointerdown.stop
+            @pointerdown="onGroupPointerDown($event)"
+            @contextmenu.stop="handleTaskContextMenu(group.task, $event)"
+            @keydown="handleTaskContextMenuKeydown(group.task, $event)"
             @pointerenter="focusedNodeId = group.id"
             @pointerleave="clearFocus(group.id)"
             @focus="focusedNodeId = group.id"
@@ -131,7 +134,9 @@
           :aria-label="nodeAriaLabel(node)"
           :title="node.task.title"
           @click="onNodeClick(node.id)"
-          @pointerdown.stop="onNodePointerDown(node, $event)"
+          @pointerdown="onNodePointerDownWithIsolation(node, $event)"
+          @contextmenu.stop="handleTaskContextMenu(node.task, $event)"
+          @keydown="handleTaskContextMenuKeydown(node.task, $event)"
           @pointermove.stop="onNodePointerMove"
           @pointerup.stop="endNodeDrag"
           @pointercancel.stop="endNodeDrag"
@@ -225,6 +230,12 @@
   import AppIcon from "@/components/AppIcon.vue";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import {
+    buildTaskContextMenuItems,
+    buildTaskDagCanvasContextMenuItems,
+    copyTaskId,
+    resolveTaskActionText,
+  } from "@/domains/room/taskActions";
+  import {
     DAG_MAX_SCALE,
     DAG_MIN_SCALE,
     type TaskDagEdge,
@@ -232,8 +243,10 @@
     type TaskDagNode,
   } from "@/domains/room/taskDag";
   import { useTaskDagViewport } from "@/domains/room/useTaskDagViewport";
+  import { openContextMenuFromEvent, openContextMenuFromKeyboard } from "@/services/contextMenu";
   import type { Member } from "@/services/roomApi";
   import type { Task, TaskStatus } from "@/services/taskApi";
+  import { useToastsStore } from "@/stores/toasts";
 
   const DAG_MARKER_KINDS = [
     "satisfied",
@@ -247,6 +260,7 @@
 
   const props = defineProps<{
     readonly?: boolean;
+    saving?: boolean;
     tasks: Task[];
     selectedTaskId?: string;
     members: Member[];
@@ -255,9 +269,16 @@
 
   const emit = defineEmits<{
     select: [taskId: string];
+    create: [];
+    addSubtask: [parentId: string];
+    edit: [task: Task];
+    delete: [task: Task];
+    updateStatus: [taskId: string, status: TaskStatus];
+    openSourceMessage: [seq: number];
   }>();
 
   const { t } = useI18n();
+  const toasts = useToastsStore();
   const displayMemberName = useMemberDisplayName();
   const markerScope = useId();
   const focusedNodeId = ref<string | null>(null);
@@ -530,6 +551,85 @@
     if (focusedNodeId.value === id) {
       focusedNodeId.value = null;
     }
+  }
+
+  function normalizeEventTargetElement(target: EventTarget | null): Element | null {
+    if (typeof Element !== "undefined" && target instanceof Element) {
+      return target;
+    }
+    if (typeof Node !== "undefined" && target instanceof Node) {
+      return target.parentElement;
+    }
+    return null;
+  }
+
+  function onGroupPointerDown(event: PointerEvent): void {
+    if (event.button === 0) {
+      event.stopPropagation();
+    }
+  }
+
+  function onNodePointerDownWithIsolation(node: TaskDagNode, event: PointerEvent): void {
+    if (event.button === 0) {
+      event.stopPropagation();
+    }
+    onNodePointerDown(node, event);
+  }
+
+  function buildDagTaskContextMenuOptions(task: Task) {
+    return {
+      ariaLabel: t("tasks.manage", { seq: task.seq }),
+      items: buildTaskContextMenuItems({
+        task,
+        readonly: Boolean(props.readonly),
+        saving: Boolean(props.saving),
+        translate: t,
+        onViewDetails: () => emit("select", task.id),
+        onUpdateStatus: (status) => emit("updateStatus", task.id, status),
+        onAddSubtask: () => emit("addSubtask", task.id),
+        onEdit: () => emit("edit", task),
+        onOpenSourceMessage: (seq) => emit("openSourceMessage", seq),
+        onCopyId: () =>
+          copyTaskId(task, (seq) => {
+            toasts.success({ key: "tasks.idCopied", params: { seq } });
+          }),
+        onDelete: () => emit("delete", task),
+      }),
+    };
+  }
+
+  function handleTaskContextMenu(task: Task, event: MouseEvent): void {
+    // Do not select the node or group on right-click; only "View details" changes selection.
+    openContextMenuFromEvent(event, buildDagTaskContextMenuOptions(task));
+  }
+
+  function handleTaskContextMenuKeydown(task: Task, event: KeyboardEvent): void {
+    openContextMenuFromKeyboard(event, buildDagTaskContextMenuOptions(task));
+  }
+
+  function handleCanvasContextMenu(event: MouseEvent): void {
+    const target = normalizeEventTargetElement(event.target);
+    if (target?.closest(".task-dag-node, .task-dag-group-header, .task-dag-controls")) {
+      return;
+    }
+    openContextMenuFromEvent(event, {
+      ariaLabel: resolveTaskActionText(t, "tasks.dagCanvasActions"),
+      targetEl: null,
+      items: buildTaskDagCanvasContextMenuItems({
+        readonly: Boolean(props.readonly),
+        saving: Boolean(props.saving),
+        hasRenderableDag: hasRenderableDag.value,
+        hasCustomPositions: hasCustomPositions.value,
+        canZoomIn: transform.value.scale < DAG_MAX_SCALE - 0.001,
+        canZoomOut: transform.value.scale > DAG_MIN_SCALE + 0.001,
+        translate: t,
+        onCreate: () => emit("create"),
+        onFitView: () => fitView(),
+        onResetLayout: () => resetLayout(),
+        onZoomIn: () => zoomBy(1.2),
+        onZoomOut: () => zoomBy(1 / 1.2),
+      }),
+    });
   }
 </script>
 

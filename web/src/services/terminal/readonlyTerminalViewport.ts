@@ -14,6 +14,7 @@ export type ReadonlyTerminalLike<TAddon extends FitAddonLike = FitAddonLike> = {
   write: (data: string | Uint8Array, callback?: () => void) => void;
   clear: () => void;
   reset: () => void;
+  getSelection?: () => string;
   dispose: () => void;
 };
 
@@ -43,6 +44,7 @@ export type ReadonlyTerminalViewport = {
   clear: () => void;
   reset: () => void;
   fit: () => void;
+  getSelection: () => string;
   pendingBytes: () => number;
   dispose: () => void;
 };
@@ -269,6 +271,17 @@ export function createReadonlyTerminalViewport<TAddon extends FitAddonLike = Fit
       drainWrites();
     },
     fit,
+    getSelection(): string {
+      if (disposed || typeof terminal.getSelection !== "function") {
+        return "";
+      }
+      try {
+        const value = terminal.getSelection();
+        return typeof value === "string" ? value : "";
+      } catch {
+        return "";
+      }
+    },
     pendingBytes() {
       return pending;
     },

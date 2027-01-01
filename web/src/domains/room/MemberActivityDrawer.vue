@@ -174,7 +174,12 @@
 
     <div class="member-activity-body" :class="{ 'is-activity-mode': protocol === 'events' }">
       <template v-if="protocol === 'events'">
-        <div ref="scrollViewport" class="activity-scroll-viewport" @scroll="handleViewportScroll">
+        <div
+          ref="scrollViewport"
+          class="activity-scroll-viewport"
+          @scroll="handleViewportScroll"
+          @contextmenu="handleActivityContextMenu"
+        >
           <div v-if="viewMode === 'activity'" class="activity-stream-list">
             <ActivityTurnBlock
               v-for="turn in turns"
@@ -209,7 +214,12 @@
         </button>
       </template>
 
-      <div v-else ref="terminalHost" class="member-activity-canvas" />
+      <div
+        v-else
+        ref="terminalHost"
+        class="member-activity-canvas"
+        @contextmenu="handleTerminalContextMenu"
+      />
 
       <div
         v-if="status === 'connecting'"
@@ -244,14 +254,22 @@
 </template>
 
 <script lang="ts">
-  const OUTSIDE_DISMISS_IGNORE_SELECTOR =
-    '.app-navigation, .sidebar-member-activity-button, [role="dialog"], [role="alertdialog"]';
+  import {
+    CONTEXT_MENU_HOST_SELECTOR,
+    isContextMenuDismissEvent,
+    isContextMenuOpen,
+  } from "@/services/contextMenu";
+
+  const OUTSIDE_DISMISS_IGNORE_SELECTOR = `.app-navigation, .sidebar-member-activity-button, [role="dialog"], [role="alertdialog"], ${CONTEXT_MENU_HOST_SELECTOR}`;
 
   export function shouldDismissActivityDrawerOnPointerDown(
     event: Pick<PointerEvent, "pointerType" | "button" | "target">,
     drawer: Pick<HTMLElement, "contains"> | null,
   ): boolean {
     if (!drawer) {
+      return false;
+    }
+    if (isContextMenuOpen() || isContextMenuDismissEvent(event as unknown as Event)) {
       return false;
     }
     if (event.pointerType === "mouse" && event.button !== 0) {
@@ -280,10 +298,19 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
+  import {
+    buildActivityStreamContextMenuItems,
+    buildRawLogContextMenuItems,
+    buildTerminalCanvasContextMenuItems,
+    resolveTerminalSelectionText,
+    safeCopyText,
+    snapshotSelectionWithinContainer,
+  } from "@/domains/room/activityDrawerContextMenu";
   import MemberIdentity from "@/domains/room/MemberIdentity.vue";
   import ActivityRawLogView from "@/domains/room/terminal/ActivityRawLogView.vue";
   import ActivityTurnBlock from "@/domains/room/terminal/ActivityTurnBlock.vue";
   import { isTimelineAtEnd, useTimelineStickyBottom } from "@/domains/room/useTimelineStickyBottom";
+  import { openContextMenuFromEvent } from "@/services/contextMenu";
   import {
     createReadonlyTerminalViewport,
     filterTurnItems,
@@ -291,6 +318,7 @@
     useMemberActivityDrawer,
   } from "@/services/memberTerminal";
   import type { AgentRuntime, Member } from "@/services/roomApi";
+  import { useToastsStore } from "@/stores/toasts";
 
   import "./member-activity.css";
 
@@ -340,6 +368,7 @@
   }>();
 
   const { t } = useI18n();
+  const toasts = useToastsStore();
   const drawerEl = ref<HTMLElement | null>(null);
   const terminalHost = ref<HTMLElement | null>(null);
   const scrollViewport = ref<HTMLElement | null>(null);
@@ -375,6 +404,7 @@
     reconnect,
     toggleFullscreen,
     fit,
+    getTerminalSelection,
   } = useMemberActivityDrawer(
     {
       open: () => props.open,
@@ -660,6 +690,75 @@
     stickyBottom.markPinned(true);
     isAtBottom.value = true;
     hasUnreadOutput.value = false;
+  }
+
+  async function copyWithToast(text: string): Promise<void> {
+    await safeCopyText(text, {
+      onSuccess: () => {
+        toasts.success({ key: "terminal.activity.copied" });
+      },
+      onError: () => {
+        toasts.error({ key: "notice.copyFailed" });
+      },
+    });
+  }
+
+  function getWindowSelection(): Selection | null {
+    if (typeof window === "undefined" || typeof window.getSelection !== "function") {
+      return null;
+    }
+    return window.getSelection();
+  }
+
+  function handleActivityContextMenu(event: MouseEvent): void {
+    const selectionText = snapshotSelectionWithinContainer(
+      getWindowSelection(),
+      scrollViewport.value,
+    );
+    const items =
+      viewMode.value === "activity"
+        ? buildActivityStreamContextMenuItems({
+            selectionText,
+            t,
+            onCopySelection: (text) => copyWithToast(text),
+            onExpandAll: expandAll,
+            onCollapseAll: collapseAll,
+            onSwitchToRaw: () => setViewMode("raw"),
+            onClearView: handleClear,
+          })
+        : buildRawLogContextMenuItems({
+            selectionText,
+            hasRawLog: Boolean(rawLogText.value),
+            t,
+            onCopySelection: (text) => copyWithToast(text),
+            onCopyAllLogs: () => copyWithToast(rawLogText.value),
+            onSwitchToActivity: () => setViewMode("activity"),
+            onClearView: handleClear,
+          });
+    openContextMenuFromEvent(event, {
+      targetEl: null,
+      ariaLabel: t("terminal.title", { name: props.member?.name ?? "" }),
+      items,
+    });
+  }
+
+  function handleTerminalContextMenu(event: MouseEvent): void {
+    const selectionText = resolveTerminalSelectionText({
+      getTerminalSelection,
+      getWindowSelection,
+      container: terminalHost.value,
+    });
+    const items = buildTerminalCanvasContextMenuItems({
+      selectionText,
+      t,
+      onCopySelection: (text) => copyWithToast(text),
+      onClearTerminal: handleClear,
+    });
+    openContextMenuFromEvent(event, {
+      targetEl: null,
+      ariaLabel: t("terminal.title", { name: props.member?.name ?? "" }),
+      items,
+    });
   }
 
   function handleMessageMember(): void {

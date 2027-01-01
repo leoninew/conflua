@@ -3,7 +3,7 @@
     <header class="ws-tab-bar">
       <div class="ws-tab-strip" role="tablist">
         <div
-          v-for="tab in workspace.tabs.value"
+          v-for="(tab, tabIndex) in workspace.tabs.value"
           :key="tab.key"
           class="ws-tab"
           :class="{ 'is-active': tab.key === workspace.activeTabKey.value }"
@@ -15,8 +15,8 @@
           tabindex="0"
           @click="workspace.selectTab(tab.key)"
           @auxclick.middle.prevent="workspace.closeTab(tab.key)"
-          @keydown.enter.prevent="workspace.selectTab(tab.key)"
-          @keydown.space.prevent="workspace.selectTab(tab.key)"
+          @contextmenu="onTabContextMenu($event, tab, tabIndex)"
+          @keydown="onTabKeydown($event, tab, tabIndex)"
         >
           <Eye
             v-if="tab.viewKind === 'preview'"
@@ -285,7 +285,13 @@
                 workspace.getRootBadgeLabel(activeTab.rootId, t('workspace.sidebar.rootMainBadge'))
               "
               :render-side-by-side="diffSideBySide"
+              :modified-exists="activeTab.diffData.modifiedExists"
+              :can-quote-to-chat="canQuoteToChat"
+              :can-open-external-ide="canOpenExternalIdeForTab(activeTab)"
+              :external-ide-label="externalIdeLabel"
               @hunk-change="onHunkChange"
+              @quote-location="emit('quote-path', $event)"
+              @open-external-at-line="emitOpenExternalAtLine(activeTab, $event)"
             />
           </template>
         </template>
@@ -375,7 +381,15 @@
             :path="activeTab.path"
             :room-id="workspace.roomId.value"
             :root-id="activeTab.rootId"
+            :can-view-source="!activeTab.error"
+            :can-refresh="!activeTab.loading"
+            :can-open-local-actions="effectiveCanOpenLocalActions"
+            :external-ide-label="externalIdeLabel"
             @navigate-link="onMarkdownLinkNavigate"
+            @preview-image="emit('preview-image', $event)"
+            @view-source="workspace.openMarkdownSource(activeTab)"
+            @refresh="workspace.refreshTab(activeTab.key)"
+            @open-external="emitOpenExternal(activeTab)"
           />
 
           <WorkspaceMonacoEditor
@@ -386,6 +400,11 @@
             :path="activeTab.path"
             :line="activeTab.target?.line"
             :column="activeTab.target?.column"
+            :can-quote-to-chat="canQuoteToChat"
+            :can-open-external-ide="canOpenExternalIdeForTab(activeTab)"
+            :external-ide-label="externalIdeLabel"
+            @quote-location="emit('quote-path', $event)"
+            @open-external-at-line="emitOpenExternalAtLine(activeTab, $event)"
           />
         </template>
       </div>
@@ -451,6 +470,7 @@
   } from "@lucide/vue";
   import { computed, ref, watch } from "vue";
 
+  import { openContextMenuFromEvent, openContextMenuFromKeyboard } from "@/services/contextMenu";
   import { buildWorkspaceRawUrl } from "@/services/workspaceFilesApi";
   import { isWorkspaceFileNotFoundError } from "./resolveWorkspaceFileLink";
   import type {
@@ -458,6 +478,12 @@
     WorkspaceMultiRootStore,
     WorkspaceTab,
   } from "./useWorkspaceMultiRoot";
+  import {
+    buildWorkspaceTabContextMenuItems,
+    copyWorkspaceText,
+    workspaceNormalizedPath,
+    type WorkspaceLocalTargetPayload,
+  } from "./workspaceContextMenu";
   import WorkspaceDiffView from "./WorkspaceDiffView.vue";
   import { useWorkspaceText } from "./workspaceI18n";
   import WorkspaceMarkdownView from "./WorkspaceMarkdownView.vue";
@@ -478,17 +504,28 @@
     defineProps<{
       workspace: WorkspaceMultiRootStore;
       showExternalIdeButton?: boolean;
+      canOpenLocalActions?: boolean;
+      canQuoteToChat?: boolean;
       externalIdeLabel?: string;
     }>(),
     {
       showExternalIdeButton: false,
+      canOpenLocalActions: undefined,
+      canQuoteToChat: true,
       externalIdeLabel: "",
     },
   );
 
   const emit = defineEmits<{
     (e: "open-external", payload: WorkspaceExternalOpenPayload): void;
+    (e: "open-explorer", payload: WorkspaceLocalTargetPayload): void;
+    (e: "quote-path", path: string): void;
+    (e: "preview-image", payload: { src: string; alt: string }): void;
   }>();
+
+  const effectiveCanOpenLocalActions = computed(
+    () => props.canOpenLocalActions ?? props.showExternalIdeButton,
+  );
 
   const t = useWorkspaceText();
   const diffSideBySide = ref(true);
@@ -611,6 +648,14 @@
     imageNaturalSize.value = null;
   }
 
+  function canOpenExternalIdeForTab(tab: WorkspaceTab): boolean {
+    return (
+      effectiveCanOpenLocalActions.value &&
+      !tab.error &&
+      !(tab.viewKind === "diff" && tab.diffData?.modifiedExists === false)
+    );
+  }
+
   function emitOpenExternal(tab: WorkspaceTab): void {
     const payload = props.workspace.buildExternalOpenPayload(tab);
     if (tab.viewKind === "diff" && tab.diffData && !tab.diffData.modifiedExists) {
@@ -622,6 +667,75 @@
       return;
     }
     emit("open-external", payload);
+  }
+
+  function emitOpenExternalAtLine(
+    tab: WorkspaceTab,
+    target: { line: number; column: number },
+  ): void {
+    if (!canOpenExternalIdeForTab(tab)) {
+      return;
+    }
+    const payload = props.workspace.buildExternalOpenPayload(tab);
+    emit("open-external", {
+      ...payload,
+      line: target.line,
+      column: target.column,
+    });
+  }
+
+  function emitRevealInExplorer(tab: WorkspaceTab): void {
+    if (tab.viewKind === "diff" && tab.diffData?.modifiedExists === false) {
+      return;
+    }
+    const payload = props.workspace.buildExternalOpenPayload(tab);
+    emit("open-explorer", {
+      rootId: payload.rootId,
+      channelId: payload.channelId,
+      relativePath: payload.path,
+    });
+  }
+
+  function buildTabContextMenuOptions(tab: WorkspaceTab, tabIndex: number) {
+    return {
+      ariaLabel: tabLabel(tab),
+      items: buildWorkspaceTabContextMenuItems({
+        tab,
+        tabIndex,
+        tabCount: props.workspace.tabs.value.length,
+        canQuoteToChat: props.canQuoteToChat,
+        canOpenLocalActions: effectiveCanOpenLocalActions.value,
+        externalIdeLabel: props.externalIdeLabel,
+        translate: t,
+        onClose: () => props.workspace.closeTab(tab.key),
+        onCloseOthers: () => props.workspace.closeOtherTabs(tab.key),
+        onCloseRight: () => props.workspace.closeTabsToRight(tab.key),
+        onCloseAll: () => props.workspace.closeAllTabs(),
+        onRefresh: () => props.workspace.refreshTab(tab.key),
+        onViewSource: () => props.workspace.openMarkdownSource(tab),
+        onOpenPreview: () => props.workspace.openMarkdownPreview(tab),
+        onViewSourceFile: () =>
+          props.workspace.openFile(tab.rootId, tab.path, { viewKind: "source" }),
+        onCopyRelativePath: () => copyWorkspaceText(workspaceNormalizedPath(tab.path)),
+        onQuotePath: () => emit("quote-path", workspaceNormalizedPath(tab.path)),
+        onOpenExternalIde: () => emitOpenExternal(tab),
+        onRevealInExplorer: () => emitRevealInExplorer(tab),
+      }),
+    };
+  }
+
+  function onTabContextMenu(event: MouseEvent, tab: WorkspaceTab, tabIndex: number): void {
+    // Do not call selectTab here so right-clicking an inactive tab preserves the active tab.
+    openContextMenuFromEvent(event, buildTabContextMenuOptions(tab, tabIndex));
+  }
+
+  function onTabKeydown(event: KeyboardEvent, tab: WorkspaceTab, tabIndex: number): void {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      props.workspace.selectTab(tab.key);
+      return;
+    }
+    openContextMenuFromKeyboard(event, buildTabContextMenuOptions(tab, tabIndex));
   }
 
   function onMarkdownLinkNavigate(href: string): void {

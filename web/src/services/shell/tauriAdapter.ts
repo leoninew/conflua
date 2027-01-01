@@ -5,6 +5,7 @@ import type {
   DesktopShellBridge,
   DesktopUpdateRemoteGatewayInput,
   DesktopWorkspaceEditorInput,
+  DesktopWorkspaceTargetOptions,
 } from "@/services/shell/desktopBridge";
 import { getTauriUpdaterMode, hasTauriInternals, isTauriShell } from "@/services/shell/shellKind";
 import {
@@ -229,6 +230,22 @@ export async function syncTauriShellLanguage(locale: string): Promise<boolean> {
   }
 }
 
+function buildWorkspaceActionArgs(
+  roomId: string,
+  channelId?: string | null,
+  options?: DesktopWorkspaceTargetOptions,
+): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    roomId,
+    channelId: channelId ?? null,
+  };
+  if (options) {
+    args.rootId = options.rootId ?? null;
+    args.relativePath = options.relativePath ?? null;
+  }
+  return args;
+}
+
 const tauriDesktopBridge: DesktopShellBridge = {
   // Exit flow
   async confirm_exit(closeSessions: boolean) {
@@ -362,17 +379,25 @@ const tauriDesktopBridge: DesktopShellBridge = {
   },
 
   // Local workspace actions
-  open_workspace_in_explorer(roomId: string, channelId?: string | null) {
-    return invokeTauri("desktop_open_workspace_explorer", {
-      roomId,
-      channelId: channelId ?? null,
-    });
+  open_workspace_in_explorer(
+    roomId: string,
+    channelId?: string | null,
+    options?: DesktopWorkspaceTargetOptions,
+  ) {
+    return invokeTauri(
+      "desktop_open_workspace_explorer",
+      buildWorkspaceActionArgs(roomId, channelId, options),
+    );
   },
-  open_workspace_in_terminal(roomId: string, channelId?: string | null) {
-    return invokeTauri("desktop_open_workspace_terminal", {
-      roomId,
-      channelId: channelId ?? null,
-    });
+  open_workspace_in_terminal(
+    roomId: string,
+    channelId?: string | null,
+    options?: DesktopWorkspaceTargetOptions,
+  ) {
+    return invokeTauri(
+      "desktop_open_workspace_terminal",
+      buildWorkspaceActionArgs(roomId, channelId, options),
+    );
   },
   open_workspace_in_editor(payload: DesktopWorkspaceEditorInput) {
     return invokeTauri("desktop_open_workspace_editor", {

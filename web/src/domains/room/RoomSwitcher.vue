@@ -50,6 +50,7 @@
                 'is-current': activeRoomId === room.id,
                 'is-menu-open': openMenuRoomId === room.id,
               }"
+              @contextmenu="handleTabContextMenu($event, room)"
             >
               <button
                 type="button"
@@ -101,43 +102,24 @@
                     :collision-padding="12"
                     @close-auto-focus="handleMenuCloseAutoFocus"
                   >
-                    <DropdownMenuItem
-                      v-if="roomHasUnread(room.id)"
-                      class="room-menu-action"
-                      @select="handleMarkRoomRead(room)"
+                    <template
+                      v-for="(entry, entryIndex) in tabMenuEntries(room)"
+                      :key="entry.kind === 'separator' ? `sep-${entryIndex}` : entry.key"
                     >
-                      <AppIcon name="check-check" />{{ t("navigation.markRoomRead") }}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem class="room-menu-action" @select="handleEditRoom(room)">
-                      <AppIcon name="edit" />{{ t("navigation.edit") }}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      class="room-menu-action"
-                      :disabled="!canCollapseTab(room.id)"
-                      @select="handleCollapseRoom(room)"
-                    >
-                      <AppIcon name="chevrons-down-up" />{{ t("navigation.collapse") }}
-                    </DropdownMenuItem>
-                    <template v-if="canOpenLocalWorkspace && Boolean(room.workspacePath)">
+                      <DropdownMenuSeparator
+                        v-if="entry.kind === 'separator'"
+                        class="context-menu-separator"
+                      />
                       <DropdownMenuItem
+                        v-else
                         class="room-menu-action"
-                        @select="handleOpenRoomExplorer(room)"
+                        :class="{ 'room-menu-danger': entry.tone === 'destructive' }"
+                        :disabled="entry.disabled"
+                        @select="runRoomAction(entry.key, room)"
                       >
-                        <AppIcon name="folder-open" />{{ t("desktopShell.openInExplorer") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action"
-                        @select="handleOpenRoomTerminal(room)"
-                      >
-                        <AppIcon name="terminal" />{{ t("desktopShell.openInTerminal") }}
+                        <AppIcon :name="entry.icon" />{{ t(entry.labelKey) }}
                       </DropdownMenuItem>
                     </template>
-                    <DropdownMenuItem
-                      class="room-menu-action room-menu-danger"
-                      @select="handleDeleteRoom(room)"
-                    >
-                      <AppIcon name="trash" />{{ t("common.delete") }}
-                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenuPortal>
               </DropdownMenuRoot>
@@ -204,6 +186,7 @@
     @mark-all-read="handleMarkAllRead"
     @open-explorer="handleOpenRoomExplorer"
     @open-terminal="handleOpenRoomTerminal"
+    @open-editor="handleOpenRoomEditor"
     @move="moveRoom"
   />
 
@@ -233,6 +216,7 @@
     DropdownMenuItem,
     DropdownMenuPortal,
     DropdownMenuRoot,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
   } from "reka-ui";
   import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -246,6 +230,12 @@
   import { projectDisplayPath } from "@/domains/room/projectDisplay";
   import RoomDeleteDialog from "@/domains/room/RoomDeleteDialog.vue";
   import RoomOverviewDialog from "@/domains/room/RoomOverviewDialog.vue";
+  import {
+    buildRoomActions,
+    buildRoomContextMenuItems,
+    type RoomActionKey,
+    type RoomMenuEntry,
+  } from "@/domains/room/roomActions";
   import RoomSetupDialog from "@/domains/room/RoomSetupDialog.vue";
   import {
     canCollapseRoom,
@@ -259,8 +249,10 @@
     scrollActiveRoomTabIntoView,
   } from "@/domains/room/roomTabNavigation";
   import { useRoomCrud } from "@/domains/room/useRoomCrud";
+  import { onContextMenuOpen, openContextMenuFromEvent } from "@/services/contextMenu";
   import {
     canOpenLocalDesktopWorkspace,
+    openWorkspaceInEditor,
     openWorkspaceInExplorer,
     openWorkspaceInTerminal,
     type DesktopWorkspaceOpenResult,
@@ -469,6 +461,10 @@
       toasts.error({ key: "desktopShell.openTerminalUnavailable" });
       return;
     }
+    if (result.status === "unsupported" && result.code === "editor_unavailable") {
+      toasts.error({ key: "externalEditor.unavailable" });
+      return;
+    }
     toasts.error({ key: "desktopShell.openFailed" });
   }
 
@@ -490,6 +486,65 @@
 
   function handleOpenRoomTerminal(room: Room): void {
     void openRoomWorkspace(room, openWorkspaceInTerminal);
+  }
+
+  function handleOpenRoomEditor(room: Room): void {
+    void openRoomWorkspace(room, (roomId) => openWorkspaceInEditor({ roomId, channelId: null }));
+  }
+
+  function tabActionParams(room: Room) {
+    return {
+      room,
+      hasUnread: roomHasUnread(room.id),
+      canOpenWorkspace: canOpenLocalWorkspace.value,
+      collapsed: false,
+      canCollapse: canCollapseTab(room.id),
+      showCollapseAction: true,
+    };
+  }
+
+  function tabMenuEntries(room: Room): RoomMenuEntry[] {
+    return buildRoomActions(tabActionParams(room));
+  }
+
+  function runRoomAction(actionKey: RoomActionKey, room: Room): void {
+    switch (actionKey) {
+      case "markRead":
+        handleMarkRoomRead(room);
+        return;
+      case "edit":
+        handleEditRoom(room);
+        return;
+      case "collapse":
+        handleCollapseRoom(room);
+        return;
+      case "uncollapse":
+        handleUncollapseRoom(room);
+        return;
+      case "openExplorer":
+        handleOpenRoomExplorer(room);
+        return;
+      case "openTerminal":
+        handleOpenRoomTerminal(room);
+        return;
+      case "openEditor":
+        handleOpenRoomEditor(room);
+        return;
+      case "delete":
+        handleDeleteRoom(room);
+        return;
+    }
+  }
+
+  function handleTabContextMenu(event: MouseEvent, room: Room): void {
+    openContextMenuFromEvent(event, {
+      ariaLabel: t("navigation.manageRoom", { name: room.name }),
+      items: buildRoomContextMenuItems({
+        ...tabActionParams(room),
+        t,
+        onAction: (key) => runRoomAction(key, room),
+      }),
+    });
   }
 
   function handleTabsWheel(event: WheelEvent): void {
@@ -553,12 +608,19 @@
     },
   );
 
+  let stopContextMenuOpen: (() => void) | undefined;
+
   onMounted(() => {
     mobileQuery?.addEventListener("change", syncViewport);
+    stopContextMenuOpen = onContextMenuOpen(() => {
+      openMenuRoomId.value = undefined;
+    });
     void load();
   });
   onBeforeUnmount(() => {
     mobileQuery?.removeEventListener("change", syncViewport);
+    stopContextMenuOpen?.();
+    stopContextMenuOpen = undefined;
   });
 </script>
 

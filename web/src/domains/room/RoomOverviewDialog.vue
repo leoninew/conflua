@@ -89,6 +89,7 @@
             @delete="openDeleteFromOverview(room)"
             @open-explorer="openExplorerFromOverview(room)"
             @open-terminal="openTerminalFromOverview(room)"
+            @open-editor="openEditorFromOverview(room)"
             @move="(delta) => handleMoveRoom(room.id, delta)"
           />
         </VueDraggable>
@@ -119,6 +120,7 @@
             @delete="openDeleteFromOverview(room)"
             @open-explorer="openExplorerFromOverview(room)"
             @open-terminal="openTerminalFromOverview(room)"
+            @open-editor="openEditorFromOverview(room)"
           />
         </ul>
       </div>
@@ -151,7 +153,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, nextTick, ref, useId, watch } from "vue";
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
   import { VueDraggable } from "vue-draggable-plus";
   import { useI18n } from "vue-i18n";
 
@@ -172,6 +174,7 @@
     normalizeEffectiveCollapsedRoomIds,
     resolveMobilePickerRooms,
   } from "@/domains/room/roomTabCollapse";
+  import { onContextMenuOpen } from "@/services/contextMenu";
   import type { Room } from "@/services/roomApi";
 
   const props = defineProps<{
@@ -199,6 +202,7 @@
     markAllRead: [];
     openExplorer: [room: Room];
     openTerminal: [room: Room];
+    openEditor: [room: Room];
     move: [roomId: string, delta: -1 | 1];
   }>();
 
@@ -577,6 +581,27 @@
     emit("update:open", false);
     emit("openTerminal", room);
   }
+
+  function openEditorFromOverview(room: Room): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
+    emit("update:open", false);
+    emit("openEditor", room);
+  }
+
+  let stopContextMenuOpen: (() => void) | undefined;
+
+  onMounted(() => {
+    stopContextMenuOpen = onContextMenuOpen(() => {
+      openMenuRoomId.value = undefined;
+      sortMenuOpen.value = false;
+    });
+  });
+
+  onBeforeUnmount(() => {
+    stopContextMenuOpen?.();
+    stopContextMenuOpen = undefined;
+  });
 
   defineExpose({
     highlightedIndex,

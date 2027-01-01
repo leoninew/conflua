@@ -33,6 +33,7 @@
         "
         :aria-pressed="selectedMemberId === humanMember.id"
         @pointerdown="recordOpenMenuPointerDown($event, memberNodeKey(humanMember.id))"
+        @contextmenu="handleHumanContextMenu($event, humanMember)"
         @click="selectHumanMember(humanMember)"
         @keydown.enter.self.prevent="selectHumanMember(humanMember)"
         @keydown.space.self.prevent="selectHumanMember(humanMember)"
@@ -78,18 +79,22 @@
                   :collision-padding="12"
                   @close-auto-focus="handleMenuCloseAutoFocus"
                 >
-                  <DropdownMenuItem
-                    class="room-menu-action"
-                    @select="handleViewMemberDetails(humanMember)"
+                  <template
+                    v-for="(entry, entryIndex) in humanMenuEntries"
+                    :key="entry.kind === 'separator' ? `sep-${entryIndex}` : entry.key"
                   >
-                    <AppIcon name="info" />{{ t("timeline.view") }}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    class="room-menu-action"
-                    @select="handleFilterMemberMessages(humanMember)"
-                  >
-                    <AppIcon name="search" />{{ t("sidebar.filterMessages") }}
-                  </DropdownMenuItem>
+                    <DropdownMenuSeparator
+                      v-if="entry.kind === 'separator'"
+                      class="context-menu-separator"
+                    />
+                    <DropdownMenuItem
+                      v-else
+                      class="room-menu-action"
+                      @select="runHumanMemberAction(entry.key, humanMember)"
+                    >
+                      <AppIcon :name="entry.icon" />{{ t(entry.labelKey) }}
+                    </DropdownMenuItem>
+                  </template>
                 </DropdownMenuContent>
               </DropdownMenuPortal>
             </DropdownMenuRoot>
@@ -127,6 +132,7 @@
             }"
             :aria-label="treeItemAriaLabel(item.value)"
             @pointerdown="recordOpenMenuPointerDown($event, item._id)"
+            @contextmenu="handleTreeItemContextMenu($event, item.value)"
             @select.prevent="selectTreeNode(item.value)"
             @toggle="handleTreeToggle"
             @dragstart="handleDragStart($event, item.value)"
@@ -201,68 +207,24 @@
                         :collision-padding="12"
                         @close-auto-focus="handleMenuCloseAutoFocus"
                       >
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          @select="
-                            handleViewGroupDetails(
-                              item.value.kind === 'root' ? null : item.value.group,
-                            )
-                          "
+                        <template
+                          v-for="(entry, entryIndex) in groupMenuEntries(item.value)"
+                          :key="entry.kind === 'separator' ? `sep-${entryIndex}` : entry.key"
                         >
-                          <AppIcon name="info" />{{ t("timeline.view") }}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          v-if="item.value.kind === 'group'"
-                          class="room-menu-action"
-                          @select="handleMessageGroup(item.value.group)"
-                        >
-                          <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          :disabled="busy"
-                          @select="addToFolder(item.value)"
-                        >
-                          <AppIcon name="plus" />{{ t("sidebar.addMember") }}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          :disabled="
-                            busy ||
-                            batchClosingSessions ||
-                            folderClosableSessionMembers(item.value).length === 0
-                          "
-                          @select="closeFolderSessions(item.value)"
-                        >
-                          <AppSpinner v-if="batchClosingSessions" />
-                          <AppIcon v-else name="power" />
-                          <span>{{ folderCloseSessionsLabel }}</span>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          :disabled="
-                            busy || batchResuming || folderResumableMembers(item.value).length === 0
-                          "
-                          @select="resumeFolder(item.value)"
-                        >
-                          <AppSpinner v-if="batchResuming" />
-                          <AppIcon v-else name="refresh" />
-                          <span>{{ folderResumeLabel }}</span>
-                        </DropdownMenuItem>
-                        <template v-if="item.value.kind === 'group'">
+                          <DropdownMenuSeparator
+                            v-if="entry.kind === 'separator'"
+                            class="context-menu-separator"
+                          />
                           <DropdownMenuItem
+                            v-else
                             class="room-menu-action"
-                            :disabled="busy"
-                            @select="$emit('editGroup', item.value.group)"
+                            :class="{ 'room-menu-danger': entry.tone === 'destructive' }"
+                            :disabled="entry.disabled"
+                            @select="runGroupAction(entry.key, item.value)"
                           >
-                            <AppIcon name="edit" />{{ t("groups.edit") }}
-                          </DropdownMenuItem>
-                          <DropdownMenuItem
-                            class="room-menu-action room-menu-danger"
-                            :disabled="busy"
-                            @select="$emit('deleteGroup', item.value.group)"
-                          >
-                            <AppIcon name="trash" />{{ t("common.delete") }}
+                            <AppSpinner v-if="entry.loading" />
+                            <AppIcon v-else :name="entry.icon" />
+                            <span>{{ t(entry.labelKey) }}</span>
                           </DropdownMenuItem>
                         </template>
                       </DropdownMenuContent>
@@ -351,48 +313,26 @@
                         :collision-padding="12"
                         @close-auto-focus="handleMenuCloseAutoFocus"
                       >
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          @select="handleViewMemberDetails(item.value.member)"
+                        <template
+                          v-for="(entry, entryIndex) in memberView(item.value.member).menuEntries"
+                          :key="entry.kind === 'separator' ? `sep-${entryIndex}` : entry.key"
                         >
-                          <AppIcon name="info" />{{ t("timeline.view") }}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          @select="handleMessageMember(item.value.member)"
-                        >
-                          <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          v-for="action in memberView(item.value.member).primaryActions"
-                          :key="action.key"
-                          class="room-menu-action"
-                          :class="{ 'room-menu-danger': action.tone === 'destructive' }"
-                          :disabled="action.disabled"
-                          @select="action.onClick"
-                        >
-                          <AppSpinner v-if="action.loading" />
-                          <AppIcon v-else :name="action.icon" />
-                          <span>{{ action.label }}</span>
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          @select="handleFilterMemberMessages(item.value.member)"
-                        >
-                          <AppIcon name="search" />{{ t("sidebar.filterMessages") }}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          v-for="action in memberView(item.value.member).secondaryActions"
-                          :key="action.key"
-                          class="room-menu-action"
-                          :class="{ 'room-menu-danger': action.tone === 'destructive' }"
-                          :disabled="action.disabled"
-                          @select="action.onClick"
-                        >
-                          <AppSpinner v-if="action.loading" />
-                          <AppIcon v-else :name="action.icon" />
-                          <span>{{ action.label }}</span>
-                        </DropdownMenuItem>
+                          <DropdownMenuSeparator
+                            v-if="entry.kind === 'separator'"
+                            class="context-menu-separator"
+                          />
+                          <DropdownMenuItem
+                            v-else
+                            class="room-menu-action"
+                            :class="{ 'room-menu-danger': entry.tone === 'destructive' }"
+                            :disabled="entry.disabled"
+                            @select="runAgentMemberAction(entry.key, item.value.member)"
+                          >
+                            <AppSpinner v-if="entry.loading" />
+                            <AppIcon v-else :name="entry.icon" />
+                            <span>{{ t(entry.labelKey) }}</span>
+                          </DropdownMenuItem>
+                        </template>
                       </DropdownMenuContent>
                     </DropdownMenuPortal>
                   </DropdownMenuRoot>
@@ -407,13 +347,14 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, ref, watch } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import {
     DropdownMenuContent,
     DropdownMenuItem,
     DropdownMenuPortal,
     DropdownMenuRoot,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
     TooltipProvider,
     TooltipRoot,
@@ -431,9 +372,15 @@
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { memberMarkerIcon, type MemberMarkerIcon } from "@/domains/room/memberSessionName";
   import {
-    buildMemberRowActions,
+    buildAgentMemberMenuActions,
+    buildGroupMenuActions,
+    buildHumanMemberMenuActions,
+    buildSidebarContextMenuItems,
     resolveMemberStatusView,
-    type MemberRowActionKey,
+    type GroupMenuActionKey,
+    type GroupMenuEntry,
+    type MemberMenuActionKey,
+    type MemberMenuEntry,
     type MemberStatusView,
   } from "@/domains/room/memberSidebarAction";
   import { isExternalMember, isUnboundAgentMember } from "@/domains/room/memberStatusHint";
@@ -455,10 +402,14 @@
   } from "@/domains/room/memberTree";
   import { isResumableMember } from "@/domains/room/useMemberResume";
   import { isClosableSessionMember } from "@/domains/room/useMemberSessionClose";
+  import { onContextMenuOpen, openContextMenuFromEvent } from "@/services/contextMenu";
   import type { AgentRuntime, Member, MemberGroup, RoomSnapshot } from "@/services/roomApi";
   import { isAgentRuntime } from "@/services/runtimeRegistry";
+  import { useToastsStore } from "@/stores/toasts";
+  import { copyText } from "@/utils/clipboard";
 
   const { t } = useI18n();
+  const toasts = useToastsStore();
   const displayMemberName = useMemberDisplayName();
   const props = defineProps<{
     readonly?: boolean;
@@ -702,17 +653,69 @@
     emit("select", node.member.id);
   }
 
-  type MemberRowAction = {
-    key: MemberRowActionKey;
-    icon: "activity" | "stop" | "edit" | "refresh" | "power" | "trash" | "external-link" | "plug";
-    buttonClass: string;
-    tone?: "primary" | "destructive";
-    label: string;
-    ariaLabel: string;
-    disabled: boolean;
-    loading?: boolean;
-    onClick: () => void;
-  };
+  const humanMenuEntries = computed(() => buildHumanMemberMenuActions());
+
+  async function handleCopySessionId(member: Member): Promise<void> {
+    const sessionId = member.sessionId?.trim();
+    if (!sessionId) {
+      return;
+    }
+    skipMenuCloseAutoFocus = true;
+    try {
+      await copyText(sessionId);
+      toasts.success({ key: "sidebar.sessionIdCopied" });
+    } catch {
+      toasts.error({ key: "notice.codexIdCopyFailed" });
+    }
+  }
+
+  function runHumanMemberAction(key: MemberMenuActionKey, member: Member): void {
+    if (key === "viewDetails") {
+      handleViewMemberDetails(member);
+      return;
+    }
+    if (key === "filterMessages") {
+      handleFilterMemberMessages(member);
+    }
+  }
+
+  function runAgentMemberAction(key: MemberMenuActionKey, member: Member): void {
+    switch (key) {
+      case "viewDetails":
+        handleViewMemberDetails(member);
+        return;
+      case "sendMessage":
+        handleMessageMember(member);
+        return;
+      case "filterMessages":
+        handleFilterMemberMessages(member);
+        return;
+      case "copySessionId":
+        void handleCopySessionId(member);
+        return;
+      case "activity":
+        emit("openActivity", member);
+        return;
+      case "interrupt":
+        emit("interrupt", member);
+        return;
+      case "toggleHostingMode":
+        emit("toggleHostingMode", member);
+        return;
+      case "edit":
+        emit("editMember", member);
+        return;
+      case "resume":
+        emit("resume", member);
+        return;
+      case "closeSession":
+        emit("closeSession", member);
+        return;
+      case "delete":
+        emit("deleteMember", member);
+        return;
+    }
+  }
 
   function memberStatus(member: Member): MemberStatusView {
     const view = resolveMemberStatusView(
@@ -736,48 +739,14 @@
       : t("member.externalLastSeenNever");
   }
 
-  function triggerMemberRowAction(key: MemberRowActionKey, member: Member): void {
-    switch (key) {
-      case "activity":
-        emit("openActivity", member);
-        return;
-      case "interrupt":
-        emit("interrupt", member);
-        return;
-      case "toggleHostingMode":
-        emit("toggleHostingMode", member);
-        return;
-      case "edit":
-        emit("editMember", member);
-        return;
-      case "resume":
-        emit("resume", member);
-        return;
-      case "closeSession":
-        emit("closeSession", member);
-        return;
-      case "delete":
-        emit("deleteMember", member);
-    }
-  }
-
-  function memberRowActions(member: Member): MemberRowAction[] {
-    return buildMemberRowActions(member, {
+  function agentMenuEntries(member: Member): MemberMenuEntry[] {
+    return buildAgentMemberMenuActions(member, {
+      readonly: props.readonly,
       busy: props.busy,
       resumingMemberIds: props.resumingMemberIds,
       interruptingMemberIds: props.interruptingMemberIds,
       closingSessionMemberIds: props.closingSessionMemberIds,
-    }).map((action) => ({
-      key: action.key,
-      icon: action.icon,
-      buttonClass: action.buttonClass,
-      tone: action.tone,
-      label: t(action.labelKey),
-      ariaLabel: t(action.ariaLabelKey, { name: member.name }),
-      disabled: action.disabled,
-      loading: action.loading,
-      onClick: () => triggerMemberRowAction(action.key, member),
-    }));
+    });
   }
 
   type ComputedMemberRowView = {
@@ -789,8 +758,7 @@
     status: MemberStatusView;
     statusLabel: string;
     statusTitle: string | undefined;
-    primaryActions: MemberRowAction[];
-    secondaryActions: MemberRowAction[];
+    menuEntries: MemberMenuEntry[];
   };
 
   const sessionsById = computed(
@@ -805,16 +773,6 @@
         ? member.activitySource
         : undefined;
     const status = memberStatus(member);
-    const actions = !props.readonly && member.kind === "agent" ? memberRowActions(member) : [];
-    const primaryActions: MemberRowAction[] = [];
-    const secondaryActions: MemberRowAction[] = [];
-    for (const action of actions) {
-      if (action.key === "activity") {
-        primaryActions.push(action);
-      } else {
-        secondaryActions.push(action);
-      }
-    }
     return {
       displayName: displayMemberName(member, member.id),
       runtime,
@@ -824,8 +782,7 @@
       status,
       statusLabel: t(status.labelKey),
       statusTitle: memberStatusTitle(member),
-      primaryActions,
-      secondaryActions,
+      menuEntries: agentMenuEntries(member),
     };
   }
 
@@ -851,10 +808,6 @@
     return collectFolderMembers(node).filter(isClosableSessionMember);
   }
 
-  const folderCloseSessionsLabel = computed(() =>
-    props.batchClosingSessions ? t("sidebar.closingSessions") : t("sidebar.closeAllSessions"),
-  );
-
   function closeFolderSessions(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): void {
     const members = folderClosableSessionMembers(node);
     if (!members.length) {
@@ -869,10 +822,6 @@
     return collectFolderMembers(node).filter(isResumableMember);
   }
 
-  const folderResumeLabel = computed(() =>
-    props.batchResuming ? t("sidebar.resumingMembers") : t("sidebar.resumeOfflineMembers"),
-  );
-
   function resumeFolder(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): void {
     const members = folderResumableMembers(node);
     if (!members.length) {
@@ -880,6 +829,101 @@
     }
     emit("resumeMembers", members);
   }
+
+  function groupMenuEntries(
+    node: Extract<PanelTreeNode, { kind: "root" | "group" }>,
+  ): GroupMenuEntry[] {
+    return buildGroupMenuActions({
+      kind: node.kind,
+      readonly: props.readonly,
+      busy: props.busy,
+      batchClosingSessions: props.batchClosingSessions,
+      batchResuming: props.batchResuming,
+      closableCount: folderClosableSessionMembers(node).length,
+      resumableCount: folderResumableMembers(node).length,
+    });
+  }
+
+  function runGroupAction(
+    key: GroupMenuActionKey,
+    node: Extract<PanelTreeNode, { kind: "root" | "group" }>,
+  ): void {
+    switch (key) {
+      case "viewDetails":
+        handleViewGroupDetails(node.kind === "root" ? null : node.group);
+        return;
+      case "sendMessage":
+        if (node.kind === "group") {
+          handleMessageGroup(node.group);
+        }
+        return;
+      case "addMember":
+        addToFolder(node);
+        return;
+      case "closeSessions":
+        closeFolderSessions(node);
+        return;
+      case "resumeMembers":
+        resumeFolder(node);
+        return;
+      case "editGroup":
+        if (node.kind === "group") {
+          emit("editGroup", node.group);
+        }
+        return;
+      case "deleteGroup":
+        if (node.kind === "group") {
+          emit("deleteGroup", node.group);
+        }
+        return;
+    }
+  }
+
+  function handleHumanContextMenu(event: MouseEvent, member: Member): void {
+    openContextMenuFromEvent(event, {
+      ariaLabel: t("sidebar.manageMember", { name: displayMemberName(member, member.id) }),
+      items: buildSidebarContextMenuItems(humanMenuEntries.value, t, (key) =>
+        runHumanMemberAction(key, member),
+      ),
+    });
+  }
+
+  function handleTreeItemContextMenu(event: MouseEvent, node: PanelTreeNode): void {
+    if (node.kind === "member") {
+      const entries =
+        node.member.kind === "human" ? humanMenuEntries.value : memberView(node.member).menuEntries;
+      openContextMenuFromEvent(event, {
+        ariaLabel: t("sidebar.manageMember", {
+          name: displayMemberName(node.member, node.member.id),
+        }),
+        items: buildSidebarContextMenuItems(entries, t, (key) =>
+          node.member.kind === "human"
+            ? runHumanMemberAction(key, node.member)
+            : runAgentMemberAction(key, node.member),
+        ),
+      });
+      return;
+    }
+    const entries = groupMenuEntries(node);
+    openContextMenuFromEvent(event, {
+      ariaLabel: t("sidebar.manageGroup", { name: folderLabel(node) }),
+      items: buildSidebarContextMenuItems(entries, t, (key) => runGroupAction(key, node)),
+    });
+  }
+
+  let stopContextMenuOpen: (() => void) | undefined;
+
+  onMounted(() => {
+    stopContextMenuOpen = onContextMenuOpen(() => {
+      openMenuKey.value = null;
+      closedOnPointerDownKey = null;
+    });
+  });
+
+  onBeforeUnmount(() => {
+    stopContextMenuOpen?.();
+    stopContextMenuOpen = undefined;
+  });
 
   function handleTreeToggle(event: TreeItemToggleEvent<PanelTreeNode>): void {
     if (

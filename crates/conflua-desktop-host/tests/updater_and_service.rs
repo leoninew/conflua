@@ -825,11 +825,15 @@ fn desktop_host_service_covers_all_21_endpoint_behaviors() {
     let explorer_err = service.open_workspace_in_explorer(&WorkspaceActionRequest {
         room_id: "missing".into(),
         channel_id: None,
+        root_id: None,
+        relative_path: None,
     });
     assert_eq!(explorer_err.code.as_deref(), Some("room_not_found"));
     let terminal_err = service.open_workspace_in_terminal(&WorkspaceActionRequest {
         room_id: "missing".into(),
         channel_id: None,
+        root_id: None,
+        relative_path: None,
     });
     assert_eq!(terminal_err.code.as_deref(), Some("room_not_found"));
     let editor_err = service.open_workspace_in_editor(&WorkspaceEditorRequest {
@@ -1214,5 +1218,97 @@ fn windows_updater_script_has_no_verbatim_paths_and_executes_atomic_swap() {
     assert!(
         log_text.contains("Updater finished successfully"),
         "unexpected updater log: {log_text}"
+    );
+}
+
+#[test]
+fn workspace_action_request_serde_compat_and_sandbox_errors() {
+    let legacy_minimal: WorkspaceActionRequest =
+        serde_json::from_str(r#"{"roomId":"r1"}"#).unwrap();
+    assert_eq!(legacy_minimal.room_id, "r1");
+    assert_eq!(legacy_minimal.channel_id, None);
+    assert_eq!(legacy_minimal.root_id, None);
+    assert_eq!(legacy_minimal.relative_path, None);
+
+    let legacy_channel: WorkspaceActionRequest =
+        serde_json::from_str(r#"{"roomId":"r1","channelId":"c1"}"#).unwrap();
+    assert_eq!(legacy_channel.room_id, "r1");
+    assert_eq!(legacy_channel.channel_id.as_deref(), Some("c1"));
+    assert_eq!(legacy_channel.root_id, None);
+    assert_eq!(legacy_channel.relative_path, None);
+
+    let extended: WorkspaceActionRequest = serde_json::from_str(
+        r#"{"roomId":"r1","channelId":"c1","rootId":"worktree:0123456789ab","relativePath":"src/main.rs"}"#,
+    )
+    .unwrap();
+    assert_eq!(extended.room_id, "r1");
+    assert_eq!(extended.channel_id.as_deref(), Some("c1"));
+    assert_eq!(extended.root_id.as_deref(), Some("worktree:0123456789ab"));
+    assert_eq!(extended.relative_path.as_deref(), Some("src/main.rs"));
+
+    assert!(
+        serde_json::from_str::<WorkspaceActionRequest>(r#"{"roomId":"r1","extra":1}"#).is_err()
+    );
+
+    let tmp = TempDir::new().expect("tempdir");
+    let service = DesktopHostService::builder()
+        .workspace_resolver(Arc::new(StubWorkspaceResolver(tmp.path().to_path_buf())))
+        .build();
+
+    for (root_id, relative_path, expected_status, expected_code) in [
+        (Some("bad-root"), None, "invalid_request", "invalid_root"),
+        (
+            Some("main"),
+            Some("../escape"),
+            "invalid_path",
+            "invalid_relative_path",
+        ),
+        (
+            Some("main"),
+            Some("/etc/passwd"),
+            "invalid_path",
+            "invalid_relative_path",
+        ),
+        (
+            Some("main"),
+            Some("a\nb.txt"),
+            "invalid_path",
+            "invalid_relative_path",
+        ),
+        (
+            Some("main"),
+            Some("missing.rs"),
+            "missing_path",
+            "file_not_found",
+        ),
+    ] {
+        let req = WorkspaceActionRequest {
+            room_id: "r1".into(),
+            channel_id: Some("c1".into()),
+            root_id: root_id.map(str::to_string),
+            relative_path: relative_path.map(str::to_string),
+        };
+        let explorer_res = service.open_workspace_in_explorer(&req);
+        assert_eq!(explorer_res.status, expected_status);
+        assert_eq!(explorer_res.code.as_deref(), Some(expected_code));
+        let terminal_res = service.open_workspace_in_terminal(&req);
+        assert_eq!(terminal_res.status, expected_status);
+        assert_eq!(terminal_res.code.as_deref(), Some(expected_code));
+    }
+
+    // Ensure worktree root_id is forwarded to resolver (StubWorkspaceResolver returns workspace_root_not_found).
+    let wt_req = WorkspaceActionRequest {
+        room_id: "r1".into(),
+        channel_id: None,
+        root_id: Some("worktree:0123456789ab".into()),
+        relative_path: Some("src/main.rs".into()),
+    };
+    assert_eq!(
+        service.open_workspace_in_explorer(&wt_req).code.as_deref(),
+        Some("workspace_root_not_found")
+    );
+    assert_eq!(
+        service.open_workspace_in_terminal(&wt_req).code.as_deref(),
+        Some("workspace_root_not_found")
     );
 }

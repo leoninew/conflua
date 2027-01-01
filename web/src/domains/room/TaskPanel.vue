@@ -84,6 +84,8 @@
             role="row"
             :class="{ 'is-active': row.task.id === selectedTaskId }"
             @click="emit('select', row.task.id)"
+            @contextmenu="handleRowContextMenu(row.task, $event)"
+            @keydown="handleRowContextMenuKeydown(row.task, $event)"
           >
             <td class="task-title-cell" role="cell">
               <div
@@ -135,7 +137,11 @@
                 :data-tone="row.statusTone"
                 >{{ row.statusLabel }}</span
               >
-              <DropdownMenuRoot v-else>
+              <DropdownMenuRoot
+                v-else
+                :open="statusMenuTaskId === row.task.id"
+                @update:open="(open) => setStatusMenuOpen(row.task.id, open)"
+              >
                 <DropdownMenuTrigger as-child :disabled="saving">
                   <button
                     type="button"
@@ -214,7 +220,11 @@
             </td>
             <td v-if="!readonly" class="task-actions-cell" role="cell">
               <div class="task-row-actions">
-                <DropdownMenuRoot :modal="false">
+                <DropdownMenuRoot
+                  :modal="false"
+                  :open="openMenuTaskId === row.task.id"
+                  @update:open="(open) => setActionMenuOpen(row.task.id, open)"
+                >
                   <DropdownMenuTrigger as-child>
                     <button
                       type="button"
@@ -236,27 +246,24 @@
                       :side-offset="4"
                       :collision-padding="12"
                     >
-                      <DropdownMenuItem
-                        class="room-menu-action"
-                        :disabled="saving"
-                        @select="emit('addSubtask', row.task.id)"
+                      <template
+                        v-for="(entry, entryIndex) in dropdownActionsFor(row.task)"
+                        :key="entry.kind === 'separator' ? `sep-${entryIndex}` : entry.key"
                       >
-                        <AppIcon name="plus" />{{ t("tasks.newSubtask") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action"
-                        :disabled="saving"
-                        @select="emit('edit', row.task)"
-                      >
-                        <AppIcon name="edit" />{{ t("common.edit") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action room-menu-danger"
-                        :disabled="saving"
-                        @select="emit('delete', row.task)"
-                      >
-                        <AppIcon name="trash" />{{ t("common.delete") }}
-                      </DropdownMenuItem>
+                        <DropdownMenuSeparator
+                          v-if="entry.kind === 'separator'"
+                          class="context-menu-separator"
+                        />
+                        <DropdownMenuItem
+                          v-else
+                          class="room-menu-action"
+                          :class="{ 'room-menu-danger': entry.tone === 'destructive' }"
+                          :disabled="entry.disabled"
+                          @select="handleTaskDropdownAction(row.task, entry.key)"
+                        >
+                          <AppIcon :name="entry.icon" />{{ entry.label }}
+                        </DropdownMenuItem>
+                      </template>
                     </DropdownMenuContent>
                   </DropdownMenuPortal>
                 </DropdownMenuRoot>
@@ -285,11 +292,18 @@
       <TaskDagView
         v-else-if="tasks.length"
         :readonly="readonly"
+        :saving="saving"
         :tasks="tasks"
         :selected-task-id="selectedTaskId"
         :members="members"
         :status-filter="statusFilter"
         @select="emit('select', $event)"
+        @create="emit('create')"
+        @add-subtask="emit('addSubtask', $event)"
+        @edit="emit('edit', $event)"
+        @delete="emit('delete', $event)"
+        @update-status="(taskId, status) => emit('updateStatus', taskId, status)"
+        @open-source-message="emit('openSourceMessage', $event)"
       />
     </div>
   </section>
@@ -303,6 +317,7 @@
     DropdownMenuRadioGroup,
     DropdownMenuRadioItem,
     DropdownMenuRoot,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
   } from "reka-ui";
   import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -310,14 +325,28 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
+  import {
+    buildTaskContextMenuItems,
+    buildTaskDropdownActions,
+    copyTaskId,
+    hasTaskSourceMessage,
+    type TaskActionKey,
+    type TaskMenuEntry,
+  } from "@/domains/room/taskActions";
   import TaskDagView from "@/domains/room/TaskDagView.vue";
   import { formatTaskElapsed } from "@/domains/room/taskElapsed";
   import { taskStatusTone } from "@/domains/room/taskStatusTone";
   import { resolveCollapsedTaskIds, taskRows } from "@/domains/room/taskTree";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
+  import {
+    onContextMenuOpen,
+    openContextMenuFromEvent,
+    openContextMenuFromKeyboard,
+  } from "@/services/contextMenu";
   import type { Member } from "@/services/roomApi";
   import { taskStatuses, type Task, type TaskStatus } from "@/services/taskApi";
   import { usePanelPreferencesStore } from "@/stores/panelPreferences";
+  import { useToastsStore } from "@/stores/toasts";
   import { formatCompactDateTime, formatDateTime } from "@/utils/time";
 
   const props = defineProps<{
@@ -334,16 +363,25 @@
   const emit = defineEmits<{
     select: [taskId: string];
     refresh: [];
+    create: [];
     addSubtask: [parentId: string];
     edit: [task: Task];
     delete: [task: Task];
     updateStatus: [taskId: string, status: TaskStatus];
+    openSourceMessage: [seq: number];
   }>();
   const { locale, t } = useI18n();
   const displayMemberName = useMemberDisplayName();
   const panelPreferences = usePanelPreferencesStore();
+  const toasts = useToastsStore();
   const viewMode = computed(() => panelPreferences.taskView);
   const statusFilter = ref<TaskStatus | "all">("all");
+  const openMenuTaskId = ref<string | null>(null);
+  const statusMenuTaskId = ref<string | null>(null);
+  const unsubscribeContextMenuOpen = onContextMenuOpen(() => {
+    openMenuTaskId.value = null;
+    statusMenuTaskId.value = null;
+  });
   const taskFilters = ref<HTMLElement>();
   const filtersOverflowStart = ref(false);
   const filtersOverflowEnd = ref(false);
@@ -396,6 +434,7 @@
     },
   );
   onBeforeUnmount(() => {
+    unsubscribeContextMenuOpen();
     mobileQuery?.removeEventListener("change", syncViewport);
     filterResizeObserver?.disconnect();
     filterResizeObserver = undefined;
@@ -520,6 +559,89 @@
     if (next && next !== task.status) {
       emit("updateStatus", task.id, next);
     }
+  }
+
+  function setStatusMenuOpen(taskId: string, open: boolean): void {
+    if (open) {
+      statusMenuTaskId.value = taskId;
+    } else if (statusMenuTaskId.value === taskId) {
+      statusMenuTaskId.value = null;
+    }
+  }
+
+  function setActionMenuOpen(taskId: string, open: boolean): void {
+    if (open) {
+      openMenuTaskId.value = taskId;
+    } else if (openMenuTaskId.value === taskId) {
+      openMenuTaskId.value = null;
+    }
+  }
+
+  function dropdownActionsFor(task: Task): TaskMenuEntry[] {
+    return buildTaskDropdownActions({
+      task,
+      readonly: Boolean(props.readonly),
+      saving: props.saving,
+      translate: t,
+    });
+  }
+
+  function handleTaskDropdownAction(task: Task, key: TaskActionKey): void {
+    switch (key) {
+      case "viewDetails":
+        emit("select", task.id);
+        break;
+      case "addSubtask":
+        emit("addSubtask", task.id);
+        break;
+      case "edit":
+        emit("edit", task);
+        break;
+      case "openSourceMessage":
+        if (hasTaskSourceMessage(task)) {
+          emit("openSourceMessage", task.sourceMessageSeq!);
+        }
+        break;
+      case "copyId":
+        void copyTaskId(task, (seq) => {
+          toasts.success({ key: "tasks.idCopied", params: { seq } });
+        });
+        break;
+      case "delete":
+        emit("delete", task);
+        break;
+    }
+  }
+
+  function buildRowContextMenuOptions(task: Task) {
+    return {
+      ariaLabel: t("tasks.manage", { seq: task.seq }),
+      items: buildTaskContextMenuItems({
+        task,
+        readonly: Boolean(props.readonly),
+        saving: props.saving,
+        translate: t,
+        onViewDetails: () => emit("select", task.id),
+        onUpdateStatus: (status) => emit("updateStatus", task.id, status),
+        onAddSubtask: () => emit("addSubtask", task.id),
+        onEdit: () => emit("edit", task),
+        onOpenSourceMessage: (seq) => emit("openSourceMessage", seq),
+        onCopyId: () =>
+          copyTaskId(task, (seq) => {
+            toasts.success({ key: "tasks.idCopied", params: { seq } });
+          }),
+        onDelete: () => emit("delete", task),
+      }),
+    };
+  }
+
+  function handleRowContextMenu(task: Task, event: MouseEvent): void {
+    // Do not select the row on right-click; only "View details" changes the selected task.
+    openContextMenuFromEvent(event, buildRowContextMenuOptions(task));
+  }
+
+  function handleRowContextMenuKeydown(task: Task, event: KeyboardEvent): void {
+    openContextMenuFromKeyboard(event, buildRowContextMenuOptions(task));
   }
 </script>
 

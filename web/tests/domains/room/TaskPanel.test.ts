@@ -18,10 +18,17 @@ import { renderToString } from "vue/server-renderer";
 import { useRoomPanel } from "@/domains/room/useRoomPanel";
 import { useRoomTasks } from "@/domains/room/useRoomTasks";
 import { createAppI18n } from "@/i18n";
+import {
+  resetContextMenuForTest,
+  useContextMenu,
+  type ContextMenuActionItem,
+  type ContextMenuSubmenuItem,
+} from "@/services/contextMenu";
 import type { Member } from "@/services/roomApi";
 import * as taskApi from "@/services/taskApi";
 import { useChannelTasks } from "@/stores/tasks";
 import { useToastsStore } from "@/stores/toasts";
+import * as clipboardModule from "@/utils/clipboard";
 import { formatCompactDateTime, formatDateTime } from "@/utils/time";
 import { taskFixture } from "../../fixtures/task";
 
@@ -38,6 +45,7 @@ vi.mock("reka-ui", async (importOriginal) => {
     DropdownMenuRadioGroup: passthrough,
     DropdownMenuRadioItem: passthrough,
     DropdownMenuRoot: passthrough,
+    DropdownMenuSeparator: () => null,
     DropdownMenuTrigger: passthrough,
   };
 });
@@ -338,8 +346,10 @@ describe("TaskPanel responsive layout and columns", () => {
           },
         }),
     });
+    const pinia = createPinia();
+    setActivePinia(pinia);
     app.provide(ssrContextKey, { modules: new Set() });
-    app.use(createPinia());
+    app.use(pinia);
     app.use(createAppI18n("zh-CN"));
     app.mount(makeNode("root"));
 
@@ -385,6 +395,166 @@ describe("TaskPanel responsive layout and columns", () => {
     } finally {
       scope.stop();
       fetchSpy.mockRestore();
+    }
+  });
+
+  it("opens shared row context menu without selecting, closes row dropdowns, and gates readonly/mobile", async () => {
+    type MockNode = { tag: string; parent: MockNode | null; children: MockNode[] };
+    const makeNode = (tag: string): MockNode => ({ tag, parent: null, children: [] });
+    const renderer = createRenderer<MockNode, MockNode>({
+      createElement: (tag) => makeNode(tag),
+      createText: () => makeNode("#text"),
+      createComment: () => makeNode("#comment"),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      insert: (child, parent) => {
+        child.parent = parent;
+        parent.children.push(child);
+      },
+      remove: (child) => {
+        if (child.parent) {
+          const idx = child.parent.children.indexOf(child);
+          if (idx >= 0) {
+            child.parent.children.splice(idx, 1);
+          }
+          child.parent = null;
+        }
+      },
+      parentNode: (node) => node.parent,
+      nextSibling: () => null,
+      patchProp: () => undefined,
+    });
+
+    const onSelect = vi.fn();
+    const onUpdateStatus = vi.fn();
+    const onOpenSourceMessage = vi.fn();
+    const readonlyRef = ref(false);
+    const task = taskFixture(1, { id: "t-1", status: "todo", sourceMessageSeq: 15 });
+    let exposed!: {
+      openMenuTaskId: string | null;
+      statusMenuTaskId: string | null;
+      setActionMenuOpen: (id: string, open: boolean) => void;
+      setStatusMenuOpen: (id: string, open: boolean) => void;
+      handleRowContextMenu: (t: typeof task, e: MouseEvent) => void;
+    };
+
+    const Wrapper = {
+      ...TaskPanel,
+      ssrRender: undefined,
+      render() {
+        return h("div");
+      },
+    } as unknown as Component;
+
+    resetContextMenuForTest();
+    const app = renderer.createApp({
+      render: () =>
+        h(Wrapper, {
+          tasks: [task],
+          selectedTaskId: "t-other",
+          readonly: readonlyRef.value,
+          members: [member],
+          loading: false,
+          saving: false,
+          onSelect,
+          onUpdateStatus,
+          onOpenSourceMessage,
+          onVnodeMounted: (vnode: VNode) => {
+            exposed = (vnode.component as unknown as { setupState: typeof exposed }).setupState;
+          },
+        }),
+    });
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(pinia);
+    app.use(createAppI18n("zh-CN"));
+    app.mount(makeNode("root"));
+
+    const ctx = useContextMenu();
+    try {
+      exposed.openMenuTaskId = task.id;
+      exposed.statusMenuTaskId = task.id;
+      exposed.setActionMenuOpen("other-task", false);
+      exposed.setStatusMenuOpen("other-task", false);
+      expect(exposed.openMenuTaskId).toBe(task.id);
+      expect(exposed.statusMenuTaskId).toBe(task.id);
+
+      exposed!.handleRowContextMenu(task, {
+        clientX: 120,
+        clientY: 80,
+        currentTarget: null,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as MouseEvent);
+
+      expect(ctx.state.open).toBe(true);
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(exposed!.openMenuTaskId).toBeNull();
+      expect(exposed!.statusMenuTaskId).toBeNull();
+
+      const statusSubmenu = ctx.state.items.find(
+        (item): item is ContextMenuSubmenuItem =>
+          item.kind === "submenu" && item.id === "task-change-status",
+      )!;
+      const doneItem = statusSubmenu.items.find(
+        (item): item is ContextMenuActionItem =>
+          item.kind !== "separator" && item.id === "task-status-done",
+      )!;
+      doneItem.onSelect();
+      expect(onUpdateStatus).toHaveBeenCalledWith("t-1", "done");
+
+      const viewDetails = ctx.state.items.find(
+        (item): item is ContextMenuActionItem =>
+          item.kind !== "separator" && item.id === "task-view-details",
+      )!;
+      viewDetails.onSelect();
+      expect(onSelect).toHaveBeenCalledWith("t-1");
+
+      const toasts = useToastsStore();
+      const copySpy = vi.spyOn(clipboardModule, "copyText").mockResolvedValueOnce(undefined);
+      const copyIdItem = ctx.state.items.find(
+        (item): item is ContextMenuActionItem =>
+          item.kind !== "separator" && item.id === "task-copy-id",
+      )!;
+      await copyIdItem.onSelect();
+      expect(copySpy).toHaveBeenCalledWith("T1");
+      expect(toasts.items.some((item) => item.message.key === "tasks.idCopied")).toBe(true);
+      copySpy.mockRejectedValueOnce(new Error("denied"));
+      await expect(copyIdItem.onSelect()).resolves.toBeUndefined();
+      copySpy.mockRestore();
+
+      // Readonly archived channel hides all write operations
+      readonlyRef.value = true;
+      await nextTick();
+      ctx.close();
+      exposed!.handleRowContextMenu(task, {
+        clientX: 120,
+        clientY: 80,
+        currentTarget: null,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as MouseEvent);
+      expect(
+        ctx.state.items.filter((item) => item.kind !== "separator").map((item) => item.id),
+      ).toEqual(["task-view-details", "task-open-source-message", "task-copy-id"]);
+
+      // Mobile viewport does not open context menu
+      ctx.close();
+      stubMobileViewport(true);
+      const preventMobile = vi.fn();
+      exposed!.handleRowContextMenu(task, {
+        clientX: 20,
+        clientY: 20,
+        currentTarget: null,
+        preventDefault: preventMobile,
+        stopPropagation: vi.fn(),
+      } as unknown as MouseEvent);
+      expect(ctx.state.open).toBe(false);
+      expect(preventMobile).not.toHaveBeenCalled();
+    } finally {
+      resetContextMenuForTest();
+      app.unmount();
     }
   });
 });

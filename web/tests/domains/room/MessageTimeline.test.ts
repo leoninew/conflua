@@ -16,6 +16,7 @@ import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
 import type { Channel } from "@/services/channelApi";
+import { isContextMenuOpen, resetContextMenuForTest, useContextMenu } from "@/services/contextMenu";
 import type { Member, RoomMessage } from "@/services/roomApi";
 import { resetSpeechPlaybackForTest, useSpeechPlayback } from "@/services/speechPlayback";
 import { useToastsStore } from "@/stores/toasts";
@@ -1282,5 +1283,140 @@ describe("MessageTimeline reading & interactive enhancements", () => {
       navigable: true,
     });
     interactiveApp.unmount();
+  });
+
+  it("handles timeline contextmenu through single container delegation and restricts optimistic messages", async () => {
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      getSelection: () => null,
+    });
+    resetContextMenuForTest();
+    copyTextMock.mockReset();
+    copyTextMock.mockResolvedValue(undefined);
+
+    const ctxMembers = [makeMember("agent-1", "agent", "Agent")];
+    const confirmedMsg = makeMessage("msg-confirmed", 1, "agent-1", "Confirmed body");
+    const optimisticMsg: RoomMessage = {
+      ...makeMessage("opt-1", 0, "agent-1", "Sending draft"),
+      id: "optimistic:pub-opt-1",
+      publicationId: "pub-opt-1",
+    };
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    let setupState: Record<string, unknown> | undefined;
+    const TimelineForMount = {
+      ...MessageTimeline,
+      ssrRender: undefined,
+      render: () => h("div"),
+    } as unknown as Component;
+    type TestNode = { type: string; children: TestNode[]; parent: TestNode | null };
+    const root: TestNode = { type: "root", children: [], parent: null };
+    const { createApp } = createRenderer<TestNode, TestNode>({
+      patchProp: () => undefined,
+      insert: (child, parent) => {
+        child.parent = parent;
+        parent.children.push(child);
+      },
+      remove: () => undefined,
+      createElement: (type) => ({ type, children: [], parent: null }),
+      createText: () => ({ type: "#text", children: [], parent: null }),
+      createComment: () => ({ type: "#comment", children: [], parent: null }),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      parentNode: (node) => node.parent,
+      nextSibling: () => null,
+    });
+
+    const app = createApp({
+      render: () =>
+        h(TimelineForMount, {
+          channelKey: "room-1:ch-ctx",
+          messages: [confirmedMsg, optimisticMsg],
+          members: ctxMembers,
+          sessions: [],
+          loading: false,
+          unavailable: false,
+          hasMore: false,
+          hasNewer: false,
+          loadingOlder: false,
+          onVnodeMounted: (vnode: VNode) => {
+            setupState = (vnode.component as unknown as { setupState?: Record<string, unknown> })
+              ?.setupState;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(pinia);
+    app.use(createAppI18n("zh-CN"));
+    app.mount(root);
+
+    const handleTimelineContextMenu = setupState?.handleTimelineContextMenu as (
+      event: MouseEvent,
+    ) => void;
+    expect(handleTimelineContextMenu).toBeTypeOf("function");
+
+    const makeArticleTarget = (messageId: string) => {
+      const articleEl = {
+        dataset: { messageId },
+        getAttribute: (name: string) => (name === "data-message-id" ? messageId : null),
+        classList: { add: vi.fn(), remove: vi.fn() },
+        contains: () => false,
+        closest: (selector: string) => (selector === "[data-message-id]" ? articleEl : null),
+        focus: vi.fn(),
+        getBoundingClientRect: () => ({
+          left: 0,
+          top: 0,
+          right: 100,
+          bottom: 50,
+          width: 100,
+          height: 50,
+        }),
+      };
+      return articleEl;
+    };
+
+    // Confirmed message opens full message menu via delegated container handler
+    handleTimelineContextMenu({
+      target: makeArticleTarget("msg-confirmed"),
+      clientX: 60,
+      clientY: 80,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as MouseEvent);
+    expect(isContextMenuOpen()).toBe(true);
+    expect(useContextMenu().state.items.map((item) => item.id ?? item.kind)).toContain(
+      "delete-message",
+    );
+    expect(useContextMenu().state.items.map((item) => item.id ?? item.kind)).toContain(
+      "export-message",
+    );
+
+    // Optimistic message hides reply, details, link, export, and delete
+    resetContextMenuForTest();
+    handleTimelineContextMenu({
+      target: makeArticleTarget("optimistic:pub-opt-1"),
+      clientX: 60,
+      clientY: 80,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as MouseEvent);
+    expect(isContextMenuOpen()).toBe(true);
+    expect(useContextMenu().state.items.map((item) => item.id)).toEqual(["copy"]);
+
+    // Rejecting clipboard copy inside context menu shows error toast safely
+    copyTextMock.mockRejectedValueOnce(new Error("clipboard denied"));
+    const copyItem = useContextMenu().state.items[0]!;
+    if (copyItem.kind !== "separator" && copyItem.kind !== "submenu") {
+      await copyItem.onSelect();
+    }
+    expect(useToastsStore(pinia).items.at(-1)?.message.key).toBe("notice.copyFailed");
+
+    app.unmount();
+    resetContextMenuForTest();
   });
 });

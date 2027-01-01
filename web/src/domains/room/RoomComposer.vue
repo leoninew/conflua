@@ -802,6 +802,33 @@
     }
   }
 
+  function insertText(text: string): boolean {
+    if (!props.ready || props.sending || composing.value || !editor.value || !text) {
+      return false;
+    }
+    const wasCollapsed = isCollapsed.value;
+    if (wasCollapsed) {
+      expanded.value = reduceComposerExpanded(expanded.value, props.collapsible, "expand");
+    }
+    const inserted =
+      typeof editor.value.insertText === "function" ? editor.value.insertText(text) : false;
+    if (!inserted) {
+      return false;
+    }
+    if (props.sendFailure) {
+      emit("dismissSendFailure");
+    }
+    if (wasCollapsed) {
+      void nextTick(() => {
+        editor.value?.focus();
+      });
+    } else {
+      editor.value.focus();
+    }
+    // Never invoke submit() or emit("send") for programmatic text insertion.
+    return true;
+  }
+
   function applySharedDraft(payload: { text?: string; files?: File[] }): boolean {
     if (!props.ready || props.sending || composing.value || !editor.value) {
       return false;
@@ -977,6 +1004,7 @@
     selectGroup,
     focusMember,
     focusGroup,
+    insertText,
     applySharedDraft,
   });
 </script>

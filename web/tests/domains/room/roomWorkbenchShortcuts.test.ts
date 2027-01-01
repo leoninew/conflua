@@ -16,6 +16,11 @@ import { useRoomPanel } from "@/domains/room/useRoomPanel";
 import { useRoomWorkbenchShortcuts } from "@/domains/room/useRoomWorkbenchShortcuts";
 import { createAppI18n } from "@/i18n";
 import {
+  markContextMenuDismissEvent,
+  openContextMenu,
+  resetContextMenuForTest,
+} from "@/services/contextMenu";
+import {
   clearShortcutBinding,
   resetKeyboardShortcutsForTest,
   setShortcutBinding,
@@ -23,6 +28,10 @@ import {
 import { usePanelPreferencesStore } from "@/stores/panelPreferences";
 
 const capturedSearchInputHandlers: Array<(event: KeyboardEvent) => void> = [];
+const capturedDetailsDrawerHandlers = vi.hoisted(() => ({
+  onInteractOutside: null as ((event: Event) => void) | null,
+  onEscapeKeyDown: null as ((event: Event) => void) | null,
+}));
 
 vi.mock("@/components/AppTooltip.vue", () => ({
   default: {
@@ -204,8 +213,17 @@ vi.mock("reka-ui", async (importOriginal) => {
       props.open ? h("div", { role: "dialog", "data-state": "open" }, slots.default?.()) : null,
     DialogPortal: passthrough,
     DialogOverlay: () => h("div"),
-    DialogContent: (_props: Record<string, unknown>, { slots }: SetupContext) =>
-      h("div", slots.default?.()),
+    DialogContent: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
+      capturedDetailsDrawerHandlers.onInteractOutside =
+        typeof attrs.onInteractOutside === "function"
+          ? (attrs.onInteractOutside as (event: Event) => void)
+          : null;
+      capturedDetailsDrawerHandlers.onEscapeKeyDown =
+        typeof attrs.onEscapeKeyDown === "function"
+          ? (attrs.onEscapeKeyDown as (event: Event) => void)
+          : null;
+      return h("div", slots.default?.());
+    },
     DialogTitle: (_props: Record<string, unknown>, { slots }: SetupContext) =>
       h("h2", slots.default?.()),
   };
@@ -315,6 +333,8 @@ describe("RoomConversationHeader, RoomComposer, RoomWorkbench & workbench shortc
 
   beforeEach(() => {
     capturedSearchInputHandlers.length = 0;
+    capturedDetailsDrawerHandlers.onInteractOutside = null;
+    capturedDetailsDrawerHandlers.onEscapeKeyDown = null;
     compactMatches = false;
     mobileMatches = false;
     keydownListeners = [];
@@ -381,6 +401,7 @@ describe("RoomConversationHeader, RoomComposer, RoomWorkbench & workbench shortc
   });
 
   afterEach(() => {
+    resetContextMenuForTest();
     resetKeyboardShortcutsForTest();
     vi.unstubAllGlobals();
   });
@@ -878,6 +899,67 @@ describe("RoomConversationHeader, RoomComposer, RoomWorkbench & workbench shortc
     drawerSsrApp.use(createAppI18n("zh-CN"));
     const drawerHtml = await renderToString(drawerSsrApp);
     expect(drawerHtml).toContain('data-slot-drawer="true"');
+    expect(capturedDetailsDrawerHandlers.onInteractOutside).toBeTypeOf("function");
+    expect(capturedDetailsDrawerHandlers.onEscapeKeyDown).toBeTypeOf("function");
+
+    const onDrawerInteractOutside = capturedDetailsDrawerHandlers.onInteractOutside!;
+    const onDrawerEscapeKeyDown = capturedDetailsDrawerHandlers.onEscapeKeyDown!;
+
+    // 1. Clicking inside [data-context-menu-host] or while context menu is open prevents closing drawer
+    openContextMenu({
+      x: 100,
+      y: 120,
+      items: [{ id: "queue-inspect", label: "Inspect", onSelect: vi.fn() }],
+    });
+    const hostClickEvent = {
+      target: {
+        closest: (selector: string) => (selector === "[data-context-menu-host]" ? {} : null),
+      },
+      preventDefault: vi.fn(),
+    } as unknown as Event & { preventDefault: ReturnType<typeof vi.fn> };
+    onDrawerInteractOutside(hostClickEvent);
+    expect(hostClickEvent.preventDefault).toHaveBeenCalledTimes(1);
+
+    const openEscapeEvent = {
+      preventDefault: vi.fn(),
+    } as unknown as Event & { preventDefault: ReturnType<typeof vi.fn> };
+    onDrawerEscapeKeyDown(openEscapeEvent);
+    expect(openEscapeEvent.preventDefault).toHaveBeenCalledTimes(1);
+    resetContextMenuForTest();
+
+    // 2. Dismiss events already marked by AppContextMenuHost (outside pointerdown / Escape) also prevent closing drawer
+    const markedPointerDown = { target: { closest: () => null } } as unknown as Event;
+    markContextMenuDismissEvent(markedPointerDown);
+    const wrappedOutside = {
+      target: { closest: () => null },
+      detail: { originalEvent: markedPointerDown },
+      preventDefault: vi.fn(),
+    } as unknown as Event & { preventDefault: ReturnType<typeof vi.fn> };
+    onDrawerInteractOutside(wrappedOutside);
+    expect(wrappedOutside.preventDefault).toHaveBeenCalledTimes(1);
+
+    const markedEscape = {
+      preventDefault: vi.fn(),
+    } as unknown as Event & { preventDefault: ReturnType<typeof vi.fn> };
+    markContextMenuDismissEvent(markedEscape);
+    onDrawerEscapeKeyDown(markedEscape);
+    expect(markedEscape.preventDefault).toHaveBeenCalledTimes(1);
+
+    // 3. Normal outside interaction and Escape still allow closing compact drawer
+    const normalOutside = {
+      target: { closest: () => null },
+      detail: { originalEvent: { target: { closest: () => null } } },
+      preventDefault: vi.fn(),
+    } as unknown as Event & { preventDefault: ReturnType<typeof vi.fn> };
+    onDrawerInteractOutside(normalOutside);
+    expect(normalOutside.preventDefault).not.toHaveBeenCalled();
+
+    const normalEscape = {
+      preventDefault: vi.fn(),
+    } as unknown as Event & { preventDefault: ReturnType<typeof vi.fn> };
+    onDrawerEscapeKeyDown(normalEscape);
+    expect(normalEscape.preventDefault).not.toHaveBeenCalled();
+
     compactMatches = false;
 
     const detailsCloseApp = createSSRApp({

@@ -171,4 +171,100 @@ describe("useTaskDagViewport", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("ignores non-primary mouse buttons across capture, canvas pan, and node drag paths", () => {
+    const t1 = taskFixture(1, { status: "done" });
+    const t2 = taskFixture(2, { dependsOnTaskIds: [t1.id] });
+    const tasks = ref<Task[]>([t1, t2]);
+
+    const scope = effectScope();
+    const dag = scope.run(() =>
+      useTaskDagViewport({
+        tasks: computed(() => tasks.value),
+        byId: computed(() => new Map(tasks.value.map((task) => [task.id, task]))),
+        readonly: computed(() => false),
+        onSelect: vi.fn(),
+      }),
+    )!;
+
+    try {
+      const setCapture = vi.fn();
+      const viewport = {
+        clientWidth: 900,
+        clientHeight: 700,
+        setPointerCapture: setCapture,
+        hasPointerCapture: vi.fn(() => false),
+        releasePointerCapture: vi.fn(),
+      } as unknown as HTMLElement;
+      dag.viewportRef.value = viewport;
+      dag.syncViewportSize();
+
+      const initialTransform = { ...dag.transform.value };
+      const node = dag.dagLayout.value.nodes[0]!;
+      const initialNodePos = { x: node.x, y: node.y };
+      const captureStop = vi.fn();
+
+      // Right-click & middle-click on capture, viewport pan, and node drag all do nothing
+      for (const button of [1, 2]) {
+        dag.onViewportPointerDownCapture({
+          pointerType: "mouse",
+          pointerId: 10 + button,
+          button,
+          clientX: 200,
+          clientY: 200,
+          target: viewport,
+          stopPropagation: captureStop,
+        } as unknown as PointerEvent);
+        dag.onPointerDown({
+          pointerId: 10 + button,
+          button,
+          clientX: 200,
+          clientY: 200,
+          target: viewport,
+        } as unknown as PointerEvent);
+        dag.onPointerMove({
+          pointerId: 10 + button,
+          clientX: 350,
+          clientY: 320,
+        } as unknown as PointerEvent);
+        dag.onNodePointerDown(node, {
+          pointerId: 20 + button,
+          button,
+          clientX: 100,
+          clientY: 100,
+          currentTarget: viewport,
+        } as unknown as PointerEvent);
+        dag.onNodePointerMove({
+          pointerId: 20 + button,
+          clientX: 260,
+          clientY: 260,
+        } as unknown as PointerEvent);
+        dag.endNodeDrag({
+          pointerId: 20 + button,
+          currentTarget: viewport,
+        } as unknown as PointerEvent);
+      }
+
+      // Synthetic touch event with button: 2 is also ignored on capture
+      dag.onViewportPointerDownCapture({
+        pointerType: "touch",
+        pointerId: 99,
+        button: 2,
+        clientX: 100,
+        clientY: 100,
+        target: viewport,
+        stopPropagation: captureStop,
+      } as unknown as PointerEvent);
+
+      expect(dag.panning.value).toBe(false);
+      expect(dag.draggingNodeId.value).toBeNull();
+      expect(dag.transform.value).toEqual(initialTransform);
+      expect(dag.dagLayout.value.nodes[0]!.x).toBe(initialNodePos.x);
+      expect(dag.dagLayout.value.nodes[0]!.y).toBe(initialNodePos.y);
+      expect(setCapture).not.toHaveBeenCalled();
+      expect(captureStop).not.toHaveBeenCalled();
+    } finally {
+      scope.stop();
+    }
+  });
 });

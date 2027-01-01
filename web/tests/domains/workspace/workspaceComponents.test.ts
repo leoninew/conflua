@@ -13,11 +13,17 @@ import {
 import { renderToString } from "vue/server-renderer";
 
 import { ApiClientError } from "@/services/api";
+import WorkspaceChangesList from "@/domains/workspace/WorkspaceChangesList.vue";
 import WorkspaceDiffView from "@/domains/workspace/WorkspaceDiffView.vue";
 import WorkspaceEditorStage from "@/domains/workspace/WorkspaceEditorStage.vue";
 import WorkspaceMarkdownView from "@/domains/workspace/WorkspaceMarkdownView.vue";
 import WorkspaceMonacoEditor from "@/domains/workspace/WorkspaceMonacoEditor.vue";
 import WorkspaceMultiRootSidebar from "@/domains/workspace/WorkspaceMultiRootSidebar.vue";
+import {
+  resetContextMenuForTest,
+  useContextMenu,
+  type ContextMenuActionItem,
+} from "@/services/contextMenu";
 import {
   MONACO_THEME_DARK,
   MONACO_THEME_LIGHT,
@@ -912,6 +918,354 @@ describe("workspace components and monaco config", () => {
       expect(createdModels.slice(diffStartCount).every((m) => m.disposed)).toBe(true);
     } finally {
       setMonacoLoaderForTest(null);
+    }
+  });
+
+  it("wires tab, sidebar, changes, and markdown context menus without switching active tab or intercepting mobile", async () => {
+    vi.stubGlobal("window", {
+      matchMedia: () => ({ matches: false }),
+      innerWidth: 1280,
+      getSelection: () => ({ toString: () => "selected markdown" }),
+    });
+    vi.stubGlobal(
+      "HTMLElement",
+      class MockHTMLElement {
+        closest() {
+          return null;
+        }
+      },
+    );
+    resetContextMenuForTest();
+    const ctx = useContextMenu();
+
+    type MockNode = {
+      tag: string;
+      props: Record<string, unknown>;
+      children: MockNode[];
+      parent: MockNode | null;
+    };
+    const makeNode = (tag: string): MockNode => ({ tag, props: {}, children: [], parent: null });
+    const renderer = createRenderer<MockNode, MockNode>({
+      createElement: (tag) => makeNode(tag),
+      createText: () => makeNode("#text"),
+      createComment: () => makeNode("#comment"),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      insert: (child, parent) => {
+        child.parent = parent;
+        parent.children.push(child);
+      },
+      remove: (child) => {
+        if (child.parent) {
+          const idx = child.parent.children.indexOf(child);
+          if (idx >= 0) {
+            child.parent.children.splice(idx, 1);
+          }
+          child.parent = null;
+        }
+      },
+      parentNode: (n) => n.parent,
+      nextSibling: () => null,
+      patchProp: (el, key, _prev, next) => {
+        el.props[key] = next;
+      },
+    });
+
+    function mountSetup<T>(comp: Component, props: Record<string, unknown>) {
+      let exposed!: T;
+      const Wrapper = {
+        ...(comp as Record<string, unknown>),
+        ssrRender: undefined,
+        setup(p: Record<string, unknown>, setupCtx: unknown) {
+          const result = (
+            comp as unknown as {
+              setup: (propsArg: Record<string, unknown>, ctxArg: unknown) => T;
+            }
+          ).setup(p, setupCtx);
+          exposed = result;
+          return result;
+        },
+        render() {
+          return h("div");
+        },
+      } as unknown as Component;
+      const app = renderer.createApp(Wrapper, props);
+      app.provide(ssrContextKey, { modules: new Set() });
+      app.mount(makeNode("root"));
+      return { exposed, unmount: () => app.unmount() };
+    }
+
+    try {
+      const store = createPopulatedStore();
+      store.tabs.value = [
+        {
+          key: "main\0a.ts\0source",
+          rootId: "main",
+          path: "a.ts",
+          viewKind: "source",
+          name: "a.ts",
+          loading: false,
+          error: null,
+          fileData: null,
+          diffData: null,
+          requestSeq: 1,
+        },
+        {
+          key: "main\0b.ts\0source",
+          rootId: "main",
+          path: "b.ts",
+          viewKind: "source",
+          name: "b.ts",
+          loading: false,
+          error: null,
+          fileData: null,
+          diffData: null,
+          requestSeq: 1,
+        },
+      ];
+      store.activeTabKey.value = "main\0a.ts\0source";
+
+      const onQuotePath = vi.fn();
+      const onOpenExplorer = vi.fn();
+      const stageMounted = mountSetup<{
+        onTabContextMenu: (
+          event: MouseEvent,
+          tab: (typeof store.tabs.value)[number],
+          index: number,
+        ) => void;
+      }>(WorkspaceEditorStage, {
+        workspace: store,
+        showExternalIdeButton: true,
+        canQuoteToChat: true,
+        externalIdeLabel: "VS Code",
+        onQuotePath,
+        onOpenExplorer,
+      });
+
+      // Right-clicking inactive tab b.ts keeps a.ts active
+      stageMounted.exposed.onTabContextMenu(
+        {
+          clientX: 120,
+          clientY: 40,
+          currentTarget: null,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        } as unknown as MouseEvent,
+        store.tabs.value[1]!,
+        1,
+      );
+      expect(ctx.state.open).toBe(true);
+      expect(store.activeTabKey.value).toBe("main\0a.ts\0source");
+
+      const quoteAction = ctx.state.items.find(
+        (item): item is ContextMenuActionItem =>
+          item.kind !== "separator" && item.id === "tab-quote-path",
+      )!;
+      quoteAction.onSelect();
+      expect(onQuotePath).toHaveBeenCalledWith("b.ts");
+
+      const revealAction = ctx.state.items.find(
+        (item): item is ContextMenuActionItem =>
+          item.kind !== "separator" && item.id === "tab-reveal-in-explorer",
+      )!;
+      revealAction.onSelect();
+      expect(onOpenExplorer).toHaveBeenCalledWith({
+        rootId: "main",
+        channelId: null,
+        relativePath: "b.ts",
+      });
+
+      const closeOthersAction = ctx.state.items.find(
+        (item): item is ContextMenuActionItem =>
+          item.kind !== "separator" && item.id === "tab-close-others",
+      )!;
+      closeOthersAction.onSelect();
+      expect(store.tabs.value.map((tab) => tab.key)).toEqual(["main\0b.ts\0source"]);
+      expect(store.activeTabKey.value).toBe("main\0b.ts\0source");
+      stageMounted.unmount();
+
+      // Changes list deleted file disables source, external IDE, and reveal
+      const onChangeExplorer = vi.fn();
+      const onChangeExternal = vi.fn();
+      const changesMounted = mountSetup<{
+        onChangeFileContextMenu: (
+          event: MouseEvent,
+          group: (typeof store.rootChanges.value)[number],
+          file: (typeof store.rootChanges.value)[number]["files"][number],
+        ) => void;
+      }>(WorkspaceChangesList, {
+        workspace: store,
+        showExternalIdeButton: true,
+        canQuoteToChat: true,
+        onOpenExplorer: onChangeExplorer,
+        onOpenExternal: onChangeExternal,
+      });
+
+      changesMounted.exposed.onChangeFileContextMenu(
+        {
+          clientX: 80,
+          clientY: 160,
+          currentTarget: null,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        } as unknown as MouseEvent,
+        store.rootChanges.value[0]!,
+        {
+          path: "src/deleted.py",
+          oldPath: null,
+          status: "D",
+          insertions: 0,
+          deletions: 10,
+        },
+      );
+      const deletedIds = ctx.state.items.filter(
+        (item): item is ContextMenuActionItem => item.kind !== "separator",
+      );
+      const deletedReveal = deletedIds.find(
+        (item) => item.id === "change-file-reveal-in-explorer",
+      )!;
+      const deletedIde = deletedIds.find((item) => item.id === "change-file-open-external-ide")!;
+      expect(deletedReveal.disabled).toBe(true);
+      expect(deletedIde.disabled).toBe(true);
+      deletedReveal.onSelect();
+      deletedIde.onSelect();
+      expect(onChangeExplorer).not.toHaveBeenCalled();
+      expect(onChangeExternal).not.toHaveBeenCalled();
+      changesMounted.unmount();
+
+      // Markdown view skips context menu when mobile: true and opens selection menu on desktop
+      resetContextMenuForTest();
+      const mdMobileMounted = mountSetup<{ onContentContextMenu: (event: MouseEvent) => void }>(
+        WorkspaceMarkdownView,
+        { content: "hello", mobile: true, canViewSource: true, canRefresh: true },
+      );
+      const preventMobile = vi.fn();
+      mdMobileMounted.exposed.onContentContextMenu({
+        clientX: 20,
+        clientY: 20,
+        target: null,
+        preventDefault: preventMobile,
+        stopPropagation: vi.fn(),
+      } as unknown as MouseEvent);
+      expect(ctx.state.open).toBe(false);
+      expect(preventMobile).not.toHaveBeenCalled();
+      mdMobileMounted.unmount();
+
+      const mdDesktopMounted = mountSetup<{ onContentContextMenu: (event: MouseEvent) => void }>(
+        WorkspaceMarkdownView,
+        {
+          content: "hello",
+          mobile: false,
+          canViewSource: true,
+          canRefresh: true,
+          canOpenLocalActions: true,
+        },
+      );
+      mdDesktopMounted.exposed.onContentContextMenu({
+        clientX: 20,
+        clientY: 20,
+        target: null,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as MouseEvent);
+      expect(ctx.state.open).toBe(true);
+      const mdActions = ctx.state.items.filter(
+        (item): item is ContextMenuActionItem => item.kind !== "separator",
+      );
+      expect(mdActions[0]?.id).toBe("md-copy-selection");
+      mdDesktopMounted.unmount();
+
+      // Markdown view normalizes #text/SVGElement targets and ignores selection outside scrollRef
+      class MockNode {
+        parentElement: MockElement | null;
+        constructor(parentElement: MockElement | null = null) {
+          this.parentElement = parentElement;
+        }
+      }
+      class MockElement extends MockNode {
+        constructor(
+          private readonly codeBlock: MockElement | null = null,
+          private readonly codeEl: { textContent: string } | null = null,
+          parentElement: MockElement | null = null,
+        ) {
+          super(parentElement);
+        }
+        closest(selector: string) {
+          return selector === ".ws-md-code-block" ? this.codeBlock : null;
+        }
+        querySelector(selector: string) {
+          return selector === "pre > code" ? this.codeEl : null;
+        }
+        getAttribute() {
+          return null;
+        }
+      }
+      vi.stubGlobal("Node", MockNode);
+      vi.stubGlobal("Element", MockElement);
+
+      const codeBlock = new MockElement(null, { textContent: "const ok = true;" });
+      codeBlock.closest = (selector: string) =>
+        selector === ".ws-md-code-block" ? codeBlock : null;
+      const svgIcon = new MockElement(codeBlock);
+      const textNode = new MockNode(svgIcon);
+      const outsideNode = new MockNode();
+
+      vi.stubGlobal("window", {
+        matchMedia: () => ({ matches: false }),
+        innerWidth: 1280,
+        getSelection: () => ({
+          toString: () => "stale outside selection",
+          anchorNode: outsideNode,
+          focusNode: outsideNode,
+        }),
+      });
+
+      const mdBoundaryMounted = mountSetup<{
+        scrollRef: { value: { contains: (node: unknown) => boolean } | null };
+        onContentContextMenu: (event: MouseEvent) => void;
+      }>(WorkspaceMarkdownView, {
+        content: "```ts\nconst ok = true;\n```",
+        mobile: false,
+        canViewSource: true,
+        canRefresh: true,
+      });
+      mdBoundaryMounted.exposed.scrollRef.value = {
+        contains: (node: unknown) => node !== outsideNode,
+      };
+
+      resetContextMenuForTest();
+      mdBoundaryMounted.exposed.onContentContextMenu({
+        clientX: 30,
+        clientY: 30,
+        target: textNode,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as MouseEvent);
+      expect(ctx.state.open).toBe(true);
+      expect(
+        ctx.state.items.filter(
+          (item): item is ContextMenuActionItem => item.kind !== "separator",
+        )[0]?.id,
+      ).toBe("md-copy-code");
+
+      resetContextMenuForTest();
+      mdBoundaryMounted.exposed.onContentContextMenu({
+        clientX: 30,
+        clientY: 30,
+        target: svgIcon,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as MouseEvent);
+      expect(ctx.state.open).toBe(true);
+      expect(
+        ctx.state.items.filter(
+          (item): item is ContextMenuActionItem => item.kind !== "separator",
+        )[0]?.id,
+      ).toBe("md-copy-code");
+      mdBoundaryMounted.unmount();
+    } finally {
+      resetContextMenuForTest();
+      vi.unstubAllGlobals();
     }
   });
 });

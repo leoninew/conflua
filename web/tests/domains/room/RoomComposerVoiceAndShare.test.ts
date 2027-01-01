@@ -416,6 +416,89 @@ describe("RoomComposer voice input, shared draft (D01), SkillMessageEditor inser
     app.unmount();
   });
 
+  it("insertText expands collapsed composer, inserts text and focuses without emitting send", async () => {
+    const onSend = vi.fn();
+    const onDismissSendFailure = vi.fn();
+    const renderer = createMockRenderer();
+    const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
+
+    let setupState:
+      | {
+          editor: { value?: Record<string, unknown> };
+          isCollapsed: { value: boolean };
+          insertText: (text: string) => boolean;
+        }
+      | undefined;
+
+    const ComposerMount = {
+      ...RoomComposer,
+      ssrRender: undefined,
+      setup(props: Record<string, unknown>, ctx: SetupContext) {
+        const result = (
+          RoomComposer as unknown as {
+            setup: (p: Record<string, unknown>, c: SetupContext) => typeof setupState;
+          }
+        ).setup(props, ctx);
+        if (result) {
+          result.editor.value = {
+            insertText: editorSpies.insertText,
+            uploadImages: editorSpies.uploadImages,
+            focus: editorSpies.focus,
+            blur: editorSpies.blur,
+            dismissQuery: editorSpies.dismissQuery,
+          };
+        }
+        setupState = result;
+        return result;
+      },
+      render() {
+        return h("div");
+      },
+    };
+
+    const app = renderer.createApp(ComposerMount, {
+      roomId: "conflua",
+      channelId: "chan-1",
+      members: [],
+      sessions: [],
+      sending: false,
+      collapsible: true,
+      sendFailure: {
+        scope: "conflua:room:conflua:channel:chan-1",
+        draft: { content: "old", mentionedMemberIds: [] },
+        snapshot: "old",
+        error: { key: "errors.publish" },
+      },
+      onSend,
+      onDismissSendFailure,
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    app.mount(container);
+    await nextTick();
+
+    expect(setupState!.isCollapsed.value).toBe(true);
+    expect(setupState!.insertText("")).toBe(false);
+    expect(setupState!.isCollapsed.value).toBe(true);
+
+    editorSpies.insertText.mockReturnValueOnce(false);
+    expect(setupState!.insertText("`too-long.ts`")).toBe(false);
+    expect(onDismissSendFailure).not.toHaveBeenCalled();
+
+    editorSpies.focus.mockClear();
+    editorSpies.insertText.mockReturnValueOnce(true);
+    expect(setupState!.insertText("`src/main.rs`")).toBe(true);
+    expect(setupState!.isCollapsed.value).toBe(false);
+    expect(editorSpies.insertText).toHaveBeenLastCalledWith("`src/main.rs`");
+    expect(onDismissSendFailure).toHaveBeenCalledOnce();
+    await nextTick();
+    expect(editorSpies.focus).toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+
+    app.unmount();
+  });
+
   it("SkillMessageEditor.insertText inserts text at selection and enforces disabled/maxLength guards", async () => {
     const schema = new Schema({
       nodes: {

@@ -7,6 +7,7 @@ import {
   nextTick,
   ref,
   ssrContextKey,
+  type Component,
   type SetupContext,
 } from "vue";
 import { createMemoryHistory, createRouter } from "vue-router";
@@ -195,6 +196,12 @@ import RoomOverviewItem from "@/domains/room/RoomOverviewItem.vue";
 import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
 import { createAppI18n } from "@/i18n";
 import { appCacheKey } from "@/services/cacheKeys";
+import {
+  CONTEXT_MENU_TARGET_CLASS,
+  isContextMenuOpen,
+  resetContextMenuForTest,
+  useContextMenu,
+} from "@/services/contextMenu";
 import { resetDesktopShellUxForTest } from "@/services/desktopShellUx";
 import { clearShortcutBinding, resetKeyboardShortcutsForTest } from "@/services/keyboardShortcuts";
 import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
@@ -600,6 +607,7 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     const browserHtml = await renderToString(browserApp);
     expect(browserHtml).not.toContain("在文件管理器中打开");
     expect(browserHtml).not.toContain("在终端中打开");
+    expect(browserHtml).not.toContain("在外部 IDE 打开");
 
     // 2. Local desktop shell -> visible for rooms with workspacePath, hidden for empty workspacePath
     const openExplorerMock = vi
@@ -612,10 +620,15 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
       .mockResolvedValueOnce({ status: "ok" })
       .mockResolvedValueOnce({ status: "unsupported", code: "terminal_unavailable" })
       .mockRejectedValueOnce(new Error("boom"));
+    const openEditorMock = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "ok" })
+      .mockResolvedValueOnce({ status: "unsupported", code: "editor_unavailable" });
 
     desktopBridgeMocks.bridge = {
       open_workspace_in_explorer: openExplorerMock,
       open_workspace_in_terminal: openTerminalMock,
+      open_workspace_in_editor: openEditorMock,
     };
     vi.stubGlobal("window", {
       matchMedia: () => ({
@@ -649,12 +662,18 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
 
     expect(desktopHtml).toContain("在文件管理器中打开");
     expect(desktopHtml).toContain("在终端中打开");
+    expect(desktopHtml).toContain("在外部 IDE 打开");
 
     const alphaLabel = i18n.global.t("navigation.manageRoom", { name: "Alpha" });
     const noPathLabel = i18n.global.t("navigation.manageRoom", { name: "NoPath" });
     expect(
       capturedDropdownItems.some(
         (item) => item.menuLabel === noPathLabel && item.label === "在文件管理器中打开",
+      ),
+    ).toBe(false);
+    expect(
+      capturedDropdownItems.some(
+        (item) => item.menuLabel === noPathLabel && item.label === "在外部 IDE 打开",
       ),
     ).toBe(false);
 
@@ -664,8 +683,12 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     const alphaTerminal = capturedDropdownItems.find(
       (item) => item.menuLabel === alphaLabel && item.label === "在终端中打开",
     );
+    const alphaEditor = capturedDropdownItems.find(
+      (item) => item.menuLabel === alphaLabel && item.label === "在外部 IDE 打开",
+    );
     expect(alphaExplorer).toBeDefined();
     expect(alphaTerminal).toBeDefined();
+    expect(alphaEditor).toBeDefined();
 
     // Invokes bridge with ONLY roomId (no path) and maps failure statuses to toasts
     const toasts = useToastsStore(pinia);
@@ -677,6 +700,8 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
       () => alphaTerminal!.onSelect?.(),
       () => alphaTerminal!.onSelect?.(),
       () => alphaTerminal!.onSelect?.(),
+      () => alphaEditor!.onSelect?.(),
+      () => alphaEditor!.onSelect?.(),
     ]) {
       const before = toasts.items.length;
       const lastIdBefore = toasts.items.at(-1)?.id;
@@ -691,16 +716,26 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
 
     expect(openExplorerMock).toHaveBeenNthCalledWith(1, "room-1", null);
     expect(openTerminalMock).toHaveBeenNthCalledWith(1, "room-1", null);
+    expect(openEditorMock).toHaveBeenNthCalledWith(1, {
+      roomId: "room-1",
+      channelId: null,
+      rootId: null,
+      relativePath: null,
+      line: null,
+      column: null,
+    });
     expect(observedToasts).toEqual([
       "desktopShell.openPathMissing",
       "desktopShell.openPathMissing",
       "desktopShell.openTerminalUnavailable",
       "desktopShell.openFailed",
+      "externalEditor.unavailable",
     ]);
 
-    // 3. RoomOverviewDialog bubbles openExplorer / openTerminal from RoomOverviewItem
+    // 3. RoomOverviewDialog bubbles openExplorer / openTerminal / openEditor from RoomOverviewItem
     const onOpenExplorer = vi.fn();
     const onOpenTerminal = vi.fn();
+    const onOpenEditor = vi.fn();
     capturedDropdownItems.length = 0;
     const overviewApp = createSSRApp({
       render: () =>
@@ -712,6 +747,7 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
           canOpenWorkspace: true,
           onOpenExplorer,
           onOpenTerminal,
+          onOpenEditor,
         }),
     });
     overviewApp.use(pinia);
@@ -720,8 +756,10 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
 
     capturedDropdownItems.find((item) => item.label === "在文件管理器中打开")?.onSelect?.();
     capturedDropdownItems.find((item) => item.label === "在终端中打开")?.onSelect?.();
+    capturedDropdownItems.find((item) => item.label === "在外部 IDE 打开")?.onSelect?.();
     expect(onOpenExplorer).toHaveBeenCalledWith(sampleRooms[0]);
     expect(onOpenTerminal).toHaveBeenCalledWith(sampleRooms[0]);
+    expect(onOpenEditor).toHaveBeenCalledWith(sampleRooms[0]);
 
     // 4. Controlling a remote peer hides workspace open entries even in desktop shell
     selectDesktopPeer(desktopPeer({ targetId: "peer-remote", status: "authorized" }));
@@ -732,6 +770,7 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     const remoteHtml = await renderToString(remoteApp);
     expect(remoteHtml).not.toContain("在文件管理器中打开");
     expect(remoteHtml).not.toContain("在终端中打开");
+    expect(remoteHtml).not.toContain("在外部 IDE 打开");
   });
 
   it("collapses desktop project tabs via ... menu, flags collapsed unread activity, and uncollapses on selection", async () => {
@@ -1312,5 +1351,129 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     await renderMobileSwitcher();
     expect(uncollapseSpy).toHaveBeenCalledWith("room-2");
     expect(uiOrder.collapsedRooms).not.toContain("room-2");
+  });
+
+  it("opens context menu on non-current RoomOverviewItem without selecting it and skips mobile viewports", async () => {
+    let mobileMatches = false;
+    vi.stubGlobal("window", {
+      matchMedia: (query: string) => ({
+        matches: query.includes("720px") ? mobileMatches : false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
+    });
+    resetContextMenuForTest();
+    resetDesktopShellUxForTest();
+
+    let setupState: Record<string, unknown> | undefined;
+    const ItemForMount = {
+      ...RoomOverviewItem,
+      ssrRender: undefined,
+      render: () => h("li"),
+    } as unknown as Component;
+    const root = { type: "root", props: {}, children: [] as unknown[], parent: null };
+    const { createApp } = createRenderer<typeof root, typeof root>({
+      patchProp: () => undefined,
+      insert: (child, parent) => {
+        child.parent = parent as never;
+        parent.children.push(child);
+      },
+      remove: () => undefined,
+      createElement: (type) => ({ type, props: {}, children: [], parent: null }),
+      createText: (type) => ({ type, props: {}, children: [], parent: null }),
+      createComment: (type) => ({ type, props: {}, children: [], parent: null }),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      parentNode: (node) => node.parent,
+      nextSibling: () => null,
+    });
+
+    const onSelect = vi.fn();
+    const onOpenEditor = vi.fn();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const app = createApp({
+      render: () =>
+        h(ItemForMount, {
+          room: sampleRooms[1]!,
+          active: false,
+          hasActivity: false,
+          canOpenWorkspace: true,
+          onSelect,
+          onOpenEditor,
+          onVnodeMounted: (vnode: { component?: { setupState?: Record<string, unknown> } }) => {
+            setupState = vnode.component?.setupState;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(pinia);
+    app.use(createAppI18n("zh-CN"));
+    app.mount(root);
+
+    const classes = new Set<string>();
+    const rowEl = {
+      classList: {
+        add: (name: string) => classes.add(name),
+        remove: (name: string) => classes.delete(name),
+      },
+      focus: vi.fn(),
+      getBoundingClientRect: () => ({
+        left: 10,
+        top: 20,
+        right: 200,
+        bottom: 60,
+        width: 190,
+        height: 40,
+      }),
+    } as unknown as HTMLElement;
+
+    const handleRowContextMenu = setupState?.handleRowContextMenu as (event: MouseEvent) => void;
+    expect(handleRowContextMenu).toBeTypeOf("function");
+
+    // Desktop right-click opens menu, marks row highlight, and never emits select
+    const preventDefault = vi.fn();
+    handleRowContextMenu({
+      clientX: 100,
+      clientY: 40,
+      currentTarget: rowEl,
+      preventDefault,
+      stopPropagation: vi.fn(),
+    } as unknown as MouseEvent);
+    expect(isContextMenuOpen()).toBe(true);
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(classes.has(CONTEXT_MENU_TARGET_CLASS)).toBe(true);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    const openEditorItem = useContextMenu().state.items.find((item) => item.id === "openEditor");
+    expect(openEditorItem).toBeDefined();
+    if (
+      openEditorItem &&
+      openEditorItem.kind !== "separator" &&
+      openEditorItem.kind !== "submenu"
+    ) {
+      useContextMenu().close({ reason: "select" });
+      await openEditorItem.onSelect();
+    }
+    expect(onOpenEditor).toHaveBeenCalledOnce();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(classes.has(CONTEXT_MENU_TARGET_CLASS)).toBe(false);
+
+    // Mobile narrow viewport ignores right-click completely
+    mobileMatches = true;
+    const mobilePrevent = vi.fn();
+    handleRowContextMenu({
+      clientX: 100,
+      clientY: 40,
+      currentTarget: rowEl,
+      preventDefault: mobilePrevent,
+      stopPropagation: vi.fn(),
+    } as unknown as MouseEvent);
+    expect(isContextMenuOpen()).toBe(false);
+    expect(mobilePrevent).not.toHaveBeenCalled();
+
+    app.unmount();
+    resetContextMenuForTest();
   });
 });

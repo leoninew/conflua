@@ -9,6 +9,7 @@
       <button
         type="button"
         class="message-heading-action"
+        :data-member-action-id="interactiveMember?.id"
         :aria-label="
           t('sidebar.manageMember', {
             name: displayMemberName(interactiveMember, interactiveMember.id),
@@ -88,6 +89,7 @@
     v-else-if="interactiveMember"
     type="button"
     class="message-heading-action"
+    :data-member-action-id="interactiveMember?.id"
     aria-haspopup="menu"
     aria-expanded="false"
     :aria-label="
@@ -138,7 +140,7 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, ref, watch } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -149,6 +151,7 @@
     buildMemberRowActions,
     type MemberRowActionKey,
   } from "@/domains/room/memberSidebarAction";
+  import { onContextMenuOpen } from "@/services/contextMenu";
   import type { AgentRuntime, Member } from "@/services/roomApi";
 
   defineOptions({ inheritAttrs: false });
@@ -306,6 +309,19 @@
   const secondaryRowActions = computed(() =>
     rowActions.value.filter((action) => action.key !== "activity"),
   );
+
+  let stopContextMenuOpen: (() => void) | undefined;
+
+  onMounted(() => {
+    stopContextMenuOpen = onContextMenuOpen(() => {
+      menuOpen.value = false;
+    });
+  });
+
+  onBeforeUnmount(() => {
+    stopContextMenuOpen?.();
+    stopContextMenuOpen = undefined;
+  });
 
   defineExpose({ openLazyMenu, menuMounted, menuOpen });
 </script>

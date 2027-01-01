@@ -29,6 +29,7 @@
   import type * as Monaco from "monaco-editor";
   import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+  import { registerMonacoContextActions, resolveMonacoActionText } from "./monacoContextActions";
   import { createReadOnlyDiffOptions, loadMonaco, observeMonacoTheme } from "./monacoLoader";
   import type { MonacoModule } from "./monacoLoader";
   import { useWorkspaceText } from "./workspaceI18n";
@@ -46,6 +47,10 @@
       renderSideBySide?: boolean;
       mobile?: boolean;
       wordWrap?: boolean;
+      modifiedExists?: boolean;
+      canQuoteToChat?: boolean;
+      canOpenExternalIde?: boolean;
+      externalIdeLabel?: string;
     }>(),
     {
       cacheKey: "",
@@ -56,6 +61,10 @@
       renderSideBySide: true,
       mobile: false,
       wordWrap: false,
+      modifiedExists: true,
+      canQuoteToChat: true,
+      canOpenExternalIde: false,
+      externalIdeLabel: "",
     },
   );
 
@@ -63,6 +72,8 @@
 
   const emit = defineEmits<{
     (e: "hunk-change", payload: { current: number; total: number }): void;
+    (e: "quote-location", location: string): void;
+    (e: "open-external-at-line", payload: { line: number; column: number }): void;
   }>();
 
   const t = useWorkspaceText();
@@ -87,10 +98,51 @@
   let activeCacheKey: string | null = null;
   const diffModelCache = new Map<string, CachedDiffModels>();
   let updateListener: Monaco.IDisposable | null = null;
+  let actionDisposables: Monaco.IDisposable[] = [];
   let stopThemeObserver: (() => void) | null = null;
   let unmounted = false;
   let changeLines: number[] = [];
   let currentChangeIndex = 0;
+
+  function disposeContextActions(): void {
+    for (const disposable of actionDisposables) {
+      disposable.dispose();
+    }
+    actionDisposables = [];
+  }
+
+  function syncContextActions(): void {
+    disposeContextActions();
+    if (!diffEditor || props.mobile || !props.path) {
+      return;
+    }
+    const modifiedEditor = diffEditor.getModifiedEditor?.();
+    const originalEditor = diffEditor.getOriginalEditor?.();
+    if (modifiedEditor && typeof modifiedEditor.addAction === "function") {
+      actionDisposables.push(
+        ...registerMonacoContextActions(modifiedEditor, {
+          path: props.path,
+          canQuoteToChat: props.canQuoteToChat,
+          canOpenExternalIde: props.canOpenExternalIde && props.modifiedExists !== false,
+          externalIdeLabel: props.externalIdeLabel,
+          translate: t,
+          onQuoteLocation: (location) => emit("quote-location", location),
+          onOpenExternalIde: (payload) => emit("open-external-at-line", payload),
+        }),
+      );
+    }
+    if (originalEditor && typeof originalEditor.addAction === "function") {
+      actionDisposables.push(
+        ...registerMonacoContextActions(originalEditor, {
+          path: props.path,
+          canQuoteToChat: props.canQuoteToChat,
+          canOpenExternalIde: false,
+          translate: t,
+          onQuoteLocation: (location) => emit("quote-location", location),
+        }),
+      );
+    }
+  }
 
   function resolveCacheKey(): string {
     if (props.cacheKey) {
@@ -318,6 +370,7 @@
       });
       diffEditor = mod.editor.createDiffEditor(containerRef.value, buildDiffViewOptions());
       diffEditor.setModel({ original: originalModel, modified: modifiedModel });
+      syncContextActions();
       updateListener = diffEditor.onDidUpdateDiff(() => {
         refreshLineChanges();
       });
@@ -356,12 +409,31 @@
     },
   );
 
+  watch(
+    () =>
+      [
+        props.path,
+        props.mobile,
+        props.modifiedExists,
+        props.canQuoteToChat,
+        props.canOpenExternalIde,
+        props.externalIdeLabel,
+        resolveMonacoActionText(t, "workspace.monaco.copyPathAndLine"),
+        resolveMonacoActionText(t, "workspace.monaco.quoteLocation"),
+        resolveMonacoActionText(t, "workspace.monaco.openExternalIdeAtLine"),
+      ] as const,
+    () => {
+      syncContextActions();
+    },
+  );
+
   onMounted(() => {
     void initDiffEditor();
   });
 
   onBeforeUnmount(() => {
     unmounted = true;
+    disposeContextActions();
     stopThemeObserver?.();
     stopThemeObserver = null;
     updateListener?.dispose();

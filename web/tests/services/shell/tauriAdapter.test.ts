@@ -120,6 +120,12 @@ describe("tauriAdapter", () => {
     await expect(bridge.open_workspace_in_explorer?.("room-1")).rejects.toThrow(
       /Tauri shell runtime/i,
     );
+    await expect(
+      bridge.open_workspace_in_terminal?.("room-1", null, {
+        rootId: "main",
+        relativePath: "src/main.rs",
+      }),
+    ).rejects.toThrow(/Tauri shell runtime/i);
     expect(await syncDesktopShellLanguage("en")).toBe(false);
     expect(invokeMock).not.toHaveBeenCalled();
     expect(openDialogMock).not.toHaveBeenCalled();
@@ -224,6 +230,34 @@ describe("tauriAdapter", () => {
     expect(invokeMock).toHaveBeenCalledWith("desktop_open_workspace_terminal", {
       roomId: "room-1",
       channelId: null,
+    });
+
+    await expect(
+      bridge.open_workspace_in_explorer?.("room-1", "ch-1", {
+        rootId: "worktree:0123456789ab",
+        relativePath: "src/main.rs",
+      }),
+    ).resolves.toEqual({ status: "ok" });
+    expect(invokeMock).toHaveBeenCalledWith("desktop_open_workspace_explorer", {
+      roomId: "room-1",
+      channelId: "ch-1",
+      rootId: "worktree:0123456789ab",
+      relativePath: "src/main.rs",
+    });
+
+    await expect(
+      bridge.open_workspace_in_terminal?.("room-1", null, {
+        relativePath: "src/main.rs",
+      }),
+    ).resolves.toEqual({
+      status: "missing_path",
+      code: "workspace_path_not_found",
+    });
+    expect(invokeMock).toHaveBeenCalledWith("desktop_open_workspace_terminal", {
+      roomId: "room-1",
+      channelId: null,
+      rootId: null,
+      relativePath: "src/main.rs",
     });
 
     await expect(
