@@ -14,6 +14,7 @@ pub use bootstrap::{
     StoragePresenceRefresher,
 };
 pub use delivery::StorageDeliveryCoordinator;
+pub(crate) use delivery_images::project_delivery_content_and_images;
 pub(crate) use port::lookup_adapter_external_sessions;
 pub use port::LiveRuntimeAdapter;
 

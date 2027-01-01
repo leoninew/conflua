@@ -18,6 +18,7 @@ use crate::process::{
 use crate::traits::{RuntimeError, RuntimeResult};
 
 pub type CodexNotificationHandler = Arc<dyn Fn(&str, &Value) + Send + Sync>;
+pub type CodexCloseHandler = Arc<dyn Fn() + Send + Sync>;
 
 /// Unwrap official Windows npm Codex shims (`codex.cmd` / `codex.ps1`) to `[node, codex.js, ...]`.
 ///
@@ -110,6 +111,7 @@ pub fn resolve_codex_command(
 struct Inner {
     next_id: AtomicU64,
     closed: AtomicBool,
+    close_notified: AtomicBool,
     pending: Mutex<HashMap<u64, oneshot::Sender<RuntimeResult<Value>>>>,
     stdin: AsyncMutex<Option<ChildStdin>>,
 }
@@ -121,6 +123,7 @@ pub struct CodexStdioClient {
     inner: Arc<Inner>,
     process: AsyncMutex<Option<ManagedProcess>>,
     reader_task: AsyncMutex<Option<JoinHandle<()>>>,
+    on_close: Option<CodexCloseHandler>,
     default_timeout: Duration,
 }
 
@@ -130,6 +133,23 @@ impl CodexStdioClient {
         default_timeout: Duration,
         env_overrides: Option<&BTreeMap<String, String>>,
         on_notification: Option<CodexNotificationHandler>,
+    ) -> RuntimeResult<Self> {
+        Self::spawn_with_close(
+            command,
+            default_timeout,
+            env_overrides,
+            on_notification,
+            None,
+        )
+        .await
+    }
+
+    pub async fn spawn_with_close(
+        command: &[String],
+        default_timeout: Duration,
+        env_overrides: Option<&BTreeMap<String, String>>,
+        on_notification: Option<CodexNotificationHandler>,
+        on_close: Option<CodexCloseHandler>,
     ) -> RuntimeResult<Self> {
         let env = child_environment(env_overrides);
         let resolved_argv = resolve_codex_command(command, &env)?;
@@ -163,11 +183,13 @@ impl CodexStdioClient {
         let inner = Arc::new(Inner {
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            close_notified: AtomicBool::new(false),
             pending: Mutex::new(HashMap::new()),
             stdin: AsyncMutex::new(Some(stdin)),
         });
 
         let reader_inner = Arc::clone(&inner);
+        let reader_on_close = on_close.clone();
         let reader_task = tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -259,12 +281,18 @@ impl CodexStdioClient {
                     }));
                 }
             }
+            if let Some(ref handler) = reader_on_close {
+                if !reader_inner.close_notified.swap(true, Ordering::SeqCst) {
+                    handler();
+                }
+            }
         });
 
         Ok(Self {
             inner,
             process: AsyncMutex::new(Some(ManagedProcess::new(child, Duration::from_millis(300)))),
             reader_task: AsyncMutex::new(Some(reader_task)),
+            on_close,
             default_timeout,
         })
     }
@@ -401,6 +429,11 @@ impl CodexStdioClient {
                     runtime: "codex".into(),
                     message: "Codex transport closed".into(),
                 }));
+            }
+        }
+        if let Some(ref handler) = self.on_close {
+            if !self.inner.close_notified.swap(true, Ordering::SeqCst) {
+                handler();
             }
         }
     }

@@ -102,6 +102,25 @@ pub(super) async fn publish_internal(
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
 
+    let room = state
+        .storage
+        .get_room(&ch.room_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let has_session_header = headers
+        .get("x-conflua-session-id")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| !v.trim().is_empty());
+    if room.is_direct() && has_session_header {
+        return Err(AppError::new(
+            DomainError::conflict(
+                "direct_channel_publish_not_needed",
+                "直聊模式回复会自动流式展示并落库，无需调用 message_publish 向当前直聊频道发消息",
+            ),
+            rid,
+        ));
+    }
+
     let members = state
         .storage
         .list_members(&ch.room_id, &ch.id, false)
@@ -351,6 +370,8 @@ pub(super) async fn publish_internal(
         reply_to_message_id,
         created_at: now,
         deliveries,
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
 
     match state

@@ -7,7 +7,8 @@ use crate::acp::dialect::{AcpDialect, AcpOpenState};
 use crate::process::https_proxy_overrides;
 use crate::traits::{
     AgentRuntimeAdapter, BoxFuture, DeliveryReceipt, DeliveryRequest, InterruptResult, ModelInfo,
-    RuntimeError, RuntimeKind, RuntimeResult, SessionInfo, SessionStatus,
+    PromptMode, RuntimeError, RuntimeKind, RuntimeResult, SessionCreateOptions, SessionInfo,
+    SessionStatus,
 };
 
 /// Unified ACP terminal activity event callback: `(session_id, event_payload)`.
@@ -26,11 +27,37 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         model: Option<&str>,
         reasoning_effort: Option<&str>,
     ) -> RuntimeResult<SessionInfo> {
+        self.create_session_with_options(
+            working_path,
+            model,
+            reasoning_effort,
+            SessionCreateOptions::default(),
+        )
+        .await
+    }
+
+    /// Allocate a brand-new ACP session with explicit [`SessionCreateOptions`] (e.g.
+    /// `PromptMode::Direct` vs `PromptMode::Collaboration`).
+    pub async fn create_session_with_options(
+        &self,
+        working_path: &str,
+        model: Option<&str>,
+        reasoning_effort: Option<&str>,
+        options: SessionCreateOptions,
+    ) -> RuntimeResult<SessionInfo> {
         let session_id = self.allocate_session(working_path).await?;
         let lock = self.session_open_lock(&session_id).await;
         let _guard = lock.lock().await;
+        self.remember_session_prompt_mode(&session_id, options.prompt_mode);
         let worker = self
-            .open_worker_locked(&session_id, working_path, model, reasoning_effort, false)
+            .open_worker_locked(
+                &session_id,
+                working_path,
+                model,
+                reasoning_effort,
+                false,
+                options.prompt_mode,
+            )
             .await?;
         self.invalidate_session_list_cache();
         Ok(worker.snapshot())
@@ -73,6 +100,28 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         cwd: &str,
         preferred_effort: Option<&str>,
     ) -> RuntimeResult<SessionInfo> {
+        self.resume_session_info_with_options(
+            session_id,
+            cwd,
+            preferred_effort,
+            SessionCreateOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn resume_session_info_with_options(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        preferred_effort: Option<&str>,
+        options: SessionCreateOptions,
+    ) -> RuntimeResult<SessionInfo> {
+        let effective_mode = if options.prompt_mode.is_direct() {
+            self.remember_session_prompt_mode(session_id, PromptMode::Direct);
+            PromptMode::Direct
+        } else {
+            self.prompt_mode_for_session(session_id)
+        };
         if let Some(worker) = self.get_live_worker(session_id) {
             return Ok(worker.snapshot());
         }
@@ -111,7 +160,12 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
             });
         };
         let worker = self
-            .ensure_worker_with_effort(session_id, &resolved_cwd, preferred_effort)
+            .ensure_worker_with_options(
+                session_id,
+                &resolved_cwd,
+                preferred_effort,
+                Some(effective_mode),
+            )
             .await?;
         let mut snap = worker.snapshot();
         let has_real_summary_title = !summary.name.trim().is_empty()
@@ -446,16 +500,26 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
         request: &'a DeliveryRequest,
     ) -> BoxFuture<'a, RuntimeResult<DeliveryReceipt>> {
         Box::pin(async move {
+            let explicit_mode = request
+                .prompt_mode
+                .is_direct()
+                .then_some(PromptMode::Direct);
             let worker = self
-                .ensure_worker_with_effort(
+                .ensure_worker_with_options(
                     &request.target_session_id,
                     &request.workspace_path,
                     request.preferred_reasoning_effort.as_deref(),
+                    explicit_mode,
                 )
                 .await?;
-            worker
-                .submit_prompt(request.render_text(), &request.images)
-                .await
+            let rendered = if worker.prompt_mode.is_direct() && !request.prompt_mode.is_direct() {
+                let mut direct_req = request.clone();
+                direct_req.prompt_mode = PromptMode::Direct;
+                direct_req.render_text()
+            } else {
+                request.render_text()
+            };
+            worker.submit_prompt(rendered, &request.images).await
         })
     }
 

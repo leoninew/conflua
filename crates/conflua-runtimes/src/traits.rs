@@ -23,6 +23,63 @@ pub const CONFLUA_SYSTEM_PROMPT_APPEND: &str =
      message_publish 支持同项目（同 room）跨频道投递（多活跃频道消歧时传 source_channel_id）；\
      发起跨频道投递时必须向 @用户 知会目标频道、接收人、消息 #seq 与投递目的，严禁静默串联或无意义跨频道“收到”循环。";
 
+pub const CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND: &str =
+    "你正在 Conflua 1 对 1 直聊模式中与用户直接对话。你的普通助手文本输出会实时流式展示给用户并自动保存为频道消息，\
+     请直接输出正文回答用户即可，不要调用 conflua MCP 的 message_publish 向当前直聊频道重复发消息。\
+     你仍可照常使用 conflua MCP 查询或管理其他项目、频道、成员、会话、任务与全局偏好；\
+     若本轮消息附带只读参考上下文（如当前查看的项目或频道名称与 ID），仅作参考以便按需调用 MCP，勿自行切换工作目录。";
+
+/// Prompt/delivery mode distinguishing multi-agent collaboration rooms from 1-on-1 direct chats.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptMode {
+    #[default]
+    Collaboration,
+    Direct,
+}
+
+impl PromptMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Collaboration => "collaboration",
+            Self::Direct => "direct",
+        }
+    }
+
+    pub fn is_direct(self) -> bool {
+        matches!(self, Self::Direct)
+    }
+
+    pub fn system_prompt_append(self) -> &'static str {
+        match self {
+            Self::Collaboration => CONFLUA_SYSTEM_PROMPT_APPEND,
+            Self::Direct => CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND,
+        }
+    }
+}
+
+/// Optional options passed when creating or resuming a managed runtime session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCreateOptions {
+    #[serde(default)]
+    pub prompt_mode: PromptMode,
+}
+
+impl SessionCreateOptions {
+    pub fn direct() -> Self {
+        Self {
+            prompt_mode: PromptMode::Direct,
+        }
+    }
+
+    pub fn collaboration() -> Self {
+        Self {
+            prompt_mode: PromptMode::Collaboration,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RuntimeKind {
@@ -294,7 +351,7 @@ pub struct DeliveryImage {
     pub media_type: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeliveryRequest {
     pub delivery_id: String,
@@ -318,6 +375,10 @@ pub struct DeliveryRequest {
     pub steer_if_active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub prompt_mode: PromptMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_context_header: Option<String>,
 }
 
 /// Encode bytes using RFC 4648 standard Base64 (used for ACP / Claude multimodal image blocks).
@@ -360,7 +421,29 @@ impl DeliveryRequest {
 
     /// Format delivery text expanding known inline `[label](skill:<id>)` references with `skill_prefix`
     /// (`/` for ACP/Claude, `$` for Codex).
+    ///
+    /// In `PromptMode::Collaboration`, appends the Conflua routing metadata footer verbatim.
+    /// In `PromptMode::Direct`, omits the routing footer and optionally prepends
+    /// `direct_context_header` when non-empty.
     pub fn render_text_with_skill_prefix(&self, skill_prefix: &str) -> String {
+        let rendered = crate::inline_skills::render_inline_skills(
+            &self.content,
+            &self.capabilities,
+            skill_prefix,
+        );
+        let body = rendered.trim_end();
+        if self.prompt_mode.is_direct() {
+            let header = self
+                .direct_context_header
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            return match (header, body.is_empty()) {
+                (Some(h), true) => h.to_string(),
+                (Some(h), false) => format!("{h}\n\n{body}"),
+                (None, _) => body.to_string(),
+            };
+        }
         let mut meta = vec![
             format!("channelId:{}", self.channel_id),
             format!("messageSeq:{}", self.message_seq),
@@ -378,12 +461,6 @@ impl DeliveryRequest {
             meta.push(format!("referMessageSeq:{refer}"));
         }
         let footer = meta.join(" ");
-        let rendered = crate::inline_skills::render_inline_skills(
-            &self.content,
-            &self.capabilities,
-            skill_prefix,
-        );
-        let body = rendered.trim_end();
         if body.is_empty() {
             footer
         } else {
@@ -537,6 +614,8 @@ mod tests {
             images: vec![],
             steer_if_active: false,
             preferred_reasoning_effort: None,
+            prompt_mode: PromptMode::Collaboration,
+            direct_context_header: None,
         };
         assert_eq!(
             req.render_text(),
@@ -673,5 +752,102 @@ mod tests {
         );
         assert_eq!(filtered.models.len(), 1);
         assert_eq!(filtered.models[0].model, "gemini-4-neon");
+    }
+
+    #[test]
+    fn delivery_request_direct_mode_omits_footer_expands_skills_and_attaches_context_header() {
+        let skill_id = "skill-0123456789abcdef";
+        let req = DeliveryRequest {
+            delivery_id: "d-direct-1".into(),
+            channel_id: "ch-direct".into(),
+            sender_channel_id: Some("ch-other".into()),
+            message_seq: 9,
+            sender: "user".into(),
+            recipient: "agent".into(),
+            target_session_id: "s-direct".into(),
+            client_message_id: "c-direct".into(),
+            workspace_path: "/chats".into(),
+            content: format!("请用 [dbtalk:dbtalk](skill:{skill_id}) 查一下  \n"),
+            refer_message_seq: Some(3),
+            capabilities: vec![CapabilityRef {
+                kind: "skill".into(),
+                id: skill_id.into(),
+                name: "dbtalk:dbtalk".into(),
+            }],
+            images: vec![],
+            steer_if_active: false,
+            preferred_reasoning_effort: None,
+            prompt_mode: PromptMode::Direct,
+            direct_context_header: None,
+        };
+        assert_eq!(req.render_text(), "请用 /dbtalk:dbtalk 查一下");
+        assert_eq!(
+            req.render_text_with_skill_prefix("$"),
+            "请用 $dbtalk:dbtalk 查一下"
+        );
+        assert!(!req.render_text().contains("channelId:"));
+        assert!(!req.render_text().contains("messageSeq:"));
+        assert!(!req.render_text().contains("sender:"));
+        assert!(!req.render_text().contains("recipient:"));
+
+        let with_header = DeliveryRequest {
+            direct_context_header: Some(
+                "[参考上下文] 项目：Conflua (r1) · 频道：general (c1)".into(),
+            ),
+            ..req.clone()
+        };
+        assert_eq!(
+            with_header.render_text(),
+            "[参考上下文] 项目：Conflua (r1) · 频道：general (c1)\n\n请用 /dbtalk:dbtalk 查一下"
+        );
+        assert_eq!(with_header.workspace_path, "/chats");
+
+        let header_only = DeliveryRequest {
+            content: "   ".into(),
+            ..with_header
+        };
+        assert_eq!(
+            header_only.render_text(),
+            "[参考上下文] 项目：Conflua (r1) · 频道：general (c1)"
+        );
+
+        let empty_direct = DeliveryRequest {
+            content: "   ".into(),
+            direct_context_header: Some("   ".into()),
+            ..req
+        };
+        assert_eq!(empty_direct.render_text(), "");
+    }
+
+    #[test]
+    fn prompt_mode_serde_and_direct_prompt_append_contract() {
+        assert_eq!(PromptMode::default(), PromptMode::Collaboration);
+        assert_eq!(
+            PromptMode::Collaboration.system_prompt_append(),
+            CONFLUA_SYSTEM_PROMPT_APPEND
+        );
+        assert_eq!(
+            PromptMode::Direct.system_prompt_append(),
+            CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND
+        );
+        assert!(CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND.contains("message_publish"));
+        assert!(CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND.contains("直聊"));
+        assert!(CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND.contains("conflua MCP"));
+
+        // Deserializing legacy JSON without promptMode/directContextHeader defaults to Collaboration.
+        let legacy = json!({
+            "deliveryId": "d1",
+            "channelId": "c1",
+            "messageSeq": 1,
+            "sender": "u",
+            "recipient": "a",
+            "targetSessionId": "s1",
+            "clientMessageId": "cm1",
+            "workspacePath": "/ws",
+            "content": "hi"
+        });
+        let parsed: DeliveryRequest = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.prompt_mode, PromptMode::Collaboration);
+        assert_eq!(parsed.direct_context_header, None);
     }
 }

@@ -39,6 +39,8 @@ fn stub_message(seq: i64) -> Message {
         reply_to_message_id: None,
         created_at: Utc::now(),
         deliveries: Vec::new(),
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     }
 }
 

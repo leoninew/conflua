@@ -107,7 +107,7 @@ fn percent_decode_utf8(input: &str) -> String {
 /// Project managed `/api/channel/{cid}/image/{id}` URLs to clean local file paths and collect
 /// deduplicated multimodal image attachments (managed uploads + sandboxed workspace raster images),
 /// matching Python `ImageMessageText.text()` + `ImageMessageText.delivery_images()`.
-pub(super) fn project_delivery_content_and_images(
+pub(crate) fn project_delivery_content_and_images(
     images_root: Option<&Path>,
     room_id: &str,
     channel_id: &str,

@@ -88,7 +88,7 @@ impl Storage {
                 }
                 if let Some(pub_id) = message.publication_id.as_deref() {
                     let existing_row = sqlx::query(
-                        "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted
+                        "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, message_kind, meta_json, created_at, is_deleted
                          FROM messages
                          WHERE room_id = ? AND channel_id = ? AND publisher_id = ? AND publication_id = ?
                          ORDER BY is_deleted ASC, seq DESC LIMIT 1",
@@ -188,7 +188,7 @@ impl Storage {
                 }
                 if let Some(pub_id) = message.publication_id.as_deref() {
                     let existing_row = sqlx::query(
-                        "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted
+                        "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, message_kind, meta_json, created_at, is_deleted
                          FROM messages
                          WHERE room_id = $1 AND channel_id = $2 AND publisher_id = $3 AND publication_id = $4
                          ORDER BY is_deleted ASC, seq DESC LIMIT 1",

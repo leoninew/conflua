@@ -31,6 +31,8 @@ fn make_req(sid: &str, seq: i64, content: &str) -> DeliveryRequest {
         images: vec![],
         steer_if_active: false,
         preferred_reasoning_effort: None,
+        prompt_mode: crate::traits::PromptMode::Collaboration,
+        direct_context_header: None,
     }
 }
 
@@ -1573,4 +1575,201 @@ for line in sys.stdin:
     assert_eq!(degraded.reasoning_effort.as_deref(), Some("low"));
     grok_with_cfg.shutdown().await;
     grok.shutdown().await;
+}
+
+#[tokio::test]
+async fn acp_direct_mode_switches_prompt_keeps_mcp_and_omits_delivery_footer() {
+    let dir = tempdir().unwrap();
+    let capture_path = dir.path().join("captured.jsonl");
+    let script = dir.path().join("stub_prompt_mode.py");
+    let capture_escaped = capture_path.display().to_string();
+    fs::write(
+        &script,
+        format!(
+            r#"import json, sys, uuid
+log_path = {capture_escaped:?}
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    rid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        resp = {{"protocolVersion": 1, "agentCapabilities": {{}}}}
+    elif method == "session/new":
+        resp = {{"sessionId": str(uuid.uuid4())}}
+    elif method == "session/resume":
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({{"method": method, "params": params}}) + "\n")
+        resp = {{"configOptions": []}}
+    elif method == "session/prompt":
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({{"method": method, "params": params}}) + "\n")
+        resp = {{"stopReason": "end_turn"}}
+    else:
+        resp = {{}}
+    if rid is not None:
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": resp}}) + "\n")
+        sys.stdout.flush()
+"#
+        ),
+    )
+    .unwrap();
+
+    // Antigravity: Direct mode injects CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND into systemPrompt.append.
+    let agy = AcpRuntimeAdapter::new(
+        AntigravityDialect,
+        AcpLaunchConfig::new(
+            vec!["python3".into(), script.display().to_string()],
+            "http://127.0.0.1:9081",
+        ),
+    );
+    let agy_session = agy
+        .create_session_with_options(
+            "/chats",
+            None,
+            None,
+            crate::traits::SessionCreateOptions::direct(),
+        )
+        .await
+        .unwrap();
+    let mut agy_req = make_req(&agy_session.id, 1, "你好直聊");
+    agy_req.prompt_mode = crate::traits::PromptMode::Direct;
+    agy_req.direct_context_header = Some("[ref] room:R1 channel:C1".into());
+    agy.deliver(&agy_req).await.unwrap();
+    for _ in 0..50 {
+        let count = fs::read_to_string(&capture_path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"session/prompt\""))
+            .count();
+        if count >= 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    agy.shutdown().await;
+
+    // Grok: Direct mode injects CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND into _meta.rules.
+    let grok = AcpRuntimeAdapter::new(
+        GrokDialect,
+        AcpLaunchConfig::new(
+            vec![
+                "python3".into(),
+                script.display().to_string(),
+                "agent".into(),
+            ],
+            "http://127.0.0.1:9081",
+        ),
+    );
+    let grok_session = grok
+        .create_session_with_options(
+            "/chats",
+            None,
+            None,
+            crate::traits::SessionCreateOptions::direct(),
+        )
+        .await
+        .unwrap();
+    let mut grok_req = make_req(&grok_session.id, 2, "你好 Grok");
+    grok_req.prompt_mode = crate::traits::PromptMode::Direct;
+    grok.deliver(&grok_req).await.unwrap();
+    for _ in 0..50 {
+        let count = fs::read_to_string(&capture_path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"session/prompt\""))
+            .count();
+        if count >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    grok.shutdown().await;
+
+    // Grok collaboration mode still keeps CONFLUA_SYSTEM_PROMPT_APPEND and footer.
+    let grok_collab = AcpRuntimeAdapter::new(
+        GrokDialect,
+        AcpLaunchConfig::new(
+            vec![
+                "python3".into(),
+                script.display().to_string(),
+                "agent".into(),
+            ],
+            "http://127.0.0.1:9081",
+        ),
+    );
+    let grok_collab_session = grok_collab
+        .create_session("/tmp", None, None)
+        .await
+        .unwrap();
+    grok_collab
+        .deliver(&make_req(&grok_collab_session.id, 3, "协作消息"))
+        .await
+        .unwrap();
+    for _ in 0..50 {
+        let count = fs::read_to_string(&capture_path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("\"session/prompt\""))
+            .count();
+        if count >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    grok_collab.shutdown().await;
+
+    let logged: Vec<Value> = fs::read_to_string(&capture_path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+
+    let resumes: Vec<&Value> = logged
+        .iter()
+        .filter(|v| v["method"] == "session/resume")
+        .collect();
+    assert_eq!(resumes.len(), 3);
+
+    // Antigravity direct resume keeps MCP and uses direct prompt.
+    let agy_resume = &resumes[0]["params"];
+    assert_eq!(agy_resume["mcpServers"][0]["name"], "conflua");
+    assert_eq!(
+        agy_resume["_meta"]["antigravity"]["systemPrompt"]["append"],
+        crate::traits::CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND
+    );
+
+    // Grok direct resume keeps MCP and uses direct prompt.
+    let grok_resume = &resumes[1]["params"];
+    assert_eq!(grok_resume["mcpServers"][0]["name"], "conflua");
+    assert_eq!(
+        grok_resume["_meta"]["rules"],
+        crate::traits::CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND
+    );
+
+    // Grok collaboration resume keeps original CONFLUA_SYSTEM_PROMPT_APPEND.
+    let grok_collab_resume = &resumes[2]["params"];
+    assert_eq!(grok_collab_resume["mcpServers"][0]["name"], "conflua");
+    assert_eq!(
+        grok_collab_resume["_meta"]["rules"],
+        crate::traits::CONFLUA_SYSTEM_PROMPT_APPEND
+    );
+
+    let prompts: Vec<&Value> = logged
+        .iter()
+        .filter(|v| v["method"] == "session/prompt")
+        .collect();
+    assert_eq!(prompts.len(), 3);
+    assert_eq!(
+        prompts[0]["params"]["prompt"][0]["text"],
+        "[ref] room:R1 channel:C1\n\n你好直聊"
+    );
+    assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "你好 Grok");
+    assert!(prompts[2]["params"]["prompt"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("channelId:c1 messageSeq:3"));
 }

@@ -237,6 +237,8 @@ async fn full_16_table_crud_constraints_search_and_dag() {
             steered_turn_id: None,
             delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .insert_message(&room_id, &chan_id, &msg1)
@@ -260,6 +262,8 @@ async fn full_16_table_crud_constraints_search_and_dag() {
         reply_to_message_id: Some(m1_id.clone()),
         created_at: now,
         deliveries: vec![],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .insert_message(&room_id, &chan_id, &msg2)
@@ -696,6 +700,8 @@ async fn publish_message_atomic_handles_concurrent_seqs_events_and_publication_i
                 reply_to_message_id: None,
                 created_at: now,
                 deliveries: vec![],
+                message_kind: conflua_domain::models::MessageKind::Chat,
+                direct_meta: None,
             };
             st.publish_message_atomic(&rid, &cid, &mut msg)
                 .await
@@ -747,6 +753,8 @@ async fn publish_message_atomic_handles_concurrent_seqs_events_and_publication_i
                 reply_to_message_id: None,
                 created_at: now,
                 deliveries: vec![],
+                message_kind: conflua_domain::models::MessageKind::Chat,
+                direct_meta: None,
             };
             st.publish_message_atomic(&rid, &cid, &mut msg)
                 .await
@@ -952,6 +960,8 @@ async fn pending_delivery_probe_atomic_claim_prevents_double_claim_and_completes
             steered_turn_id: None,
             delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     let created1 = match storage
         .publish_message_atomic(&room_id, &chan_id, &mut msg1)
@@ -1001,6 +1011,8 @@ async fn pending_delivery_probe_atomic_claim_prevents_double_claim_and_completes
             steered_turn_id: None,
             delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic(&room_id, &chan_id, &mut msg2)
@@ -1365,6 +1377,8 @@ async fn channel_message_heads_summary_filters_active_excludes_human_and_reports
         reply_to_message_id: None,
         created_at: base_time,
         deliveries: vec![],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
 
     // ch_default: seq 1 human, seq 2 agent, seq 3 human, seq 4 agent (soft-deleted) -> latest_seq = 2
@@ -1689,6 +1703,8 @@ async fn external_session_inbox_pull_ack_and_push_dispatch_isolation() {
                 delivery_mode: DeliveryMode::Pull,
             },
         ],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic(&room_id, &ch_active, &mut msg1)
@@ -1757,6 +1773,8 @@ async fn external_session_inbox_pull_ack_and_push_dispatch_isolation() {
                 delivery_mode: DeliveryMode::Pull,
             },
         ],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic(&room_id, &ch_active, &mut msg_edge)
@@ -1857,6 +1875,8 @@ async fn external_session_inbox_pull_ack_and_push_dispatch_isolation() {
                 delivery_mode: DeliveryMode::Push,
             },
         ],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic(&room_id, &ch_active, &mut msg2)
@@ -2060,6 +2080,8 @@ async fn channel_event_broadcast_notifies_post_commit_across_writes() {
             steered_turn_id: None,
             delivery_mode: DeliveryMode::Push,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     let created_msg = match storage_clone
         .publish_message_atomic(&room_id, &chan_id, &mut msg)
@@ -2356,6 +2378,8 @@ async fn batch_message_hydration_message_exists_and_heads_index_plan() {
             reply_to_message_id: created_ids.last().cloned(),
             created_at: now,
             deliveries: vec![d1, d2],
+            message_kind: conflua_domain::models::MessageKind::Chat,
+            direct_meta: None,
         };
         let saved = match storage
             .publish_message_atomic(&room_id, &chan_id, &mut msg)

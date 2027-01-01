@@ -12,6 +12,7 @@ use super::session::{
     ClaudeModelOption, ClaudeRuntimeConfig, ManagedClaudeSession, TerminalCallback,
 };
 use super::sessions_store::{ClaudeSessionInfo, ClaudeSessionStore};
+use crate::traits::{PromptMode, SessionCreateOptions};
 
 const CLAUDE_MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
 
@@ -21,6 +22,7 @@ pub struct ClaudeRuntimeAdapter {
     config: ClaudeRuntimeConfig,
     config_dir: Option<PathBuf>,
     workers: Mutex<HashMap<String, Arc<ManagedClaudeSession>>>,
+    session_prompt_modes: Mutex<HashMap<String, PromptMode>>,
     model_cache: Mutex<Option<(Instant, Vec<ClaudeModelOption>)>>,
     model_refresh_lock: AsyncMutex<()>,
     activity_cb: Mutex<Option<ActivityCallback>>,
@@ -39,6 +41,7 @@ impl ClaudeRuntimeAdapter {
             config,
             config_dir,
             workers: Mutex::new(HashMap::new()),
+            session_prompt_modes: Mutex::new(HashMap::new()),
             model_cache: Mutex::new(None),
             model_refresh_lock: AsyncMutex::new(()),
             activity_cb: Mutex::new(None),
@@ -208,6 +211,20 @@ impl ClaudeRuntimeAdapter {
         .flatten()
     }
 
+    pub fn remember_session_prompt_mode(&self, session_id: &str, mode: PromptMode) {
+        if let Ok(mut map) = self.session_prompt_modes.lock() {
+            map.insert(session_id.to_ascii_lowercase(), mode);
+        }
+    }
+
+    pub fn prompt_mode_for_session(&self, session_id: &str) -> PromptMode {
+        self.session_prompt_modes
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&session_id.to_ascii_lowercase()).copied())
+            .unwrap_or_default()
+    }
+
     pub async fn ensure_worker(
         &self,
         session_id: &str,
@@ -215,9 +232,28 @@ impl ClaudeRuntimeAdapter {
         model: Option<String>,
         effort: Option<String>,
     ) -> Result<Arc<ManagedClaudeSession>, ClaudeError> {
+        self.ensure_worker_with_mode(session_id, cwd, model, effort, None)
+            .await
+    }
+
+    pub async fn ensure_worker_with_mode(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+        model: Option<String>,
+        effort: Option<String>,
+        explicit_prompt_mode: Option<PromptMode>,
+    ) -> Result<Arc<ManagedClaudeSession>, ClaudeError> {
         let canonical = Uuid::parse_str(session_id)
             .map_err(|_| ClaudeError::Rejected("无效的 Claude Code 会话 ID".into()))?
             .to_string();
+        if let Some(mode) = explicit_prompt_mode {
+            if mode.is_direct() {
+                self.remember_session_prompt_mode(&canonical, mode);
+            }
+        }
+        let prompt_mode =
+            explicit_prompt_mode.unwrap_or_else(|| self.prompt_mode_for_session(&canonical));
         if let Ok(map) = self.workers.lock() {
             if let Some(existing) = map.get(&canonical) {
                 if existing.is_alive() {
@@ -239,7 +275,7 @@ impl ClaudeRuntimeAdapter {
             }
         };
         let worker = Arc::new(
-            ManagedClaudeSession::start(
+            ManagedClaudeSession::start_with_mode(
                 canonical.clone(),
                 resolved_cwd,
                 &self.config,
@@ -253,6 +289,7 @@ impl ClaudeRuntimeAdapter {
                 stored_info.and_then(|i| i.model),
                 effort,
                 self.effort_resolver.clone(),
+                prompt_mode,
                 self.effective_activity_cb(),
                 self.effective_terminal_cb(),
             )
@@ -272,9 +309,32 @@ impl ClaudeRuntimeAdapter {
         model: String,
         effort: Option<String>,
     ) -> Result<ClaudeSessionInfo, ClaudeError> {
+        self.create_session_with_options(
+            working_path,
+            model,
+            effort,
+            SessionCreateOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn create_session_with_options(
+        &self,
+        working_path: &str,
+        model: String,
+        effort: Option<String>,
+        options: SessionCreateOptions,
+    ) -> Result<ClaudeSessionInfo, ClaudeError> {
         let sid = crate::agent_setup::types::new_uuid_v4().to_string();
+        self.remember_session_prompt_mode(&sid, options.prompt_mode);
         let worker = self
-            .ensure_worker(&sid, Some(working_path), Some(model), effort)
+            .ensure_worker_with_mode(
+                &sid,
+                Some(working_path),
+                Some(model),
+                effort,
+                Some(options.prompt_mode),
+            )
             .await?;
         Ok(worker.snapshot())
     }
@@ -293,7 +353,24 @@ impl ClaudeRuntimeAdapter {
         cwd: Option<&str>,
         effort: Option<String>,
     ) -> Result<ClaudeSessionInfo, ClaudeError> {
-        let worker = self.ensure_worker(session_id, cwd, None, effort).await?;
+        self.resume_session_with_options(session_id, cwd, effort, SessionCreateOptions::default())
+            .await
+    }
+
+    pub async fn resume_session_with_options(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+        effort: Option<String>,
+        options: SessionCreateOptions,
+    ) -> Result<ClaudeSessionInfo, ClaudeError> {
+        let explicit_mode = options
+            .prompt_mode
+            .is_direct()
+            .then_some(PromptMode::Direct);
+        let worker = self
+            .ensure_worker_with_mode(session_id, cwd, None, effort, explicit_mode)
+            .await?;
         Ok(worker.snapshot())
     }
 

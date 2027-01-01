@@ -562,6 +562,8 @@ for line in sys.stdin:
         images: Vec::new(),
         steer_if_active: false,
         preferred_reasoning_effort: None,
+        prompt_mode: crate::traits::PromptMode::Collaboration,
+        direct_context_header: None,
     };
     mgr.deliver(&req).await.unwrap();
 
@@ -651,6 +653,8 @@ for line in sys.stdin:
         images: Vec::new(),
         steer_if_active: false,
         preferred_reasoning_effort: None,
+        prompt_mode: crate::traits::PromptMode::Collaboration,
+        direct_context_header: None,
     };
     mgr.deliver(&codex_req).await.unwrap();
     let before_prepare = mgr
@@ -1043,4 +1047,158 @@ fn resolve_cli_executable_handles_cli_self_windows_macos_dev_and_fallback() {
         Some(&mac_gui),
     );
     assert_eq!(cfg.cli_executable, mac_cli.display().to_string());
+}
+
+#[tokio::test]
+async fn remember_prompt_mode_syncs_to_lazy_and_cached_adapters_across_offline_model_switch() {
+    use crate::traits::{PromptMode, CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND};
+
+    let dir = tempdir().unwrap();
+    let capture_path = dir.path().join("agy_resume_capture.jsonl");
+    let capture_escaped = capture_path.display().to_string();
+    let agy_stub = dir.path().join("stub_agy_mode.py");
+    fs::write(
+        &agy_stub,
+        format!(
+            r#"import json, sys
+log_path = {capture_escaped:?}
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    rid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        resp = {{"protocolVersion": 1, "agentCapabilities": {{}}}}
+    elif method == "session/resume":
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(params) + "\n")
+        resp = {{
+            "models": {{
+                "currentModelId": "model-a",
+                "availableModels": [
+                    {{"modelId": "model-a", "name": "Model A"}},
+                    {{"modelId": "model-b", "name": "Model B"}},
+                ]
+            }}
+        }}
+    elif method == "session/set_model":
+        resp = {{}}
+    else:
+        resp = {{}}
+    if rid is not None:
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": resp}}) + "\n")
+        sys.stdout.flush()
+"#
+        ),
+    )
+    .unwrap();
+    let python_bin = which_python();
+    let launcher = dir.path().join("agy-wrapper");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(
+            &launcher,
+            format!(
+                "#!/bin/sh\nexec {python_bin} {} \"$@\"\n",
+                agy_stub.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let prefs = conflua_domain::preferences::StoredPreferences {
+        agents: Some(conflua_domain::preferences::StoredAgentsPreferences {
+            antigravity: Some(conflua_domain::preferences::AgentPreferences {
+                path: Some(launcher.display().to_string()),
+                permission: Some("full-access".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mgr = RuntimeManager::new(
+        RuntimeManagerConfig::new("http://127.0.0.1:9081", dir.path().to_path_buf()),
+        Arc::new(move || prefs.clone()),
+    );
+
+    // 1. Simulate restart: adapters cache is empty when Direct mode is restored.
+    let sid_before_init = "0194f1c1-aaaa-7000-8000-000000000001";
+    mgr.remember_session_runtime(sid_before_init, RuntimeKind::Antigravity);
+    mgr.remember_session_prompt_mode(sid_before_init, PromptMode::Direct);
+
+    // Triggering offline update_session_model must lazily build adapters with Direct synced
+    // and launch the ACP worker with CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND (not Collaboration).
+    #[cfg(unix)]
+    {
+        let updated = mgr
+            .update_session_model(sid_before_init, Some("model-b"), None)
+            .await
+            .expect("offline model update succeeds");
+        assert_eq!(updated.model.as_deref(), Some("model-b"));
+
+        let captured: serde_json::Value = serde_json::from_str(
+            fs::read_to_string(&capture_path)
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            captured["_meta"]["antigravity"]["systemPrompt"]["append"],
+            CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND
+        );
+        assert_eq!(captured["mcpServers"][0]["name"], "conflua");
+    }
+
+    // 2. All 4 lazily initialized child adapters must hold Direct for sid_before_init.
+    let cached = mgr.snapshot_adapters();
+    assert_eq!(
+        cached.codex.prompt_mode_for_session(sid_before_init),
+        PromptMode::Direct
+    );
+    assert_eq!(
+        cached.agy.prompt_mode_for_session(sid_before_init),
+        PromptMode::Direct
+    );
+    assert_eq!(
+        cached.grok.prompt_mode_for_session(sid_before_init),
+        PromptMode::Direct
+    );
+    assert_eq!(
+        cached.claude.prompt_mode_for_session(sid_before_init),
+        PromptMode::Direct
+    );
+
+    // 3. After adapters are already cached, remember_session_prompt_mode must sync immediately.
+    let sid_after_init = "0194f1c1-bbbb-7000-8000-000000000002";
+    mgr.remember_session_prompt_mode(sid_after_init, PromptMode::Direct);
+    assert_eq!(
+        cached.codex.prompt_mode_for_session(sid_after_init),
+        PromptMode::Direct
+    );
+    assert_eq!(
+        cached.agy.prompt_mode_for_session(sid_after_init),
+        PromptMode::Direct
+    );
+    assert_eq!(
+        cached.grok.prompt_mode_for_session(sid_after_init),
+        PromptMode::Direct
+    );
+    assert_eq!(
+        cached.claude.prompt_mode_for_session(sid_after_init),
+        PromptMode::Direct
+    );
+
+    mgr.shutdown().await;
+}
+
+fn which_python() -> &'static str {
+    "python3"
 }

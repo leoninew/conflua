@@ -280,6 +280,14 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
         }
     }
 
+    fn remember_session_prompt_mode(
+        &self,
+        session_id: &str,
+        mode: conflua_runtimes::traits::PromptMode,
+    ) {
+        self.manager.remember_session_prompt_mode(session_id, mode);
+    }
+
     fn list_models<'a>(
         &'a self,
         runtime: &'a str,
@@ -500,6 +508,30 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
         })
     }
 
+    fn create_direct_session<'a>(
+        &'a self,
+        runtime: &'a str,
+        cwd: &'a str,
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async move {
+            let kind = parse_runtime(runtime)?;
+            let session = self
+                .manager
+                .create_session_with_options(
+                    kind,
+                    cwd,
+                    model,
+                    effort,
+                    conflua_runtimes::traits::SessionCreateOptions::direct(),
+                )
+                .await
+                .map_err(|err| map_create_session_error(kind, err))?;
+            Ok(serde_json::to_value(session).unwrap_or_else(|_| json!({})))
+        })
+    }
+
     fn resume_session<'a>(
         &'a self,
         session_id: &'a str,
@@ -539,6 +571,67 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                     dom
                 })?;
             Ok(serde_json::to_value(session).unwrap_or_else(|_| json!({})))
+        })
+    }
+
+    fn resume_direct_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        cwd: &'a str,
+        preferred_reasoning_effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async move {
+            let session = self
+                .manager
+                .resume_session_detailed_with_options(
+                    session_id,
+                    cwd,
+                    preferred_reasoning_effort,
+                    conflua_runtimes::traits::SessionCreateOptions::direct(),
+                )
+                .await
+                .map_err(|err| {
+                    let mut dom = if err.is_conflict {
+                        DomainError::conflict(err.code, err.message)
+                    } else {
+                        DomainError::unavailable(err.code, err.message)
+                    };
+                    if let Some(outcome) = err.outcome {
+                        dom = dom.with_extra("outcome", json!(outcome));
+                    }
+                    dom = dom.with_extra("phase", json!(err.phase));
+                    dom = dom.with_extra("sessionId", json!(err.session_id));
+                    if let Some(recovery) = err.recovery {
+                        dom = dom.with_extra("recovery", json!(recovery));
+                    }
+                    if err.unarchived {
+                        dom = dom.with_extra("unarchived", json!(true));
+                    }
+                    dom
+                })?;
+            Ok(serde_json::to_value(session).unwrap_or_else(|_| json!({})))
+        })
+    }
+
+    fn deliver_direct<'a>(
+        &'a self,
+        request: conflua_runtimes::traits::DeliveryRequest,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async move {
+            let receipt = self
+                .manager
+                .deliver(&request)
+                .await
+                .map_err(|err| match err {
+                    RuntimeError::RpcRejected { message, .. } => {
+                        DomainError::conflict("direct_delivery_rejected", message)
+                    }
+                    RuntimeError::Configuration { message, .. } => {
+                        DomainError::invalid_input("direct_delivery_invalid", message)
+                    }
+                    other => DomainError::unavailable("direct_delivery_failed", other.to_string()),
+                })?;
+            Ok(serde_json::to_value(receipt).unwrap_or_else(|_| json!({})))
         })
     }
 

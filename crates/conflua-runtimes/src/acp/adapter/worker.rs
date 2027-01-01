@@ -12,9 +12,8 @@ use crate::acp::rpc::{AcpCloseHandler, AcpNotificationHandler, AcpRpcClient};
 use crate::process::https_proxy_overrides;
 use crate::terminal::{TerminalActivityEvent, TerminalHub, TerminalTurnStatus};
 use crate::traits::{
-    build_conflua_mcp_server, DeliveryReceipt, ModelInfo, RuntimeError, RuntimeKind, RuntimeResult,
-    SessionActivityCallback, SessionInfo, SessionStatus, SubmissionMethod,
-    CONFLUA_SYSTEM_PROMPT_APPEND,
+    build_conflua_mcp_server, DeliveryReceipt, ModelInfo, PromptMode, RuntimeError, RuntimeKind,
+    RuntimeResult, SessionActivityCallback, SessionInfo, SessionStatus, SubmissionMethod,
 };
 
 use super::*;
@@ -25,6 +24,7 @@ pub(super) struct ManagedAcpSession {
     pub(super) session_id: String,
     pub(super) cwd: String,
     pub(super) runtime: RuntimeKind,
+    pub(super) prompt_mode: PromptMode,
     pub(super) allow_busy: bool,
     pub(super) rpc: Arc<AcpRpcClient>,
     pub(super) state: StdMutex<AcpOpenState>,
@@ -326,6 +326,7 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
             dialect,
             config,
             workers: StdMutex::new(HashMap::new()),
+            session_prompt_modes: StdMutex::new(HashMap::new()),
             session_locks: Mutex::new(HashMap::new()),
             session_list_cache: StdMutex::new(HashMap::new()),
             session_list_locks: StdMutex::new(HashMap::new()),
@@ -553,6 +554,20 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         Ok(session_id)
     }
 
+    pub fn remember_session_prompt_mode(&self, session_id: &str, mode: PromptMode) {
+        if let Ok(mut map) = self.session_prompt_modes.lock() {
+            map.insert(session_id.to_ascii_lowercase(), mode);
+        }
+    }
+
+    pub fn prompt_mode_for_session(&self, session_id: &str) -> PromptMode {
+        self.session_prompt_modes
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&session_id.to_ascii_lowercase()).copied())
+            .unwrap_or_default()
+    }
+
     pub(super) async fn open_worker_locked(
         &self,
         session_id: &str,
@@ -560,6 +575,7 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         model: Option<&str>,
         reasoning_effort: Option<&str>,
         resume_effort_mode: bool,
+        prompt_mode: PromptMode,
     ) -> RuntimeResult<Arc<ManagedAcpSession>> {
         if self.config.conflua_url.trim().is_empty() {
             return Err(RuntimeError::Configuration {
@@ -638,9 +654,12 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
             session_id,
             &self.config.conflua_url,
         );
-        let params =
-            self.dialect
-                .build_resume_params(session_id, cwd, &mcp, CONFLUA_SYSTEM_PROMPT_APPEND);
+        let params = self.dialect.build_resume_params(
+            session_id,
+            cwd,
+            &mcp,
+            prompt_mode.system_prompt_append(),
+        );
         let resume_res = match rpc.call("session/resume", params).await {
             Ok(res) => res,
             Err(err) => {
@@ -766,6 +785,7 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
             session_id: session_id.to_string(),
             cwd: cwd.to_string(),
             runtime: self.dialect.runtime(),
+            prompt_mode,
             allow_busy: self.allow_busy_prompt,
             rpc,
             state: StdMutex::new(state),
@@ -804,6 +824,22 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         cwd: &str,
         preferred_effort: Option<&str>,
     ) -> RuntimeResult<Arc<ManagedAcpSession>> {
+        self.ensure_worker_with_options(session_id, cwd, preferred_effort, None)
+            .await
+    }
+
+    pub(super) async fn ensure_worker_with_options(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        preferred_effort: Option<&str>,
+        explicit_prompt_mode: Option<PromptMode>,
+    ) -> RuntimeResult<Arc<ManagedAcpSession>> {
+        if let Some(mode) = explicit_prompt_mode {
+            if mode.is_direct() {
+                self.remember_session_prompt_mode(session_id, mode);
+            }
+        }
         if let Some(worker) = self.get_live_worker(session_id) {
             return Ok(worker);
         }
@@ -812,7 +848,9 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         if let Some(worker) = self.get_live_worker(session_id) {
             return Ok(worker);
         }
-        self.open_worker_locked(session_id, cwd, None, preferred_effort, true)
+        let prompt_mode =
+            explicit_prompt_mode.unwrap_or_else(|| self.prompt_mode_for_session(session_id));
+        self.open_worker_locked(session_id, cwd, None, preferred_effort, true, prompt_mode)
             .await
     }
 }

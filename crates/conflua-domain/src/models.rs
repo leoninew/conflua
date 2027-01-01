@@ -752,6 +752,73 @@ impl Delivery {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageKind {
+    #[default]
+    Chat,
+    SystemNotice,
+}
+
+impl MessageKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::SystemNotice => "system_notice",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "chat" => Some(Self::Chat),
+            "system_notice" => Some(Self::SystemNotice),
+            _ => None,
+        }
+    }
+
+    pub fn is_chat(&self) -> bool {
+        matches!(self, Self::Chat)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectMessageMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_runtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectChannelState {
+    pub room_id: String,
+    pub channel_id: String,
+    pub runtime: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub updated_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -773,6 +840,10 @@ pub struct Message {
     pub reply_to_message_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub deliveries: Vec<Delivery>,
+    #[serde(default, skip_serializing_if = "MessageKind::is_chat")]
+    pub message_kind: MessageKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_meta: Option<DirectMessageMeta>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1223,5 +1294,60 @@ mod tests {
         assert_eq!(encoded["roomKind"], "direct");
         let decoded: Room = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded.room_kind, RoomKind::Direct);
+    }
+
+    #[test]
+    fn message_kind_and_direct_meta_default_cleanly_and_roundtrip() {
+        assert_eq!(MessageKind::default(), MessageKind::Chat);
+        assert_eq!(MessageKind::parse("chat"), Some(MessageKind::Chat));
+        assert_eq!(
+            MessageKind::parse("system_notice"),
+            Some(MessageKind::SystemNotice)
+        );
+        assert_eq!(MessageKind::parse("unknown"), None);
+        assert_eq!(MessageKind::Chat.as_str(), "chat");
+        assert_eq!(MessageKind::SystemNotice.as_str(), "system_notice");
+
+        let legacy_json = serde_json::json!({
+            "id": "m1",
+            "publicationId": null,
+            "seq": 1,
+            "senderId": "u1",
+            "senderName": "用户",
+            "content": "hi",
+            "capabilities": [],
+            "mentionedMemberIds": [],
+            "mentionedGroupIds": [],
+            "groupMentions": [],
+            "recipientIds": [],
+            "replyToMessageId": null,
+            "createdAt": "2027-01-02T00:00:00Z",
+            "deliveries": []
+        });
+        let chat_msg: Message = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(chat_msg.message_kind, MessageKind::Chat);
+        assert!(chat_msg.direct_meta.is_none());
+        let chat_encoded = serde_json::to_value(&chat_msg).unwrap();
+        assert!(chat_encoded.get("messageKind").is_none());
+        assert!(chat_encoded.get("directMeta").is_none());
+
+        let mut notice = chat_msg;
+        notice.message_kind = MessageKind::SystemNotice;
+        notice.direct_meta = Some(DirectMessageMeta {
+            runtime: Some("claude".into()),
+            model: Some("claude-sonnet-4".into()),
+            reasoning_effort: Some("high".into()),
+            turn_id: None,
+            turn_status: None,
+            notice_kind: Some("agent_switched".into()),
+            previous_runtime: Some("codex".into()),
+            previous_model: Some("gpt-5.4".into()),
+        });
+        let notice_encoded = serde_json::to_value(&notice).unwrap();
+        assert_eq!(notice_encoded["messageKind"], "system_notice");
+        assert_eq!(notice_encoded["directMeta"]["noticeKind"], "agent_switched");
+        assert_eq!(notice_encoded["directMeta"]["previousRuntime"], "codex");
+        let notice_decoded: Message = serde_json::from_value(notice_encoded).unwrap();
+        assert_eq!(notice_decoded, notice);
     }
 }

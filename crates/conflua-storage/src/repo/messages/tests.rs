@@ -157,6 +157,8 @@ async fn cancel_unfinished_deliveries_for_channel_scopes_by_member_and_records_e
             make_delivery("d1", "a1", "s1", DeliveryStatus::Queued),
             make_delivery("d2", "a2", "s2", DeliveryStatus::Pending),
         ],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     // Message 2: a2 -> a1 (pending) + already received delivery shouldn't be deleted
     let m2 = Message {
@@ -176,6 +178,8 @@ async fn cancel_unfinished_deliveries_for_channel_scopes_by_member_and_records_e
         reply_to_message_id: None,
         created_at: now,
         deliveries: vec![make_delivery("d3", "a1", "s1", DeliveryStatus::Pending)],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     // Message 3: u1 -> a2 (received only)
     let m3 = Message {
@@ -195,6 +199,8 @@ async fn cancel_unfinished_deliveries_for_channel_scopes_by_member_and_records_e
         reply_to_message_id: None,
         created_at: now,
         deliveries: vec![make_delivery("d4", "a2", "s2", DeliveryStatus::Received)],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage.insert_message("r1", "c1", &m1).await.unwrap();
     storage.insert_message("r1", "c1", &m2).await.unwrap();
@@ -392,6 +398,8 @@ async fn interrupt_submitting_deliveries_transitions_to_unknown_and_records_even
             mk_delivery("d-sub", "a1", "s1", DeliveryStatus::Submitting),
             mk_delivery("d-pend", "a2", "s2", DeliveryStatus::Pending),
         ],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage.insert_message("r1", "c1", &m1).await.unwrap();
 
@@ -513,6 +521,8 @@ async fn select_around_message_window_centers_on_target_seq_with_exact_flags() {
             reply_to_message_id: None,
             created_at: now,
             deliveries: vec![],
+            message_kind: conflua_domain::models::MessageKind::Chat,
+            direct_meta: None,
         };
         storage
             .publish_message_atomic("r1", "c1", &mut m)
@@ -775,6 +785,8 @@ async fn phase3_search_filter_updates_delete_publication_and_queue_pagination() 
         reply_to_message_id: None,
         created_at: base_ts,
         deliveries: vec![make_delivery("d1", "a1", "s1", DeliveryStatus::Pending)],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c1", &mut m1)
@@ -801,6 +813,8 @@ async fn phase3_search_filter_updates_delete_publication_and_queue_pagination() 
         reply_to_message_id: Some("m1".into()),
         created_at: base_ts + chrono::Duration::seconds(10),
         deliveries: vec![make_delivery("d2", "a2", "s2", DeliveryStatus::Queued)],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c1", &mut m2)
@@ -824,6 +838,8 @@ async fn phase3_search_filter_updates_delete_publication_and_queue_pagination() 
         reply_to_message_id: None,
         created_at: base_ts + chrono::Duration::seconds(20),
         deliveries: vec![make_delivery("d3", "a2", "s2", DeliveryStatus::Received)],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c1", &mut m3)
@@ -1107,6 +1123,8 @@ async fn defer_delivery_atomic_defers_submitting_with_next_attempt_at_gating() {
             steered_turn_id: None,
             delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c1", &mut msg)
@@ -1397,6 +1415,8 @@ async fn codex_delivery_reconciliation_and_activation_lifecycle() {
                 delivery_mode: conflua_domain::models::DeliveryMode::Push,
             },
         ],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c1", &mut msg1)
@@ -1465,6 +1485,8 @@ async fn codex_delivery_reconciliation_and_activation_lifecycle() {
                 delivery_mode: conflua_domain::models::DeliveryMode::Push,
             },
         ],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c1", &mut msg2)
@@ -1933,6 +1955,8 @@ async fn cross_channel_message_publish_hydrate_serde_claim_and_session_lookup() 
             DeliveryMode::Push,
             DeliveryStatus::Pending,
         )],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_active_atomic("r1", "c1", &mut same_msg)
@@ -1994,6 +2018,8 @@ async fn cross_channel_message_publish_hydrate_serde_claim_and_session_lookup() 
                 DeliveryStatus::Queued,
             ),
         ],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     let created = storage
         .publish_message_active_atomic("r1", "c2", &mut cross_msg)
@@ -2057,6 +2083,8 @@ async fn cross_channel_message_publish_hydrate_serde_claim_and_session_lookup() 
         reply_to_message_id: None,
         created_at: now + chrono::Duration::seconds(2),
         deliveries: vec![],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_active_atomic("r1", "c2", &mut c2_same_msg)
@@ -2139,6 +2167,8 @@ async fn cross_channel_message_publish_hydrate_serde_claim_and_session_lookup() 
         reply_to_message_id: None,
         created_at: now + chrono::Duration::seconds(3),
         deliveries: vec![],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_active_atomic("r1", "c2", &mut old_cross)

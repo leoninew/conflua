@@ -13,8 +13,8 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::codex::parsing::{apply_thread_envelope, canonical_session_id_key, preview_title};
-use crate::codex::rpc::{CodexNotificationHandler, CodexStdioClient};
-use crate::traits::{ModelInfo, RuntimeKind, SessionInfo, SessionStatus};
+use crate::codex::rpc::{CodexCloseHandler, CodexNotificationHandler, CodexStdioClient};
+use crate::traits::{ModelInfo, PromptMode, RuntimeKind, SessionInfo, SessionStatus};
 
 pub(super) const CODEX_MODEL_CACHE_TTL: Duration = Duration::from_secs(60);
 pub(super) const CODEX_LIST_SESSIONS_READ_CONCURRENCY: usize = 8;
@@ -101,9 +101,12 @@ pub struct CodexAdapter {
     client: Mutex<Option<Arc<CodexStdioClient>>>,
     known_sessions: std::sync::Mutex<HashMap<String, SessionInfo>>,
     subscribed_threads: std::sync::Mutex<HashSet<String>>,
+    session_prompt_modes: std::sync::Mutex<HashMap<String, PromptMode>>,
+    direct_prompt_announced: std::sync::Mutex<HashSet<String>>,
     model_cache: std::sync::Mutex<ModelCacheMap>,
     model_refresh_lock: Mutex<()>,
     on_notification: Option<CodexNotificationHandler>,
+    on_close: Option<CodexCloseHandler>,
     effort_resolver: Option<crate::traits::ModelEffortResolver>,
 }
 
@@ -114,9 +117,12 @@ impl CodexAdapter {
             client: Mutex::new(None),
             known_sessions: std::sync::Mutex::new(HashMap::new()),
             subscribed_threads: std::sync::Mutex::new(HashSet::new()),
+            session_prompt_modes: std::sync::Mutex::new(HashMap::new()),
+            direct_prompt_announced: std::sync::Mutex::new(HashSet::new()),
             model_cache: std::sync::Mutex::new(HashMap::new()),
             model_refresh_lock: Mutex::new(()),
             on_notification: None,
+            on_close: None,
             effort_resolver: None,
         }
     }
@@ -128,6 +134,11 @@ impl CodexAdapter {
 
     pub fn with_notification_handler(mut self, handler: CodexNotificationHandler) -> Self {
         self.on_notification = Some(handler);
+        self
+    }
+
+    pub fn with_close_handler(mut self, handler: CodexCloseHandler) -> Self {
+        self.on_close = Some(handler);
         self
     }
 
@@ -178,11 +189,57 @@ impl CodexAdapter {
         self.clear_subscribed(thread_id);
     }
 
+    pub fn remember_session_prompt_mode(&self, thread_id: &str, mode: PromptMode) {
+        let key = canonical_session_id_key(thread_id);
+        if let Ok(mut map) = self.session_prompt_modes.lock() {
+            map.insert(key.clone(), mode);
+        }
+        if !mode.is_direct() {
+            if let Ok(mut set) = self.direct_prompt_announced.lock() {
+                set.remove(&key);
+            }
+        }
+    }
+
+    pub fn prompt_mode_for_session(&self, thread_id: &str) -> PromptMode {
+        let key = canonical_session_id_key(thread_id);
+        self.session_prompt_modes
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&key).copied())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn is_direct_prompt_announced(&self, thread_id: &str) -> bool {
+        let key = canonical_session_id_key(thread_id);
+        self.direct_prompt_announced
+            .lock()
+            .ok()
+            .is_some_and(|set| set.contains(&key))
+    }
+
+    pub(super) fn mark_direct_prompt_announced(&self, thread_id: &str) {
+        let key = canonical_session_id_key(thread_id);
+        if let Ok(mut set) = self.direct_prompt_announced.lock() {
+            set.insert(key);
+        }
+    }
+
+    pub(super) fn clear_direct_prompt_announced(&self, thread_id: &str) {
+        let key = canonical_session_id_key(thread_id);
+        if let Ok(mut set) = self.direct_prompt_announced.lock() {
+            set.remove(&key);
+        }
+    }
+
     pub(super) fn clear_remembered_sessions(&self) {
         if let Ok(mut map) = self.known_sessions.lock() {
             map.clear();
         }
         if let Ok(mut set) = self.subscribed_threads.lock() {
+            set.clear();
+        }
+        if let Ok(mut set) = self.direct_prompt_announced.lock() {
             set.clear();
         }
         if let Ok(mut cache) = self.model_cache.lock() {

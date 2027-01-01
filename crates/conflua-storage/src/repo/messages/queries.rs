@@ -64,7 +64,7 @@ impl Storage {
             PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
-                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
+                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, message_kind, meta_json, created_at
                      FROM messages WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
                 )
                 .bind(room_id)
@@ -83,7 +83,7 @@ impl Storage {
             PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
-                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
+                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, message_kind, meta_json, created_at
                      FROM messages WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted",
                 )
                 .bind(room_id)
@@ -112,7 +112,7 @@ impl Storage {
             PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
-                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
+                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, message_kind, meta_json, created_at
                      FROM messages WHERE room_id = ? AND channel_id = ? AND seq = ? AND is_deleted = 0",
                 )
                 .bind(room_id)
@@ -131,7 +131,7 @@ impl Storage {
             PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
-                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
+                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, message_kind, meta_json, created_at
                      FROM messages WHERE room_id = $1 AND channel_id = $2 AND seq = $3 AND NOT is_deleted",
                 )
                 .bind(room_id)
@@ -161,7 +161,7 @@ impl Storage {
             PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
-                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
+                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, message_kind, meta_json, created_at
                      FROM messages WHERE room_id = ? AND channel_id = ? AND publisher_id = ? AND publication_id = ? AND is_deleted = 0",
                 )
                 .bind(room_id)
@@ -181,7 +181,7 @@ impl Storage {
             PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
-                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
+                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, message_kind, meta_json, created_at
                      FROM messages WHERE room_id = $1 AND channel_id = $2 AND publisher_id = $3 AND publication_id = $4 AND NOT is_deleted",
                 )
                 .bind(room_id)
@@ -214,7 +214,7 @@ impl Storage {
             PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
-                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted
+                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, message_kind, meta_json, created_at, is_deleted
                      FROM messages
                      WHERE room_id = ? AND channel_id = ? AND publisher_id = ? AND publication_id = ?
                      ORDER BY is_deleted ASC, seq DESC LIMIT 1",
@@ -239,7 +239,7 @@ impl Storage {
             PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
-                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted
+                    "SELECT id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, message_kind, meta_json, created_at, is_deleted
                      FROM messages
                      WHERE room_id = $1 AND channel_id = $2 AND publisher_id = $3 AND publication_id = $4
                      ORDER BY is_deleted ASC, seq DESC LIMIT 1",
@@ -325,7 +325,7 @@ impl Storage {
                 }
 
                 let sql = format!(
-                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.message_kind, m.meta_json, m.created_at
                      FROM messages m WHERE {} ORDER BY m.seq ASC",
                     clauses.join(" AND ")
                 );
@@ -396,7 +396,7 @@ impl Storage {
                 }
 
                 let sql = format!(
-                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.message_kind, m.meta_json, m.created_at
                      FROM messages m WHERE {} ORDER BY m.seq ASC",
                     clauses.join(" AND ")
                 );
@@ -446,7 +446,7 @@ impl Storage {
                     binds.push(BindValue::I64(aseq));
                 }
                 let sql = format!(
-                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.message_kind, m.meta_json, m.created_at
                      FROM messages m WHERE {} ORDER BY m.seq DESC LIMIT ?",
                     clauses.join(" AND ")
                 );
@@ -492,7 +492,7 @@ impl Storage {
                 }
                 let limit_p = next_param();
                 let sql = format!(
-                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.message_kind, m.meta_json, m.created_at
                      FROM messages m WHERE {} ORDER BY m.seq DESC LIMIT {limit_p}",
                     clauses.join(" AND ")
                 );
@@ -549,7 +549,7 @@ impl Storage {
                 }
                 let order = if forward { "ASC" } else { "DESC" };
                 let sql = format!(
-                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.message_kind, m.meta_json, m.created_at
                      FROM messages m WHERE {} ORDER BY m.seq {order} LIMIT ?",
                     clauses.join(" AND ")
                 );
@@ -663,7 +663,7 @@ impl Storage {
                 let limit_p = next_param();
                 let order = if forward { "ASC" } else { "DESC" };
                 let sql = format!(
-                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.message_kind, m.meta_json, m.created_at
                      FROM messages m WHERE {} ORDER BY m.seq {order} LIMIT {limit_p}",
                     clauses.join(" AND ")
                 );
@@ -800,11 +800,11 @@ impl Storage {
 
                 let base_where = base_clauses.join(" AND ");
                 let older_sql = format!(
-                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.message_kind, m.meta_json, m.created_at
                      FROM messages m WHERE {base_where} AND m.seq <= ? ORDER BY m.seq DESC LIMIT ?"
                 );
                 let newer_sql = format!(
-                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.message_kind, m.meta_json, m.created_at
                      FROM messages m WHERE {base_where} AND m.seq > ? ORDER BY m.seq ASC LIMIT ?"
                 );
 
@@ -876,11 +876,11 @@ impl Storage {
                 let limit_p = next_param();
                 let base_where = base_clauses.join(" AND ");
                 let older_sql = format!(
-                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.message_kind, m.meta_json, m.created_at
                      FROM messages m WHERE {base_where} AND m.seq <= {seq_p} ORDER BY m.seq DESC LIMIT {limit_p}"
                 );
                 let newer_sql = format!(
-                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.message_kind, m.meta_json, m.created_at
                      FROM messages m WHERE {base_where} AND m.seq > {seq_p} ORDER BY m.seq ASC LIMIT {limit_p}"
                 );
 

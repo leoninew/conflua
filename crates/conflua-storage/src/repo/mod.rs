@@ -1,9 +1,12 @@
+pub mod direct;
 pub mod leases;
 pub mod locks;
 pub mod member_ops;
 pub mod messages;
 pub mod rooms;
 pub mod tasks;
+
+pub use direct::{DirectAgentSwitchOutcome, DirectAgentSwitchRequest};
 
 pub use member_ops::{RoomAgentChannelBinding, RoomSessionMember};
 pub use messages::{

@@ -356,6 +356,7 @@ impl RuntimeManager {
     ) -> RuntimeResult<SessionModelCatalog> {
         self.remember_session_runtime(session_id, kind);
         let cached = self.snapshot_adapters();
+        self.sync_prompt_mode_to_adapters(&cached, session_id);
         let catalog = match kind {
             RuntimeKind::Antigravity => {
                 let (current_model, current_effort, models) = cached
@@ -500,6 +501,7 @@ impl RuntimeManager {
     ) -> RuntimeResult<SessionModelCatalog> {
         self.remember_session_runtime(session_id, kind);
         let cached = self.snapshot_adapters();
+        self.sync_prompt_mode_to_adapters(&cached, session_id);
         let catalog = match kind {
             RuntimeKind::Antigravity => {
                 let (current_model, current_effort, models) = cached

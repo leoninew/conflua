@@ -2,7 +2,7 @@ mod codex_confirm;
 mod context_inbox;
 mod deliveries;
 mod filter;
-mod helpers;
+pub(in crate::repo) mod helpers;
 mod publish;
 mod queries;
 mod queue;

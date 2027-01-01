@@ -199,6 +199,8 @@ async fn storage_delivery_coordinator_probes_claims_atomically_and_completes_wit
             steered_turn_id: None,
             delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     let created = match storage
         .publish_message_atomic("r1", "c1", &mut msg)
@@ -273,6 +275,8 @@ async fn storage_delivery_coordinator_probes_claims_atomically_and_completes_wit
             steered_turn_id: None,
             delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     let crash_created = match storage
         .publish_message_atomic("r1", "c1", &mut crash_msg)
@@ -527,6 +531,8 @@ async fn delivery_outcome_4_state_classification_and_presence_refresher_work() {
                     steered_turn_id: None,
                     delivery_mode: conflua_domain::models::DeliveryMode::Push,
                 }],
+                message_kind: conflua_domain::models::MessageKind::Chat,
+                direct_meta: None,
             };
             storage
                 .publish_message_atomic("r1", "c1", &mut msg)
@@ -1044,6 +1050,8 @@ for raw in sys.stdin:
             steered_turn_id: None,
             delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c1", &mut msg1)
@@ -1154,6 +1162,8 @@ for raw in sys.stdin:
             steered_turn_id: None,
             delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c1", &mut msg2)
@@ -1456,6 +1466,8 @@ async fn coordinator_skips_pull_and_external_and_defers_external_collision_witho
             steered_turn_id: None,
             delivery_mode: DeliveryMode::Pull,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c1", &mut pull_msg)
@@ -1516,6 +1528,8 @@ async fn coordinator_skips_pull_and_external_and_defers_external_collision_witho
             steered_turn_id: None,
             delivery_mode: DeliveryMode::Push,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c1", &mut collide_msg)
@@ -1762,6 +1776,8 @@ async fn storage_delivery_coordinator_forwards_cross_channel_sender_channel_id()
             steered_turn_id: None,
             delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c2", &mut msg)

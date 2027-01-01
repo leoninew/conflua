@@ -14,7 +14,8 @@ use crate::codex::parsing::{
 use crate::codex::rpc::CodexStdioClient;
 use crate::traits::{
     AgentRuntimeAdapter, BoxFuture, DeliveryReceipt, DeliveryRequest, InterruptResult, ModelInfo,
-    RuntimeError, RuntimeKind, RuntimeResult, SessionInfo, SessionStatus, SubmissionMethod,
+    PromptMode, RuntimeError, RuntimeKind, RuntimeResult, SessionInfo, SessionStatus,
+    SubmissionMethod, CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND,
 };
 
 impl CodexAdapter {
@@ -222,7 +223,33 @@ impl CodexAdapter {
         client: &CodexStdioClient,
         request: &DeliveryRequest,
     ) -> RuntimeResult<DeliveryReceipt> {
-        let text = request.render_text_with_skill_prefix("$");
+        let effective_mode = if request.prompt_mode.is_direct() {
+            PromptMode::Direct
+        } else {
+            self.prompt_mode_for_session(&request.target_session_id)
+        };
+        let mut rendered_req;
+        let effective_req = if effective_mode.is_direct() && !request.prompt_mode.is_direct() {
+            rendered_req = request.clone();
+            rendered_req.prompt_mode = PromptMode::Direct;
+            &rendered_req
+        } else {
+            request
+        };
+        let base_text = effective_req.render_text_with_skill_prefix("$");
+        let prepend_direct_prompt = effective_mode.is_direct()
+            && !self.is_direct_prompt_announced(&request.target_session_id);
+        let text = if prepend_direct_prompt {
+            if base_text.is_empty() {
+                format!("<conflua-direct-mode>\n{CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND}\n</conflua-direct-mode>")
+            } else {
+                format!(
+                    "<conflua-direct-mode>\n{CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND}\n</conflua-direct-mode>\n\n{base_text}"
+                )
+            }
+        } else {
+            base_text
+        };
         let input = json!([{ "type": "text", "text": text }]);
 
         if request.steer_if_active {
@@ -242,6 +269,9 @@ impl CodexAdapter {
                     .await;
                 match steer_res {
                     Ok(val) => {
+                        if prepend_direct_prompt {
+                            self.mark_direct_prompt_announced(&request.target_session_id);
+                        }
                         let sub_id = val
                             .get("turnId")
                             .or_else(|| val.get("id"))
@@ -319,6 +349,9 @@ impl CodexAdapter {
                     message: "Queue receipt clientUserMessageId mismatch".into(),
                 });
             }
+        }
+        if prepend_direct_prompt {
+            self.mark_direct_prompt_announced(&request.target_session_id);
         }
         Ok(DeliveryReceipt {
             submission_id: sub_id,

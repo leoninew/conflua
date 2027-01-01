@@ -2951,6 +2951,8 @@ async fn wave2_members_groups_catalog_context_and_bind_contracts() {
                     reply_to_message_id: None,
                     created_at: now,
                     deliveries: vec![],
+                    message_kind: conflua_domain::models::MessageKind::Chat,
+                    direct_meta: None,
                 },
             )
             .await

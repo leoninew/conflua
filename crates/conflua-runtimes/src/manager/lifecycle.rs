@@ -7,8 +7,8 @@ use crate::claude::ClaudeError;
 use crate::codex::{CodexInputPage, CodexQueueHead, CodexQueuePage};
 use crate::traits::{
     AgentRuntimeAdapter, CatalogIssue, DeliveryReceipt, DeliveryRequest, InterruptResult,
-    McpServerOption, McpToolOption, RuntimeError, RuntimeKind, RuntimeResult, SessionInfo,
-    SessionStatus,
+    McpServerOption, McpToolOption, PromptMode, RuntimeError, RuntimeKind, RuntimeResult,
+    SessionCreateOptions, SessionInfo, SessionStatus,
 };
 
 use super::*;
@@ -20,6 +20,24 @@ impl RuntimeManager {
         working_path: &str,
         model: Option<&str>,
         effort: Option<&str>,
+    ) -> RuntimeResult<SessionInfo> {
+        self.create_session_with_options(
+            kind,
+            working_path,
+            model,
+            effort,
+            SessionCreateOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn create_session_with_options(
+        &self,
+        kind: RuntimeKind,
+        working_path: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        options: SessionCreateOptions,
     ) -> RuntimeResult<SessionInfo> {
         let mut eff_model = model
             .map(str::trim)
@@ -53,12 +71,13 @@ impl RuntimeManager {
             RuntimeKind::Claude => {
                 let created = cached
                     .claude
-                    .create_session(
+                    .create_session_with_options(
                         working_path,
                         eff_model
                             .clone()
                             .unwrap_or_else(|| "claude-sonnet-4-5".to_string()),
                         eff_effort.clone(),
+                        options.clone(),
                     )
                     .await
                     .map_err(|e| RuntimeError::Process {
@@ -82,23 +101,39 @@ impl RuntimeManager {
             RuntimeKind::Codex => {
                 cached
                     .codex
-                    .create_session(working_path, eff_model.as_deref(), eff_effort.as_deref())
+                    .create_session_with_options(
+                        working_path,
+                        eff_model.as_deref(),
+                        eff_effort.as_deref(),
+                        options.clone(),
+                    )
                     .await?
             }
             RuntimeKind::Antigravity => {
                 cached
                     .agy
-                    .create_session(working_path, eff_model.as_deref(), eff_effort.as_deref())
+                    .create_session_with_options(
+                        working_path,
+                        eff_model.as_deref(),
+                        eff_effort.as_deref(),
+                        options.clone(),
+                    )
                     .await?
             }
             RuntimeKind::Grok => {
                 cached
                     .grok
-                    .create_session(working_path, eff_model.as_deref(), eff_effort.as_deref())
+                    .create_session_with_options(
+                        working_path,
+                        eff_model.as_deref(),
+                        eff_effort.as_deref(),
+                        options.clone(),
+                    )
                     .await?
             }
         };
         self.remember_session_runtime(&info.id, kind);
+        self.remember_session_prompt_mode(&info.id, options.prompt_mode);
         Ok(info)
     }
 
@@ -164,38 +199,61 @@ impl RuntimeManager {
     pub async fn deliver(&self, request: &DeliveryRequest) -> RuntimeResult<DeliveryReceipt> {
         let kind = self.runtime_for_session(&request.target_session_id);
         let cached = self.snapshot_adapters();
+        self.sync_prompt_mode_to_adapters(&cached, &request.target_session_id);
+        let effective_mode = if request.prompt_mode.is_direct() {
+            PromptMode::Direct
+        } else {
+            self.prompt_mode_for_session(&request.target_session_id)
+        };
+        let mut owned_request;
+        let effective_request = if effective_mode.is_direct() && !request.prompt_mode.is_direct() {
+            owned_request = request.clone();
+            owned_request.prompt_mode = PromptMode::Direct;
+            &owned_request
+        } else {
+            request
+        };
 
         match kind {
             RuntimeKind::Codex => {
                 // Real Codex turn/item/plan/error events stream via `CodexTerminalBridge`
                 // notifications and `ensure_stream_ready` backfill; never fabricate synthetic
                 // `TurnStarted`/`TurnFinished` on queue/steer submission.
-                cached.codex.deliver(request).await
+                if effective_mode.is_direct() {
+                    cached.codex.remember_session_prompt_mode(
+                        &request.target_session_id,
+                        PromptMode::Direct,
+                    );
+                }
+                cached.codex.deliver(effective_request).await
             }
             RuntimeKind::Antigravity | RuntimeKind::Grok => {
                 // `ManagedAcpSession::submit_prompt` routes `prompt_submitted`, `session_update`,
                 // and `prompt_finished` (including send failures and disconnect) through
                 // `AcpEventNormalizer` under one unified `turn_id`.
                 match kind {
-                    RuntimeKind::Antigravity => cached.agy.deliver(request).await,
-                    _ => cached.grok.deliver(request).await,
+                    RuntimeKind::Antigravity => cached.agy.deliver(effective_request).await,
+                    _ => cached.grok.deliver(effective_request).await,
                 }
             }
             RuntimeKind::Claude => {
+                let explicit_mode = effective_mode.is_direct().then_some(PromptMode::Direct);
                 let worker = cached
                     .claude
-                    .ensure_worker(
-                        &request.target_session_id,
-                        Some(&request.workspace_path),
+                    .ensure_worker_with_mode(
+                        &effective_request.target_session_id,
+                        Some(&effective_request.workspace_path),
                         None,
-                        request.preferred_reasoning_effort.clone(),
+                        effective_request.preferred_reasoning_effort.clone(),
+                        explicit_mode,
                     )
                     .await
                     .map_err(|e| RuntimeError::SessionUnavailable {
                         runtime: "claude".into(),
                         message: e.to_string(),
                     })?;
-                let mut blocks = vec![json!({ "type": "text", "text": request.render_text() })];
+                let mut blocks =
+                    vec![json!({ "type": "text", "text": effective_request.render_text() })];
                 for image in &request.images {
                     if let Some(encoded) = crate::traits::read_image_base64_async(&image.path).await
                     {
@@ -328,33 +386,76 @@ impl RuntimeManager {
         cwd: &str,
         stored_reasoning_effort: Option<&str>,
     ) -> Result<SessionInfo, SessionResumeError> {
+        self.resume_session_detailed_with_options(
+            session_id,
+            cwd,
+            stored_reasoning_effort,
+            SessionCreateOptions::default(),
+        )
+        .await
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub async fn resume_session_detailed_with_options(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        stored_reasoning_effort: Option<&str>,
+        options: SessionCreateOptions,
+    ) -> Result<SessionInfo, SessionResumeError> {
+        let effective_mode = if options.prompt_mode.is_direct() {
+            self.remember_session_prompt_mode(session_id, PromptMode::Direct);
+            PromptMode::Direct
+        } else {
+            self.prompt_mode_for_session(session_id)
+        };
+        let effective_options = SessionCreateOptions {
+            prompt_mode: effective_mode,
+        };
         let kind = self.runtime_for_session(session_id);
         let cached = self.snapshot_adapters();
+        self.sync_prompt_mode_to_adapters(&cached, session_id);
         match kind {
             RuntimeKind::Codex => cached
                 .codex
-                .resume_thread_structured_with_effort(session_id, cwd, stored_reasoning_effort)
+                .resume_thread_structured_with_options(
+                    session_id,
+                    cwd,
+                    stored_reasoning_effort,
+                    effective_options,
+                )
                 .await
                 .map_err(SessionResumeError::from),
             RuntimeKind::Antigravity => cached
                 .agy
-                .resume_session_info_with_effort(session_id, cwd, stored_reasoning_effort)
+                .resume_session_info_with_options(
+                    session_id,
+                    cwd,
+                    stored_reasoning_effort,
+                    effective_options,
+                )
                 .await
                 .map_err(|err| {
                     Self::map_acp_resume_error(RuntimeKind::Antigravity, session_id, err)
                 }),
             RuntimeKind::Grok => cached
                 .grok
-                .resume_session_info_with_effort(session_id, cwd, stored_reasoning_effort)
+                .resume_session_info_with_options(
+                    session_id,
+                    cwd,
+                    stored_reasoning_effort,
+                    effective_options,
+                )
                 .await
                 .map_err(|err| Self::map_acp_resume_error(RuntimeKind::Grok, session_id, err)),
             RuntimeKind::Claude => {
                 let info = cached
                     .claude
-                    .resume_session_with_effort(
+                    .resume_session_with_options(
                         session_id,
                         Some(cwd),
                         stored_reasoning_effort.map(ToOwned::to_owned),
+                        effective_options,
                     )
                     .await
                     .map_err(|err| match err {
@@ -488,6 +589,8 @@ impl RuntimeManager {
     ) -> RuntimeResult<SessionInfo> {
         let kind = self.runtime_for_session(session_id);
         let cached = self.snapshot_adapters();
+        self.sync_prompt_mode_to_adapters(&cached, session_id);
+        let explicit_mode = self.explicit_prompt_mode_for_session(session_id);
         match kind {
             RuntimeKind::Codex => {
                 cached
@@ -510,11 +613,12 @@ impl RuntimeManager {
             RuntimeKind::Claude => {
                 let worker = cached
                     .claude
-                    .ensure_worker(
+                    .ensure_worker_with_mode(
                         session_id,
                         None,
                         model.map(ToOwned::to_owned),
                         reasoning_effort.map(ToOwned::to_owned),
+                        explicit_mode,
                     )
                     .await
                     .map_err(|e| RuntimeError::Disconnected {
@@ -639,6 +743,7 @@ impl RuntimeManager {
     ) -> RuntimeResult<Vec<McpServerOption>> {
         self.remember_session_runtime(session_id, kind);
         let cached = self.snapshot_adapters();
+        self.sync_prompt_mode_to_adapters(&cached, session_id);
         match kind {
             RuntimeKind::Codex => cached.codex.list_mcp_servers(session_id).await,
             RuntimeKind::Claude => {

@@ -11,9 +11,10 @@ pub use driver::ClaudeRuntimeAdapter;
 pub use errors::ClaudeError;
 pub use protocol::{resolve_claude_command, ClaudeStreamClient, Frame};
 pub use session::{
-    build_claude_cli_args, permission_mode_flag, ClaudeInterruptResult, ClaudeMcpServerOption,
-    ClaudeMcpToolOption, ClaudeModelCatalog, ClaudeModelOption, ClaudeRuntimeConfig,
-    ManagedClaudeSession, CONFLUA_SYSTEM_PROMPT_APPEND, PLUGIN_MCP,
+    build_claude_cli_args, build_claude_cli_args_with_mode, permission_mode_flag,
+    ClaudeInterruptResult, ClaudeMcpServerOption, ClaudeMcpToolOption, ClaudeModelCatalog,
+    ClaudeModelOption, ClaudeRuntimeConfig, ManagedClaudeSession, CONFLUA_SYSTEM_PROMPT_APPEND,
+    PLUGIN_MCP,
 };
 pub use sessions_store::{ClaudeSessionInfo, ClaudeSessionStore};
 pub use terminal::ClaudeEventNormalizer;

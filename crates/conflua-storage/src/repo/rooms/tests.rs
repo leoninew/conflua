@@ -135,6 +135,8 @@ async fn clear_channel_atomic_soft_deletes_messages_deliveries_context_and_appen
             steered_turn_id: None,
             delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     let mut msg2 = Message {
         id: "msg2".into(),
@@ -153,6 +155,8 @@ async fn clear_channel_atomic_soft_deletes_messages_deliveries_context_and_appen
         reply_to_message_id: None,
         created_at: now,
         deliveries: vec![],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c1", &mut msg1)
@@ -226,6 +230,8 @@ async fn clear_channel_atomic_soft_deletes_messages_deliveries_context_and_appen
         reply_to_message_id: None,
         created_at: now,
         deliveries: vec![],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic("r1", "c1", &mut msg3)

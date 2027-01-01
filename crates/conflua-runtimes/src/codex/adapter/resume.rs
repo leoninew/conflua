@@ -8,7 +8,9 @@ use crate::codex::parsing::{
 };
 use crate::codex::rpc::CodexStdioClient;
 use crate::codex::terminal::CodexTerminalBridge;
-use crate::traits::{RuntimeError, RuntimeResult, SessionInfo, SessionStatus};
+use crate::traits::{
+    PromptMode, RuntimeError, RuntimeResult, SessionCreateOptions, SessionInfo, SessionStatus,
+};
 
 impl CodexAdapter {
     pub(super) async fn resume_load(
@@ -351,6 +353,25 @@ impl CodexAdapter {
         cwd: &str,
         stored_effort: Option<&str>,
     ) -> Result<SessionInfo, CodexResumeError> {
+        self.resume_thread_structured_with_options(
+            thread_id,
+            cwd,
+            stored_effort,
+            SessionCreateOptions::default(),
+        )
+        .await
+    }
+
+    pub async fn resume_thread_structured_with_options(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+        stored_effort: Option<&str>,
+        options: SessionCreateOptions,
+    ) -> Result<SessionInfo, CodexResumeError> {
+        if options.prompt_mode.is_direct() {
+            self.remember_session_prompt_mode(thread_id, PromptMode::Direct);
+        }
         let info = self.resume_thread_structured(thread_id, cwd).await?;
         let Ok(client) = self.ensure_client().await else {
             return Ok(info);

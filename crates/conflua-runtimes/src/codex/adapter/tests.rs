@@ -111,6 +111,8 @@ async fn codex_adapter_full_lifecycle_tolerance_and_timeout() {
         images: vec![],
         steer_if_active: false,
         preferred_reasoning_effort: None,
+        prompt_mode: crate::traits::PromptMode::Collaboration,
+        direct_context_header: None,
     };
     let queued = adapter.deliver(&req).await.unwrap();
     assert_eq!(queued.method, SubmissionMethod::Queue);
@@ -1365,4 +1367,143 @@ for line in sys.stdin:
     assert_eq!(degraded.reasoning_effort.as_deref(), Some("medium"));
 
     adapter.shutdown().await;
+}
+
+#[tokio::test]
+async fn codex_direct_mode_announces_once_and_omits_footer_while_collab_unchanged() {
+    let dir = tempdir().unwrap();
+    let capture_path = dir.path().join("codex_captured.jsonl");
+    let capture_escaped = capture_path.display().to_string();
+    let script = write_stub_script(
+        dir.path(),
+        "stub_direct_codex.py",
+        &format!(
+            r#"import json, sys
+log_path = {capture_escaped:?}
+seq = 0
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    rid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {{}}
+    if rid is None:
+        continue
+    if method == "initialize":
+        result = {{"capabilities": {{}}}}
+    elif method == "thread/start":
+        result = {{
+            "thread": {{
+                "id": "0194f1c1-9999-7000-8000-000000000001",
+                "modelProvider": "openai",
+                "name": "Direct Codex",
+                "status": {{"type": "idle"}},
+                "cwd": params.get("cwd", "/chats"),
+            }}
+        }}
+    elif method == "thread/queue/add":
+        seq += 1
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({{"params": params}}) + "\n")
+        result = {{
+            "queuedSubmission": {{
+                "id": f"qs-{{seq}}",
+                "clientUserMessageId": params["clientUserMessageId"],
+            }}
+        }}
+    else:
+        result = {{}}
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": result}}) + "\n")
+    sys.stdout.flush()
+"#
+        ),
+    );
+
+    let adapter = CodexAdapter::new(CodexConfig {
+        command: vec!["python3".into(), script],
+        timeout: Duration::from_secs(3),
+        ..Default::default()
+    });
+    let session = adapter
+        .create_session_with_options(
+            "/chats",
+            None,
+            None,
+            crate::traits::SessionCreateOptions::direct(),
+        )
+        .await
+        .unwrap();
+
+    // First direct turn announces direct prompt guidance and omits routing footer.
+    let first = DeliveryRequest {
+        delivery_id: "d1".into(),
+        channel_id: "ch-d".into(),
+        sender_channel_id: None,
+        message_seq: 1,
+        sender: "u1".into(),
+        recipient: "codex".into(),
+        target_session_id: session.id.clone(),
+        client_message_id: "cm-1".into(),
+        workspace_path: "/chats".into(),
+        content: "第一轮问题".into(),
+        refer_message_seq: None,
+        capabilities: vec![],
+        images: vec![],
+        steer_if_active: false,
+        preferred_reasoning_effort: None,
+        prompt_mode: crate::traits::PromptMode::Direct,
+        direct_context_header: Some("[ref] room:R1 channel:C1".into()),
+    };
+    adapter.deliver(&first).await.unwrap();
+
+    // Second direct turn sends clean content without repeating directive or footer.
+    let second = DeliveryRequest {
+        delivery_id: "d2".into(),
+        client_message_id: "cm-2".into(),
+        message_seq: 2,
+        content: "第二轮问题".into(),
+        direct_context_header: None,
+        ..first.clone()
+    };
+    adapter.deliver(&second).await.unwrap();
+
+    // Collaboration session keeps original footer byte-for-byte.
+    let collab_req = DeliveryRequest {
+        delivery_id: "d3".into(),
+        channel_id: "ch-collab".into(),
+        message_seq: 7,
+        target_session_id: "0194f1c1-9999-7000-8000-000000000002".into(),
+        client_message_id: "cm-3".into(),
+        content: "协作消息".into(),
+        prompt_mode: crate::traits::PromptMode::Collaboration,
+        direct_context_header: None,
+        ..first
+    };
+    adapter.deliver(&collab_req).await.unwrap();
+    adapter.shutdown().await;
+
+    let logged: Vec<Value> = fs::read_to_string(&capture_path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(logged.len(), 3);
+
+    let t1 = logged[0]["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(t1.contains(crate::traits::CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND));
+    assert!(t1.contains("[ref] room:R1 channel:C1\n\n第一轮问题"));
+    assert!(!t1.contains("channelId:"));
+
+    let t2 = logged[1]["params"]["input"][0]["text"].as_str().unwrap();
+    assert_eq!(t2, "第二轮问题");
+    assert!(!t2.contains(crate::traits::CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND));
+    assert!(!t2.contains("channelId:"));
+
+    let t3 = logged[2]["params"]["input"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        t3,
+        "协作消息\n\nchannelId:ch-collab messageSeq:7 sender:u1 recipient:codex"
+    );
 }

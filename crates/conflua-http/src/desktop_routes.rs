@@ -160,6 +160,8 @@ pub async fn notify_desktop_offline(
                 reply_to_message_id: None,
                 created_at: now,
                 deliveries,
+                message_kind: conflua_domain::models::MessageKind::Chat,
+                direct_meta: None,
             };
 
             match storage
@@ -367,6 +369,8 @@ mod tests {
             reply_to_message_id: None,
             created_at: Utc::now(),
             deliveries: Vec::new(),
+            message_kind: conflua_domain::models::MessageKind::Chat,
+            direct_meta: None,
         };
         storage
             .publish_message_active_atomic("r1", "c1", &mut msg)

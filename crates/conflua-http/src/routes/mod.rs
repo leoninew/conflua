@@ -1,3 +1,4 @@
+pub mod direct;
 pub mod members;
 pub mod messages;
 pub mod misc;

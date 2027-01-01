@@ -1,10 +1,10 @@
 # Task / 子任务 T02：runtimes-direct-prompt-and-stream-bridge
 
-最后修改时间: 2027-01-02 00:20:00
+最后修改时间: 2027-01-02 01:15:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Scope and plan / 范围与方案
 
@@ -30,7 +30,26 @@ Draft
 
 ## Delivery and evidence / 交付与验证证据
 
-- 工作区与基线：待实施
-- 实际变更与偏差：待实施
-- 检查结果：待实施
-- 风险与阻塞：无
+- 工作区与基线：`/Users/hui/Documents/SourceCodes/conflua`，基线 `develop @ 284b564e`；严格隔离在 `crates/conflua-runtimes/src/**` 与本任务文档，未触碰 `conflua-domain`、`conflua-storage`、`conflua-http`、`migrations/`、`src/`，未执行 `git commit`。
+- 实际变更与偏差：
+  1. `crates/conflua-runtimes/src/traits.rs`：
+     - 新增 `CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND`、`PromptMode { Collaboration, Direct }`（`Default = Collaboration`，提供 `as_str()` / `is_direct()` / `system_prompt_append()`）与 `SessionCreateOptions { prompt_mode }`（提供 `direct()` / `collaboration()` 构造）。
+     - `DeliveryRequest` 派生 `Default`，新增 `#[serde(default)] prompt_mode: PromptMode` 与 `#[serde(default, skip_serializing_if = "Option::is_none")] direct_context_header: Option<String>`。
+     - `render_text_with_skill_prefix`：`PromptMode::Direct` 省略 `channelId/messageSeq/sender/recipient` 尾行、保留内联 skill 展开，并在存在非空 `direct_context_header` 时以双换行规范前置（不改动 `workspace_path` / `cwd`）；`PromptMode::Collaboration` 保持原输出逐字符不变。
+  2. 四端运行时透传（保留原方法签名默认 `Collaboration` 零回归，并在两种模式下均完整注入 `conflua` MCP）：
+     - `acp/adapter/{mod,session,worker}.rs`（Antigravity `systemPrompt.append` & Grok `_meta.rules`）：新增 `create_session_with_options`、`resume_session_info_with_options`、`remember_session_prompt_mode` / `prompt_mode_for_session`；`open_worker_locked` 按 `prompt_mode.system_prompt_append()` 注入提示词且保留完整 `build_conflua_mcp_server(...)`；`deliver` 自动沿用会话 `Direct` 模式或请求上的 `Direct` 模式。
+     - `claude/{mod,session,driver}.rs`：新增 `build_claude_cli_args_with_mode`、`ManagedClaudeSession::start_with_mode`、`ClaudeRuntimeAdapter::{create_session_with_options, resume_session_with_options, ensure_worker_with_mode, remember_session_prompt_mode, prompt_mode_for_session}`；`Direct` 模式将 `--append-system-prompt` 切换为 `CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND` 并保留完整 `--mcp-config`。
+     - `codex/adapter/{mod,session,resume,trait_impl}.rs`：新增 `create_session_with_options`、`resume_thread_structured_with_options`、`remember_session_prompt_mode` / `prompt_mode_for_session`；为避免未验证 RPC 字段被拒，在 `enqueue_or_steer` 投递层按会话记录的 `Direct` 模式于首轮成功提交前注入 `<conflua-direct-mode>` 包裹的 `CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND`，后续轮次不重复注入且全轮次不拼协作尾行。
+     - `manager/{mod,config,lifecycle}.rs`：新增 `create_session_with_options`、`resume_session_detailed_with_options`、`remember_session_prompt_mode` / `prompt_mode_for_session`，并在 `deliver` 中统一解析/透传 `PromptMode::Direct`。
+  3. `crates/conflua-runtimes/src/terminal/{hub,direct_bridge,mod}.rs`：
+     - `TerminalHub::latest_event_seq(&self, session_id: &str) -> u64`（无订阅槽开销读取游标）。
+     - 新增 `DirectTurnStatus`、`DirectStepKind`、`DirectStepStatus`、`DirectStepSummary`、`DirectActiveTurnSnapshot`、`DirectTurnCompletion`、`DirectStreamEvent`、`DirectTurnStart`、`ApplyOutcome`、`DirectTurnAggregator` 与 `DirectStreamBridge`（均自 `conflua_runtimes::terminal` 再导出）。
+     - `DirectTurnAggregator` 按 `item_id` 顺序无重复聚合多段 `Assistant` 正文（段间规范双换行，兼容先 `AssistantDelta` 后 `AssistantCompleted { text: None | Some(_) }`、仅 `AssistantCompleted`、仅 `AssistantDelta` 及重复 `AssistantCompleted`），追踪 `Reasoning*`、`StepStarted/OutputDelta/Finished`（含 `conflua_summary`）、`PlanUpdated`，忽略 `Error { will_retry: Some(true) }`，在 `TurnFinished`、非重试 `Error`、取消与断连时幂等产出 `DirectTurnCompletion` 并保留已输出正文。
+     - `DirectStreamBridge` 提供 `capture_session_cursor`、`active_snapshot`、`active_channel_ids`、`start_turn`、`cancel_channel`、`finish_channel_disconnected`、`finish_session_disconnected`；同频道新轮次会确定性取消被取代旧轮次，监听到 `hub` 关闭（`None`）时自动收尾为 `Failed`，且全部回调均在内部锁外执行并保证至多触发一次 `on_complete`。
+  4. 测试补齐与适配：更新 `conflua-runtimes` 内部 6 处 `DeliveryRequest` 构造字面量，并新增直聊渲染/serde 默认值、Claude CLI 参数分流、Antigravity/Grok ACP 直聊与协作对照、Codex 首轮直聊提示与无尾行对照、多段正文聚合去重、中断保留内容与断连/关流兜底单测。
+  5. 给 T03 的兼容提示：因 `DeliveryRequest` 新增了 `prompt_mode` 与 `direct_context_header` 字段，`crates/conflua-http/src/runtime_adapter/delivery.rs:619` 在 T03 接入时需补齐这两个字段（或 `..Default::default()`）。
+- 检查结果：
+  - `cargo test -p conflua-runtimes --locked`：`test result: ok. 129 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`（doc-tests：`0 passed; 0 failed`）
+  - `cargo clippy -p conflua-runtimes --all-targets -- -D warnings`：通过，0 警告
+  - `cargo fmt -p conflua-runtimes` 后复跑 `cargo fmt --all --check && git diff --check crates/conflua-runtimes/`：通过
+- 风险与阻塞：无（待 T03 在 `conflua-http` 补齐 `DeliveryRequest` 新字段并接入 `DirectStreamBridge` 与 `create_session_with_options`）。

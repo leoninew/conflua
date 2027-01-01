@@ -418,6 +418,8 @@ async fn startup_submitting_delivery_recovery_is_visible_via_http_and_events() {
                     steered_turn_id: None,
                     delivery_mode: DeliveryMode::Push,
                 }],
+                message_kind: conflua_domain::models::MessageKind::Chat,
+                direct_meta: None,
             },
         )
         .await

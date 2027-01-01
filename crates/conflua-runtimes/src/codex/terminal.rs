@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use crate::codex::rpc::CodexNotificationHandler;
+use crate::codex::rpc::{CodexCloseHandler, CodexNotificationHandler};
 use crate::terminal::{
     bound_utf8_text, summarize_conflua_mcp, TerminalActivityEvent, TerminalFileAction,
     TerminalFileChange, TerminalHub, TerminalPlanEntry, TerminalPlanStatus, TerminalStepKind,
@@ -12,6 +12,7 @@ use crate::terminal::{
 };
 
 pub const MAX_ITEM_OUTPUT_BYTES: usize = 16 * 1024;
+pub const CODEX_DISCONNECTED_ERROR: &str = "Codex 共享 daemon 已断开";
 
 const OUTPUT_DELTAS: &[&str] = &[
     "item/commandExecution/outputDelta",
@@ -645,6 +646,25 @@ impl CodexEventNormalizer {
         events
     }
 
+    /// Close all open reasoning/assistant streams and finish the active turn as `Failed`.
+    /// Returns an empty `Vec` when no turn is active so callers never fabricate orphan turns.
+    pub fn finish_active_turn_with_error(&mut self, error: &str) -> Vec<TerminalActivityEvent> {
+        let Some(turn_id) = self.turn_id.clone() else {
+            return Vec::new();
+        };
+        let mut events = self.close_open_blocks();
+        events.push(TerminalActivityEvent::TurnFinished {
+            seq: 0,
+            ts: String::new(),
+            turn_id,
+            status: TerminalTurnStatus::Failed,
+            error: Some(error.to_string()),
+            duration_ms: None,
+        });
+        self.reset_for_turn(None);
+        events
+    }
+
     /// Normalize a single Codex app-server notification into zero or more terminal activity events.
     pub fn normalize_notification(
         &mut self,
@@ -1171,6 +1191,38 @@ impl CodexTerminalBridge {
         Arc::new(move |method: &str, params: &Value| {
             bridge.handle_notification(method, params);
         })
+    }
+
+    /// Build a `CodexCloseHandler` closing all active Codex turns when the shared daemon disconnects.
+    pub fn close_handler(self: &Arc<Self>) -> CodexCloseHandler {
+        let bridge = Arc::clone(self);
+        Arc::new(move || {
+            bridge.handle_disconnect(CODEX_DISCONNECTED_ERROR);
+        })
+    }
+
+    /// Close all currently active Codex turns as `Failed` in `TerminalHub` and clear tracked
+    /// normalizer state (invoked on shared daemon stdio EOF / unexpected transport close).
+    pub fn handle_disconnect(&self, error: &str) -> usize {
+        let pending: Vec<(String, Vec<TerminalActivityEvent>)> = {
+            let Ok(mut guard) = self.state.lock() else {
+                return 0;
+            };
+            let mut out = Vec::new();
+            for (session_id, mut normalizer) in guard.normalizers.drain() {
+                let events = normalizer.finish_active_turn_with_error(error);
+                if !events.is_empty() {
+                    out.push((session_id, events));
+                }
+            }
+            guard.order.clear();
+            out
+        };
+        let count = pending.len();
+        for (session_id, events) in pending {
+            self.hub.append_events(&session_id, events);
+        }
+        count
     }
 
     /// Route a Codex app-server notification by `params.threadId` (or `params.thread.id`) into
@@ -1789,5 +1841,87 @@ mod tests {
             sub2.initial_events.last(),
             Some(TerminalActivityEvent::TurnFinished { turn_id, .. }) if turn_id == "t-live"
         ));
+    }
+
+    #[tokio::test]
+    async fn bridge_eof_disconnect_closes_active_turn_and_drives_direct_stream_bridge() {
+        use std::time::Duration;
+        use tokio::sync::oneshot;
+
+        use crate::codex::rpc::CodexStdioClient;
+        use crate::terminal::{DirectStreamBridge, DirectTurnStart, DirectTurnStatus};
+        use crate::traits::RuntimeKind;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("codex_eof_crash.py");
+        std::fs::write(
+            &script,
+            r#"import json, sys, time
+sys.stdout.write(json.dumps({
+    "jsonrpc": "2.0",
+    "method": "turn/started",
+    "params": {"threadId": "th-eof", "turn": {"id": "turn-eof"}}
+}) + "\n")
+sys.stdout.write(json.dumps({
+    "jsonrpc": "2.0",
+    "method": "item/agentMessage/delta",
+    "params": {"threadId": "th-eof", "turnId": "turn-eof", "itemId": "m1", "delta": "部分内容"}
+}) + "\n")
+sys.stdout.flush()
+time.sleep(0.05)
+sys.exit(1)
+"#,
+        )
+        .unwrap();
+
+        let hub = Arc::new(TerminalHub::default());
+        let bridge = Arc::new(CodexTerminalBridge::new(Arc::clone(&hub)));
+        let direct_bridge = DirectStreamBridge::new();
+        let (done_tx, done_rx) = oneshot::channel();
+        let done_tx = Arc::new(Mutex::new(Some(done_tx)));
+        direct_bridge
+            .start_turn(
+                &hub,
+                DirectTurnStart {
+                    channel_id: "ch-eof".into(),
+                    session_id: "th-eof".into(),
+                    runtime: RuntimeKind::Codex,
+                    model: Some("gpt-5".into()),
+                    turn_id: None,
+                    started_at: None,
+                },
+                0,
+                Arc::new(|_| {}),
+                Arc::new(move |completion| {
+                    if let Some(tx) = done_tx.lock().unwrap().take() {
+                        let _ = tx.send(completion);
+                    }
+                }),
+            )
+            .unwrap();
+
+        let client = CodexStdioClient::spawn_with_close(
+            &["python3".into(), script.display().to_string()],
+            Duration::from_secs(3),
+            None,
+            Some(bridge.notification_handler()),
+            Some(bridge.close_handler()),
+        )
+        .await
+        .unwrap();
+
+        let completion = tokio::time::timeout(Duration::from_secs(3), done_rx)
+            .await
+            .expect("EOF must terminate direct stream deterministically")
+            .unwrap();
+        assert_eq!(completion.status, DirectTurnStatus::Failed);
+        assert_eq!(completion.turn_id, "turn-eof");
+        assert_eq!(completion.content, "部分内容");
+        assert_eq!(completion.error.as_deref(), Some(CODEX_DISCONNECTED_ERROR));
+        assert!(direct_bridge.active_snapshot("ch-eof").is_none());
+
+        // Subsequent disconnect call is a no-op because active normalizer state was cleared.
+        assert_eq!(bridge.handle_disconnect("duplicate"), 0);
+        client.close().await;
     }
 }

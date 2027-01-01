@@ -424,8 +424,10 @@ pub(super) async fn run_channel_event_stream_with_keepalive(
 ) {
     // Subscribe BEFORE the initial query so events committed during the first fetch are never lost.
     let mut rx = state.storage.subscribe_channel_events();
+    let mut direct_rx = state.direct_streams.subscribe();
     let is_sqlite = state.storage.is_sqlite();
     let mut need_query = true;
+    let mut direct_rx_closed = false;
 
     loop {
         let has_more = if need_query {
@@ -526,6 +528,22 @@ pub(super) async fn run_channel_event_stream_with_keepalive(
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                             rx_closed = true;
+                        }
+                    }
+                }
+                recv_res = direct_rx.recv(), if !direct_rx_closed => {
+                    match recv_res {
+                        Ok(ev) if ev.channel_id == channel_id => {
+                            if let Ok(text) = serde_json::to_string(&ev.payload) {
+                                if socket.send(WsMessage::Text(text.into())).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            direct_rx_closed = true;
                         }
                     }
                 }

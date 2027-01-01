@@ -176,6 +176,8 @@ async fn message_heads_and_read_cursors_http_contract_end_to_end() {
         reply_to_message_id: None,
         created_at: now,
         deliveries: vec![],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     // Agent msg seq=1, Human msg seq=2 -> latestSeq must stay 1
     storage
@@ -917,6 +919,8 @@ async fn worktree_http_lifecycle_unarchive_and_clear_end_to_end() {
         reply_to_message_id: None,
         created_at: now,
         deliveries: vec![],
+        message_kind: conflua_domain::models::MessageKind::Chat,
+        direct_meta: None,
     };
     storage
         .publish_message_atomic(&room_id, &wt_ch_id, &mut msg)

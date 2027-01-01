@@ -26,7 +26,7 @@ use crate::plugin_sync::{
     PluginSyncConfig, DEFAULT_PLUGIN_SYNC_COMMAND_TIMEOUT, DEFAULT_PLUGIN_SYNC_HOST_TIMEOUT,
 };
 use crate::terminal::TerminalHub;
-use crate::traits::{RuntimeKind, SessionActivityCallback, SkillOption};
+use crate::traits::{PromptMode, RuntimeKind, SessionActivityCallback, SkillOption};
 
 pub(super) const SKILL_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(8);
 pub(super) const MAX_SKILL_DISCOVERY_CACHE_ENTRIES: usize = 256;
@@ -182,6 +182,7 @@ pub struct RuntimeManager {
     agent_setup: AgentSetupService,
     adapters: Mutex<Option<CachedAdapters>>,
     session_runtimes: Mutex<HashMap<String, RuntimeKind>>,
+    session_prompt_modes: Mutex<HashMap<String, PromptMode>>,
     skills_cache: Mutex<HashMap<SkillsCacheKey, (Instant, Vec<SkillOption>)>>,
     activity_cb: Arc<RwLock<Option<SessionActivityCallback>>>,
 }

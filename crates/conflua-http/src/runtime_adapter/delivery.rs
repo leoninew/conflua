@@ -632,6 +632,8 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
                         images: delivery_images,
                         steer_if_active: true,
                         preferred_reasoning_effort,
+                        prompt_mode: conflua_runtimes::traits::PromptMode::Collaboration,
+                        direct_context_header: None,
                     },
                 }));
             }

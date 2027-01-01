@@ -83,6 +83,13 @@ pub const SQLITE_MIGRATIONS: &[MigrationStep] = &[
             "../../../migrations/sqlite/sql/0010_room_kind_and_direct_chat/01_room_kind.up.sql"
         ),
     },
+    MigrationStep {
+        revision: "sqlite_direct_chat_channel_state_20270102",
+        down_revision: Some("sqlite_room_kind_and_direct_chat_20270102"),
+        sql: include_str!(
+            "../../../migrations/sqlite/sql/0011_direct_chat_channel_state/01_direct_chat_channel_state.up.sql"
+        ),
+    },
 ];
 
 /// PostgreSQL migrations matching `migrations/postgresql/versions/*.py` revision IDs verbatim.
@@ -151,6 +158,13 @@ pub const POSTGRESQL_MIGRATIONS: &[MigrationStep] = &[
         down_revision: Some("postgresql_cross_channel_message_sender_20270101"),
         sql: include_str!(
             "../../../migrations/postgresql/sql/0010_room_kind_and_direct_chat/01_room_kind.up.sql"
+        ),
+    },
+    MigrationStep {
+        revision: "postgresql_direct_chat_channel_state_20270102",
+        down_revision: Some("postgresql_room_kind_and_direct_chat_20270102"),
+        sql: include_str!(
+            "../../../migrations/postgresql/sql/0011_direct_chat_channel_state/01_direct_chat_channel_state.up.sql"
         ),
     },
 ];
@@ -512,7 +526,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
+        assert_eq!(rev, "sqlite_direct_chat_channel_state_20270102");
 
         // Verify PRAGMAs
         let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
@@ -662,7 +676,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
+        assert_eq!(rev, "sqlite_direct_chat_channel_state_20270102");
 
         let has_tasks: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tasks'",
@@ -756,7 +770,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
+        assert_eq!(rev, "sqlite_direct_chat_channel_state_20270102");
 
         let (hosting_mode, last_seen): (String, Option<String>) = sqlx::query_as(
             "SELECT hosting_mode, last_external_seen_at FROM members WHERE id = 'm1'",
@@ -806,7 +820,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
+        assert_eq!(rev, "sqlite_direct_chat_channel_state_20270102");
 
         for idx_name in [
             "channels_id",
@@ -860,7 +874,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
+        assert_eq!(rev, "sqlite_direct_chat_channel_state_20270102");
 
         let session_cols: Vec<String> = sqlx::query("PRAGMA table_info(sessions)")
             .fetch_all(&pool)
@@ -1063,7 +1077,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
+        assert_eq!(rev, "sqlite_direct_chat_channel_state_20270102");
 
         // Foreign keys must be restored to ON and pass foreign_key_check with zero violations.
         let fk_on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
@@ -1274,7 +1288,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
+        assert_eq!(rev, "sqlite_direct_chat_channel_state_20270102");
 
         let kind: String =
             sqlx::query_scalar("SELECT room_kind FROM rooms WHERE id = 'r_existing'")
@@ -1324,7 +1338,7 @@ mod tests {
 
     #[test]
     fn postgres_0010_sql_splits_into_expected_statements() {
-        let step = POSTGRESQL_MIGRATIONS.last().unwrap();
+        let step = &POSTGRESQL_MIGRATIONS[9];
         assert_eq!(
             step.revision,
             "postgresql_room_kind_and_direct_chat_20270102"
@@ -1341,5 +1355,126 @@ mod tests {
         assert!(stmts[1].contains("rooms_room_kind_check"));
         assert!(stmts[2].contains("rooms_single_active_direct"));
         assert!(stmts[2].contains("WHERE room_kind = 'direct' AND NOT is_deleted"));
+    }
+
+    #[tokio::test]
+    async fn sqlite_incremental_upgrade_from_0010_adds_direct_channel_state_and_message_meta() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("upgrade-0010.db");
+        let pool = open_sqlite_pool(Some(&db_path), DEFAULT_SQLITE_BUSY_TIMEOUT_MS, 2)
+            .await
+            .unwrap();
+
+        sqlx::query("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for step in &SQLITE_MIGRATIONS[..10] {
+            for stmt in split_sql_statements(step.sql) {
+                sqlx::query(&stmt).execute(&pool).await.unwrap();
+            }
+        }
+        sqlx::query("INSERT INTO alembic_version (version_num) VALUES (?)")
+            .bind("sqlite_room_kind_and_direct_chat_20270102")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, room_kind, is_deleted)
+             VALUES ('r1', '/tmp/ws1', '/tmp/ws1', 'Chats', '', 'direct', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO channels (id, room_id, name, description, is_default, status, workspace_kind, is_deleted)
+             VALUES ('c1', 'r1', '默认', '', 1, 'active', 'existing', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO members (id, room_id, channel_id, name, kind, initials, presence, activity, activity_source, is_deleted)
+             VALUES ('u1', 'r1', 'c1', '用户', 'human', '用户', 'available', '', 'user', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO messages (id, room_id, channel_id, sender_channel_id, publisher_id, seq, content, capabilities, is_deleted)
+             VALUES ('msg1', 'r1', 'c1', 'c1', 'u1', 1, 'legacy', '[]', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        migrate_sqlite(&pool).await.unwrap();
+
+        let rev: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rev, "sqlite_direct_chat_channel_state_20270102");
+
+        // Pre-existing messages default to message_kind = 'chat' and meta_json = NULL
+        let (kind, meta): (String, Option<String>) =
+            sqlx::query_as("SELECT message_kind, meta_json FROM messages WHERE id = 'msg1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kind, "chat");
+        assert!(meta.is_none());
+
+        // Enforce message_kind CHECK constraint
+        let bad_kind = sqlx::query(
+            "INSERT INTO messages (id, room_id, channel_id, sender_channel_id, publisher_id, seq, content, capabilities, message_kind, is_deleted)
+             VALUES ('msg_bad', 'r1', 'c1', 'c1', 'u1', 2, 'bad', '[]', 'invalid', 0)",
+        )
+        .execute(&pool)
+        .await;
+        assert!(bad_kind.is_err());
+
+        // Insert valid direct_channel_state and verify FK rejects missing channel
+        sqlx::query(
+            "INSERT INTO direct_channel_state (room_id, channel_id, runtime, model, reasoning_effort, member_id, session_id, updated_at)
+             VALUES ('r1', 'c1', 'codex', 'gpt-5.4', 'high', NULL, NULL, '2027-01-02T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let bad_fk = sqlx::query(
+            "INSERT INTO direct_channel_state (room_id, channel_id, runtime, updated_at)
+             VALUES ('r1', 'missing_ch', 'codex', '2027-01-02T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await;
+        assert!(bad_fk.is_err());
+
+        // Idempotent rerun succeeds
+        migrate_sqlite(&pool).await.unwrap();
+        pool.close().await;
+    }
+
+    #[test]
+    fn postgres_0011_sql_splits_into_expected_statements() {
+        let step = POSTGRESQL_MIGRATIONS.last().unwrap();
+        assert_eq!(
+            step.revision,
+            "postgresql_direct_chat_channel_state_20270102"
+        );
+        assert_eq!(
+            step.down_revision,
+            Some("postgresql_room_kind_and_direct_chat_20270102")
+        );
+        let stmts = split_sql_statements(step.sql);
+        assert_eq!(stmts.len(), 4);
+        assert!(stmts[0].contains("CREATE TABLE IF NOT EXISTS direct_channel_state"));
+        assert!(stmts[0].contains("updated_at TIMESTAMPTZ NOT NULL"));
+        assert!(
+            stmts[1].contains("ADD COLUMN IF NOT EXISTS message_kind TEXT NOT NULL DEFAULT 'chat'")
+        );
+        assert!(stmts[2].contains("ADD COLUMN IF NOT EXISTS meta_json TEXT"));
+        assert!(stmts[3].contains("messages_message_kind_check"));
     }
 }

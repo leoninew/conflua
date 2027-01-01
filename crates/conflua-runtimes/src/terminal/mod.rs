@@ -2,6 +2,7 @@
 
 pub mod ansi;
 pub mod conflua_mcp;
+pub mod direct_bridge;
 pub mod hub;
 pub mod types;
 
@@ -12,6 +13,11 @@ pub use ansi::{
     MAX_STEP_FILES, MAX_STEP_INPUT_BYTES, MAX_STEP_OUTPUT_BYTES,
 };
 pub use conflua_mcp::{summarize_conflua_mcp, KNOWN_CONFLUA_MCP_TOOLS};
+pub use direct_bridge::{
+    ApplyOutcome, DirectActiveTurnSnapshot, DirectStepKind, DirectStepStatus, DirectStepSummary,
+    DirectStreamBridge, DirectStreamEvent, DirectStreamEventCallback, DirectTurnAggregator,
+    DirectTurnCompletion, DirectTurnCompletionCallback, DirectTurnStart, DirectTurnStatus,
+};
 pub use hub::{
     SessionTerminalHub, SubscriptionReservation, TerminalCapacityExceededError,
     TerminalEventSubscription, TerminalHub, TerminalSubscribeError, TerminalSubscription,

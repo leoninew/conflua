@@ -40,6 +40,7 @@ impl RuntimeManager {
             agent_setup,
             adapters: Mutex::new(None),
             session_runtimes: Mutex::new(HashMap::new()),
+            session_prompt_modes: Mutex::new(HashMap::new()),
             skills_cache: Mutex::new(HashMap::new()),
             activity_cb: Arc::new(RwLock::new(None)),
         }
@@ -287,6 +288,7 @@ impl RuntimeManager {
                 session_name_max_length: self.config.session_name_max_length,
             })
             .with_notification_handler(self.codex_terminal_bridge.notification_handler())
+            .with_close_handler(self.codex_terminal_bridge.close_handler())
             .with_effort_resolver(self.effort_resolver_for(RuntimeKind::Codex)),
         )
     }
@@ -377,21 +379,42 @@ impl RuntimeManager {
         let claude_key = Self::resolve_agent_settings_from_prefs(&prefs, RuntimeKind::Claude);
 
         let mut guard = self.adapters.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_modes: Vec<(String, PromptMode)> = self
+            .session_prompt_modes
+            .lock()
+            .map(|map| map.iter().map(|(k, v)| (k.clone(), *v)).collect())
+            .unwrap_or_default();
         if let Some(ref mut cached) = *guard {
             if cached.codex_key != codex_key {
-                cached.codex = self.build_codex(&codex_key.0, &codex_key.1, &codex_key.2);
+                let rebuilt = self.build_codex(&codex_key.0, &codex_key.1, &codex_key.2);
+                for (sid, mode) in &saved_modes {
+                    rebuilt.remember_session_prompt_mode(sid, *mode);
+                }
+                cached.codex = rebuilt;
                 cached.codex_key = codex_key;
             }
             if cached.agy_key != agy_key {
-                cached.agy = self.build_agy(&agy_key.0, &agy_key.1, &agy_key.2);
+                let rebuilt = self.build_agy(&agy_key.0, &agy_key.1, &agy_key.2);
+                for (sid, mode) in &saved_modes {
+                    rebuilt.remember_session_prompt_mode(sid, *mode);
+                }
+                cached.agy = rebuilt;
                 cached.agy_key = agy_key;
             }
             if cached.grok_key != grok_key {
-                cached.grok = self.build_grok(&grok_key.0, &grok_key.1, &grok_key.2);
+                let rebuilt = self.build_grok(&grok_key.0, &grok_key.1, &grok_key.2);
+                for (sid, mode) in &saved_modes {
+                    rebuilt.remember_session_prompt_mode(sid, *mode);
+                }
+                cached.grok = rebuilt;
                 cached.grok_key = grok_key;
             }
             if cached.claude_key != claude_key {
-                cached.claude = self.build_claude(&claude_key.0, &claude_key.1, &claude_key.2);
+                let rebuilt = self.build_claude(&claude_key.0, &claude_key.1, &claude_key.2);
+                for (sid, mode) in &saved_modes {
+                    rebuilt.remember_session_prompt_mode(sid, *mode);
+                }
+                cached.claude = rebuilt;
                 cached.claude_key = claude_key;
             }
             return CachedAdapters {
@@ -416,6 +439,12 @@ impl RuntimeManager {
             claude: self.build_claude(&claude_key.0, &claude_key.1, &claude_key.2),
             claude_key,
         };
+        for (sid, mode) in &saved_modes {
+            created.codex.remember_session_prompt_mode(sid, *mode);
+            created.agy.remember_session_prompt_mode(sid, *mode);
+            created.grok.remember_session_prompt_mode(sid, *mode);
+            created.claude.remember_session_prompt_mode(sid, *mode);
+        }
         let cloned = CachedAdapters {
             codex_key: created.codex_key.clone(),
             codex: Arc::clone(&created.codex),
@@ -434,6 +463,44 @@ impl RuntimeManager {
         if let Ok(mut map) = self.session_runtimes.lock() {
             map.insert(session_id.to_string(), kind);
         }
+    }
+
+    pub fn remember_session_prompt_mode(&self, session_id: &str, mode: PromptMode) {
+        if let Ok(mut map) = self.session_prompt_modes.lock() {
+            map.insert(session_id.to_ascii_lowercase(), mode);
+        }
+        if let Ok(guard) = self.adapters.lock() {
+            if let Some(ref cached) = *guard {
+                cached.codex.remember_session_prompt_mode(session_id, mode);
+                cached.agy.remember_session_prompt_mode(session_id, mode);
+                cached.grok.remember_session_prompt_mode(session_id, mode);
+                cached.claude.remember_session_prompt_mode(session_id, mode);
+            }
+        }
+    }
+
+    pub(super) fn explicit_prompt_mode_for_session(&self, session_id: &str) -> Option<PromptMode> {
+        self.session_prompt_modes
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&session_id.to_ascii_lowercase()).copied())
+    }
+
+    pub(super) fn sync_prompt_mode_to_adapters(&self, cached: &CachedAdapters, session_id: &str) {
+        if let Some(mode) = self.explicit_prompt_mode_for_session(session_id) {
+            cached.codex.remember_session_prompt_mode(session_id, mode);
+            cached.agy.remember_session_prompt_mode(session_id, mode);
+            cached.grok.remember_session_prompt_mode(session_id, mode);
+            cached.claude.remember_session_prompt_mode(session_id, mode);
+        }
+    }
+
+    pub fn prompt_mode_for_session(&self, session_id: &str) -> PromptMode {
+        self.session_prompt_modes
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&session_id.to_ascii_lowercase()).copied())
+            .unwrap_or_default()
     }
 
     pub(super) fn same_session_id(left: &str, right: &str) -> bool {

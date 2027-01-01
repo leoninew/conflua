@@ -717,6 +717,18 @@ impl TerminalHub {
         slot.buffer.lock().map(|b| b.byte_count).unwrap_or(0)
     }
 
+    /// Return the latest stamped event sequence number for `session_id` (`0` if empty/absent)
+    /// without consuming a subscription slot.
+    pub fn latest_event_seq(&self, session_id: &str) -> u64 {
+        let Some(slot) = self.get_slot(session_id, false) else {
+            return 0;
+        };
+        slot.buffer
+            .lock()
+            .map(|b| b.next_seq.saturating_sub(1))
+            .unwrap_or(0)
+    }
+
     pub fn subscriber_count(&self, session_id: &str) -> usize {
         let Some(slot) = self.get_slot(session_id, false) else {
             return 0;

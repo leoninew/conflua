@@ -12,6 +12,7 @@ use conflua_workspace::{
 };
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
+use crate::direct_stream::DirectStreamCoordinator;
 use crate::ports::{
     NoopRemoteAccessPort, NoopRuntimeAdapterPort, RemoteAccessPort, RuntimeAdapterPort,
 };
@@ -205,6 +206,7 @@ pub struct AppState {
     pub remote_access: Arc<dyn RemoteAccessPort>,
     pub remote_manager: Option<RemoteAccessManager>,
     pub runtime_adapter: Arc<dyn RuntimeAdapterPort>,
+    pub direct_streams: DirectStreamCoordinator,
 }
 
 impl AppState {
@@ -231,6 +233,7 @@ impl AppState {
             remote_access: Arc::new(NoopRemoteAccessPort),
             remote_manager: None,
             runtime_adapter: Arc::new(NoopRuntimeAdapterPort),
+            direct_streams: DirectStreamCoordinator::new(),
         })
     }
 

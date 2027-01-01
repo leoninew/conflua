@@ -87,18 +87,34 @@ pub(super) fn parse_capabilities(raw: &str) -> Vec<CapabilityReference> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
-pub(super) async fn insert_message_sqlite_conn(
+pub(super) fn parse_message_kind(raw: &str) -> conflua_domain::models::MessageKind {
+    conflua_domain::models::MessageKind::parse(raw)
+        .unwrap_or(conflua_domain::models::MessageKind::Chat)
+}
+
+pub(super) fn parse_direct_meta(
+    raw: Option<&str>,
+) -> Option<conflua_domain::models::DirectMessageMeta> {
+    let trimmed = raw.map(str::trim).filter(|s| !s.is_empty())?;
+    serde_json::from_str::<conflua_domain::models::DirectMessageMeta>(trimmed).ok()
+}
+
+pub(in crate::repo) async fn insert_message_sqlite_conn(
     conn: &mut SqliteConnection,
     room_id: &str,
     channel_id: &str,
     message: &Message,
 ) -> Result<(), DomainError> {
     let caps_json = serde_json::to_string(&message.capabilities).unwrap_or_else(|_| "[]".into());
+    let meta_json = message
+        .direct_meta
+        .as_ref()
+        .and_then(|meta| serde_json::to_string(meta).ok());
     let created_str = format_ts(message.created_at);
     let sender_channel_id = message.sender_channel_id.as_deref().unwrap_or(channel_id);
     sqlx::query(
-        "INSERT INTO messages (id, room_id, channel_id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+        "INSERT INTO messages (id, room_id, channel_id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, message_kind, meta_json, created_at, is_deleted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
     )
     .bind(&message.id)
     .bind(room_id)
@@ -110,6 +126,8 @@ pub(super) async fn insert_message_sqlite_conn(
     .bind(&message.publication_id)
     .bind(&message.content)
     .bind(&caps_json)
+    .bind(message.message_kind.as_str())
+    .bind(&meta_json)
     .bind(&created_str)
     .execute(&mut *conn)
     .await
@@ -200,17 +218,21 @@ pub(super) async fn insert_message_sqlite_conn(
     Ok(())
 }
 
-pub(super) async fn insert_message_pg_conn(
+pub(in crate::repo) async fn insert_message_pg_conn(
     conn: &mut PgConnection,
     room_id: &str,
     channel_id: &str,
     message: &Message,
 ) -> Result<(), DomainError> {
     let caps_json = serde_json::to_string(&message.capabilities).unwrap_or_else(|_| "[]".into());
+    let meta_json = message
+        .direct_meta
+        .as_ref()
+        .and_then(|meta| serde_json::to_string(meta).ok());
     let sender_channel_id = message.sender_channel_id.as_deref().unwrap_or(channel_id);
     sqlx::query(
-        "INSERT INTO messages (id, room_id, channel_id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, false)",
+        "INSERT INTO messages (id, room_id, channel_id, sender_channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, message_kind, meta_json, created_at, is_deleted)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false)",
     )
     .bind(&message.id)
     .bind(room_id)
@@ -222,6 +244,8 @@ pub(super) async fn insert_message_pg_conn(
     .bind(&message.publication_id)
     .bind(&message.content)
     .bind(&caps_json)
+    .bind(message.message_kind.as_str())
+    .bind(&meta_json)
     .bind(message.created_at)
     .execute(&mut *conn)
     .await
@@ -378,7 +402,7 @@ pub(super) async fn update_delivery_pg_conn(
     Ok(())
 }
 
-pub(super) async fn append_room_event_sqlite_conn(
+pub(in crate::repo) async fn append_room_event_sqlite_conn(
     conn: &mut SqliteConnection,
     room_id: &str,
     channel_id: &str,
@@ -403,7 +427,7 @@ pub(super) async fn append_room_event_sqlite_conn(
     Ok(res.last_insert_rowid())
 }
 
-pub(super) async fn append_room_event_pg_conn(
+pub(in crate::repo) async fn append_room_event_pg_conn(
     conn: &mut PgConnection,
     room_id: &str,
     channel_id: &str,
@@ -639,6 +663,8 @@ pub(super) async fn hydrate_messages_sqlite_conn(
                 )
             };
         let caps_raw: String = row.get("capabilities");
+        let kind_raw: String = row.get("message_kind");
+        let meta_raw: Option<String> = row.get("meta_json");
         let created_raw: String = row.get("created_at");
         out.push(Message {
             id: msg_id,
@@ -657,6 +683,8 @@ pub(super) async fn hydrate_messages_sqlite_conn(
             reply_to_message_id: row.get("reply_to_message_id"),
             created_at: parse_ts(&created_raw),
             deliveries,
+            message_kind: parse_message_kind(&kind_raw),
+            direct_meta: parse_direct_meta(meta_raw.as_deref()),
         });
     }
     Ok(out)
@@ -877,6 +905,8 @@ pub(super) async fn hydrate_messages_pg_conn(
                 )
             };
         let caps_raw: String = row.get("capabilities");
+        let kind_raw: String = row.get("message_kind");
+        let meta_raw: Option<String> = row.get("meta_json");
         out.push(Message {
             id: msg_id,
             publication_id: row.get("publication_id"),
@@ -894,6 +924,8 @@ pub(super) async fn hydrate_messages_pg_conn(
             reply_to_message_id: row.get("reply_to_message_id"),
             created_at: row.get("created_at"),
             deliveries,
+            message_kind: parse_message_kind(&kind_raw),
+            direct_meta: parse_direct_meta(meta_raw.as_deref()),
         });
     }
     Ok(out)
@@ -909,7 +941,7 @@ pub(super) async fn hydrate_message_pg_conn(
     Ok(hydrated.remove(0))
 }
 
-pub(super) async fn require_active_channel_sqlite_conn(
+pub(in crate::repo) async fn require_active_channel_sqlite_conn(
     conn: &mut SqliteConnection,
     room_id: &str,
     channel_id: &str,
@@ -946,7 +978,7 @@ pub(super) async fn require_active_channel_sqlite_conn(
     Ok(())
 }
 
-pub(super) async fn require_active_channel_pg_conn(
+pub(in crate::repo) async fn require_active_channel_pg_conn(
     conn: &mut PgConnection,
     room_id: &str,
     channel_id: &str,

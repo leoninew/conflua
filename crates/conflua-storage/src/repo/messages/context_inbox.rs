@@ -249,6 +249,8 @@ impl Storage {
                             m.publication_id,
                             m.content,
                             m.capabilities,
+                            m.message_kind,
+                            m.meta_json,
                             m.created_at
                      FROM deliveries d
                      INNER JOIN messages m
@@ -332,6 +334,8 @@ impl Storage {
                             m.publication_id,
                             m.content,
                             m.capabilities,
+                            m.message_kind,
+                            m.meta_json,
                             m.created_at
                      FROM deliveries d
                      INNER JOIN messages m

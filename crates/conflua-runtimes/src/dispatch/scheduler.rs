@@ -550,6 +550,8 @@ mod tests {
                 images: vec![],
                 steer_if_active: false,
                 preferred_reasoning_effort: None,
+                prompt_mode: crate::traits::PromptMode::Collaboration,
+                direct_context_header: None,
             },
         }
     }

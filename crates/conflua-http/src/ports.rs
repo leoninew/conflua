@@ -6,6 +6,7 @@ use std::sync::Arc;
 use conflua_domain::domain_error::DomainError;
 use conflua_runtimes::agent_setup::AgentSetupService;
 use conflua_runtimes::terminal::TerminalHub;
+use conflua_runtimes::traits::{DeliveryRequest, PromptMode};
 use serde_json::{json, Value};
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -37,6 +38,8 @@ impl RemoteAccessPort for NoopRemoteAccessPort {
 /// Extension seam for Stage 4 (`conflua-runtimes`: Codex/Antigravity/Grok/Claude).
 pub trait RuntimeAdapterPort: Send + Sync {
     fn remember_session_runtime(&self, _session_id: &str, _runtime: &str) {}
+
+    fn remember_session_prompt_mode(&self, _session_id: &str, _mode: PromptMode) {}
 
     fn list_models<'a>(
         &'a self,
@@ -184,6 +187,16 @@ pub trait RuntimeAdapterPort: Send + Sync {
         effort: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Value, DomainError>>;
 
+    fn create_direct_session<'a>(
+        &'a self,
+        runtime: &'a str,
+        cwd: &'a str,
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        self.create_session(runtime, cwd, model, effort)
+    }
+
     fn resume_session<'a>(
         &'a self,
         session_id: &'a str,
@@ -197,6 +210,27 @@ pub trait RuntimeAdapterPort: Send + Sync {
         _preferred_reasoning_effort: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Value, DomainError>> {
         self.resume_session(session_id, cwd)
+    }
+
+    fn resume_direct_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        cwd: &'a str,
+        preferred_reasoning_effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        self.resume_session_with_effort(session_id, cwd, preferred_reasoning_effort)
+    }
+
+    fn deliver_direct<'a>(
+        &'a self,
+        _request: DeliveryRequest,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async {
+            Err(DomainError::unavailable(
+                "runtime_unavailable",
+                "Runtime adapter is not enabled for direct delivery",
+            ))
+        })
     }
 
     fn interrupt_session<'a>(

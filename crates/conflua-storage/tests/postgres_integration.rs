@@ -488,6 +488,8 @@ async fn pg_concurrent_atomic_writes_channel_parallelism_and_delivery_claim() {
                     reply_to_message_id: None,
                     created_at: Utc::now(),
                     deliveries: vec![],
+                    message_kind: conflua_domain::models::MessageKind::Chat,
+                    direct_meta: None,
                 };
                 st.publish_message_atomic(&rid, &cid, &mut msg)
                     .await
@@ -530,6 +532,8 @@ async fn pg_concurrent_atomic_writes_channel_parallelism_and_delivery_claim() {
                     reply_to_message_id: None,
                     created_at: Utc::now(),
                     deliveries: vec![],
+                    message_kind: conflua_domain::models::MessageKind::Chat,
+                    direct_meta: None,
                 };
                 st.publish_message_atomic(&rid, &cid, &mut msg)
                     .await
@@ -601,6 +605,8 @@ async fn pg_concurrent_atomic_writes_channel_parallelism_and_delivery_claim() {
             reply_to_message_id: None,
             created_at: Utc::now(),
             deliveries: vec![],
+            message_kind: conflua_domain::models::MessageKind::Chat,
+            direct_meta: None,
         };
         let b_res = tokio::time::timeout(
             Duration::from_secs(5),
@@ -739,6 +745,8 @@ async fn pg_concurrent_atomic_writes_channel_parallelism_and_delivery_claim() {
                 steered_turn_id: None,
                 delivery_mode: conflua_domain::models::DeliveryMode::Push,
             }],
+            message_kind: conflua_domain::models::MessageKind::Chat,
+            direct_meta: None,
         };
         let created_d1 = match storage
             .publish_message_atomic(&room_id, &chan_a, &mut msg_d1)
@@ -787,6 +795,8 @@ async fn pg_concurrent_atomic_writes_channel_parallelism_and_delivery_claim() {
                 steered_turn_id: None,
                 delivery_mode: conflua_domain::models::DeliveryMode::Push,
             }],
+            message_kind: conflua_domain::models::MessageKind::Chat,
+            direct_meta: None,
         };
         storage
             .publish_message_atomic(&room_id, &chan_a, &mut msg_d2)

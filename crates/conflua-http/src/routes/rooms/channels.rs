@@ -516,6 +516,9 @@ pub(super) async fn delete_channel(
         }
     }
 
+    state
+        .direct_streams
+        .invalidate_channel(&ch.id, Some("channel deleted".to_string()));
     let session_ids = state
         .storage
         .delete_channel_atomic(
@@ -1001,6 +1004,13 @@ pub(super) async fn channel_clear(
             .collect()
     };
 
+    state
+        .direct_streams
+        .invalidate_channel(&ch.id, Some("channel cleared".to_string()));
+    let _ = state
+        .storage
+        .clear_direct_channel_state(&ch.room_id, &ch.id)
+        .await;
     let cleared = state
         .storage
         .clear_channel_atomic(&ch.room_id, &ch.id, Utc::now(), &retire_member_ids)

@@ -80,7 +80,7 @@ impl Storage {
                     page_binds.push(BindValue::I64(bseq));
                 }
                 let page_sql = format!(
-                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.message_kind, m.meta_json, m.created_at
                      FROM messages m WHERE {} ORDER BY m.seq DESC LIMIT ?",
                     page_clauses.join(" AND ")
                 );
@@ -172,7 +172,7 @@ impl Storage {
                 }
                 let limit_p = next_param();
                 let page_sql = format!(
-                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                    "SELECT m.id, m.sender_channel_id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.message_kind, m.meta_json, m.created_at
                      FROM messages m WHERE {} ORDER BY m.seq DESC LIMIT {limit_p}",
                     page_clauses.join(" AND ")
                 );

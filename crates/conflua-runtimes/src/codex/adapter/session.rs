@@ -14,7 +14,9 @@ use crate::codex::parsing::{
 };
 use crate::codex::rpc::CodexStdioClient;
 use crate::process::https_proxy_overrides;
-use crate::traits::{McpServerOption, ModelInfo, RuntimeError, RuntimeResult, SessionInfo};
+use crate::traits::{
+    McpServerOption, ModelInfo, RuntimeError, RuntimeResult, SessionCreateOptions, SessionInfo,
+};
 
 impl CodexAdapter {
     pub(super) async fn ensure_client(&self) -> RuntimeResult<Arc<CodexStdioClient>> {
@@ -28,11 +30,12 @@ impl CodexAdapter {
         let env: BTreeMap<String, String> = https_proxy_overrides(&self.config.https_proxy);
         let env_opt = (!env.is_empty()).then_some(&env);
         let client = Arc::new(
-            CodexStdioClient::spawn(
+            CodexStdioClient::spawn_with_close(
                 &self.config.command,
                 self.config.timeout,
                 env_opt,
                 self.on_notification.clone(),
+                self.on_close.clone(),
             )
             .await?,
         );
@@ -316,6 +319,27 @@ impl CodexAdapter {
         model: Option<&str>,
         reasoning_effort: Option<&str>,
     ) -> RuntimeResult<SessionInfo> {
+        self.create_session_with_options(
+            working_path,
+            model,
+            reasoning_effort,
+            SessionCreateOptions::default(),
+        )
+        .await
+    }
+
+    /// Create a brand-new Codex session with explicit [`SessionCreateOptions`].
+    ///
+    /// In `PromptMode::Direct`, records direct mode for the created session so the first
+    /// delivered turn announces `CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND` and all turns omit the
+    /// collaboration metadata footer.
+    pub async fn create_session_with_options(
+        &self,
+        working_path: &str,
+        model: Option<&str>,
+        reasoning_effort: Option<&str>,
+        options: SessionCreateOptions,
+    ) -> RuntimeResult<SessionInfo> {
         let client = self.ensure_client().await?;
         let (approval_policy, sandbox) = permission_policy(&self.config.permission);
         let mut start_params = json!({
@@ -409,6 +433,8 @@ impl CodexAdapter {
 
         self.remember_session(&info);
         self.mark_subscribed(&info.id);
+        self.remember_session_prompt_mode(&info.id, options.prompt_mode);
+        self.clear_direct_prompt_announced(&info.id);
         Ok(info)
     }
 

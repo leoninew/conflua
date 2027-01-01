@@ -11,6 +11,7 @@ use super::errors::ClaudeError;
 use super::protocol::{ClaudeStreamClient, Frame};
 use super::sessions_store::ClaudeSessionInfo;
 use super::terminal::ClaudeEventNormalizer;
+use crate::traits::PromptMode;
 
 pub const PLUGIN_MCP: &str = "plugin:conflua:conflua";
 pub const CLAUDE_DISCONNECTED_ERROR: &str = "Claude Code 会话已断开";
@@ -170,6 +171,26 @@ pub fn build_claude_cli_args(
     model: Option<&str>,
     reasoning_effort: Option<&str>,
 ) -> Vec<String> {
+    build_claude_cli_args_with_mode(
+        config,
+        session_id,
+        conflua_url,
+        resume,
+        model,
+        reasoning_effort,
+        PromptMode::Collaboration,
+    )
+}
+
+pub fn build_claude_cli_args_with_mode(
+    config: &ClaudeRuntimeConfig,
+    session_id: &str,
+    conflua_url: &str,
+    resume: bool,
+    model: Option<&str>,
+    reasoning_effort: Option<&str>,
+    prompt_mode: PromptMode,
+) -> Vec<String> {
     let mcp_cfg = json!({
         "mcpServers": {
             "conflua": {
@@ -183,6 +204,10 @@ pub fn build_claude_cli_args(
             }
         }
     });
+    let system_prompt_append = match prompt_mode {
+        PromptMode::Collaboration => CONFLUA_SYSTEM_PROMPT_APPEND,
+        PromptMode::Direct => crate::traits::CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND,
+    };
     let mut command = config.command.clone();
     command.extend([
         "-p".into(),
@@ -199,7 +224,7 @@ pub fn build_claude_cli_args(
         "--system-prompt-snapshot".into(),
         "off".into(),
         "--append-system-prompt".into(),
-        CONFLUA_SYSTEM_PROMPT_APPEND.into(),
+        system_prompt_append.into(),
         "--mcp-config".into(),
         mcp_cfg.to_string(),
         if resume { "--resume" } else { "--session-id" }.into(),
@@ -241,6 +266,7 @@ fn proxy_env(https_proxy: &str) -> BTreeMap<String, String> {
 pub struct ManagedClaudeSession {
     pub session_id: String,
     pub cwd: String,
+    pub prompt_mode: PromptMode,
     pub models: Vec<ClaudeModelOption>,
     pub initialized: Value,
     timeout: Duration,
@@ -270,6 +296,40 @@ impl ManagedClaudeSession {
         activity: ActivityCallback,
         terminal: TerminalCallback,
     ) -> Result<Self, ClaudeError> {
+        Self::start_with_mode(
+            session_id,
+            cwd,
+            config,
+            conflua_url,
+            resume,
+            name,
+            model,
+            initial_model,
+            reasoning_effort,
+            effort_resolver,
+            PromptMode::Collaboration,
+            activity,
+            terminal,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_with_mode(
+        session_id: String,
+        cwd: String,
+        config: &ClaudeRuntimeConfig,
+        conflua_url: &str,
+        resume: bool,
+        name: String,
+        model: Option<String>,
+        initial_model: Option<String>,
+        reasoning_effort: Option<String>,
+        effort_resolver: Option<crate::traits::ModelEffortResolver>,
+        prompt_mode: PromptMode,
+        activity: ActivityCallback,
+        terminal: TerminalCallback,
+    ) -> Result<Self, ClaudeError> {
         let mut env = proxy_env(&config.https_proxy);
         env.insert("CONFLUA_SESSION_ID".into(), session_id.clone());
         env.insert(
@@ -283,13 +343,14 @@ impl ManagedClaudeSession {
         } else {
             reasoning_effort.as_deref()
         };
-        let command = build_claude_cli_args(
+        let command = build_claude_cli_args_with_mode(
             config,
             &session_id,
             conflua_url,
             resume,
             model.as_deref(),
             cli_effort,
+            prompt_mode,
         );
 
         let initial_state_effort = if resume {
@@ -410,6 +471,7 @@ impl ManagedClaudeSession {
         let session = Self {
             session_id,
             cwd,
+            prompt_mode,
             models,
             initialized,
             timeout: config.timeout,
@@ -1239,5 +1301,67 @@ for raw in sys.stdin:
             Some("high")
         );
         session2.close();
+    }
+
+    #[test]
+    fn build_claude_cli_args_switches_append_system_prompt_and_keeps_mcp_by_mode() {
+        let cfg = ClaudeRuntimeConfig::default();
+        let collab_args = build_claude_cli_args_with_mode(
+            &cfg,
+            "sid-collab",
+            "http://127.0.0.1:9081",
+            false,
+            Some("claude-sonnet-4-5"),
+            None,
+            PromptMode::Collaboration,
+        );
+        let collab_pos = collab_args
+            .iter()
+            .position(|a| a == "--append-system-prompt")
+            .expect("--append-system-prompt present");
+        assert_eq!(collab_args[collab_pos + 1], CONFLUA_SYSTEM_PROMPT_APPEND);
+        let collab_mcp_pos = collab_args
+            .iter()
+            .position(|a| a == "--mcp-config")
+            .expect("--mcp-config present");
+        assert!(collab_args[collab_mcp_pos + 1].contains("\"conflua\""));
+
+        // Default wrapper stays 100% identical to Collaboration mode.
+        assert_eq!(
+            build_claude_cli_args(
+                &cfg,
+                "sid-collab",
+                "http://127.0.0.1:9081",
+                false,
+                Some("claude-sonnet-4-5"),
+                None,
+            ),
+            collab_args
+        );
+
+        let direct_args = build_claude_cli_args_with_mode(
+            &cfg,
+            "sid-direct",
+            "http://127.0.0.1:9081",
+            false,
+            Some("claude-sonnet-4-5"),
+            None,
+            PromptMode::Direct,
+        );
+        let direct_pos = direct_args
+            .iter()
+            .position(|a| a == "--append-system-prompt")
+            .expect("--append-system-prompt present");
+        assert_eq!(
+            direct_args[direct_pos + 1],
+            crate::traits::CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND
+        );
+        assert_ne!(direct_args[direct_pos + 1], CONFLUA_SYSTEM_PROMPT_APPEND);
+        let direct_mcp_pos = direct_args
+            .iter()
+            .position(|a| a == "--mcp-config")
+            .expect("--mcp-config present in direct mode");
+        assert!(direct_args[direct_mcp_pos + 1].contains("\"conflua\""));
+        assert!(direct_args[direct_mcp_pos + 1].contains("sid-direct"));
     }
 }

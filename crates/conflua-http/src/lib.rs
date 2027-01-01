@@ -1,5 +1,6 @@
 pub mod compression;
 pub mod desktop_routes;
+pub mod direct_stream;
 pub mod error;
 pub mod ports;
 pub mod remote_routes;
@@ -271,6 +272,7 @@ pub fn build_app(state: AppState) -> Router {
         .route("/app", get(routes::get_app_info))
         .route("/diagnostics/exception", get(diagnostics_exception))
         .merge(routes::rooms::router())
+        .merge(routes::direct::router())
         .merge(routes::members::router())
         .merge(routes::messages::router())
         .merge(routes::tasks::router())

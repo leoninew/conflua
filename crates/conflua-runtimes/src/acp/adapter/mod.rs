@@ -16,7 +16,9 @@ use tokio::sync::Mutex;
 use crate::acp::dialect::AcpDialect;
 use crate::acp::rpc::AcpNotificationHandler;
 use crate::terminal::TerminalHub;
-use crate::traits::{ModelInfo, RuntimeKind, SessionActivityCallback, SessionInfo, SessionStatus};
+use crate::traits::{
+    ModelInfo, PromptMode, RuntimeKind, SessionActivityCallback, SessionInfo, SessionStatus,
+};
 
 /// Unified ACP terminal activity event callback: `(session_id, event_payload)`.
 ///
@@ -170,6 +172,7 @@ pub struct AcpRuntimeAdapter<D: AcpDialect> {
     dialect: D,
     config: AcpLaunchConfig,
     workers: StdMutex<HashMap<String, Arc<ManagedAcpSession>>>,
+    session_prompt_modes: StdMutex<HashMap<String, PromptMode>>,
     session_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     session_list_cache: StdMutex<HashMap<Option<String>, CachedSessionList>>,
     session_list_locks: StdMutex<HashMap<Option<String>, Arc<Mutex<()>>>>,
