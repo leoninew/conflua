@@ -1,6 +1,6 @@
 # PC 端 / GUI 鼠标右键菜单分阶段实施蓝图
 
-最后修改时间: 2027-01-01 21:45:00
+最后修改时间: 2027-01-01 22:14:00
 
 本文档基于主线 `develop @ d571d62c` 的全仓 PC 端 / GUI 模块盘点与 Tauri 2 / Rust 单进程架构现状，将 Conflua PC 端鼠标右键菜单支持拆分为 **3 个阶段、9 个独立可验收且可独立提交的 `/conflua:flow` 任务**，在独立 Worktree 分支 `conflua/context-menu`（`D:/SourceCodes/mywork/conflua-context-menu`）上逐项推进。
 
@@ -94,8 +94,8 @@ flowchart TB
 
 | 阶段 | Flow | 状态 | 提交哈希 | 备注 |
 | --- | --- | --- | --- | --- |
-| 阶段一 | `1.1` `ctxmenu-foundation-and-shell-policy` | 待实施 | — | 无前置 |
-| 阶段一 | `1.2` `ctxmenu-rust-workspace-reveal` | 待实施 | — | 无前置，可与 1.1 并行 |
+| 阶段一 | `1.1` `ctxmenu-foundation-and-shell-policy` | 复验修改中 | — | 独立审查发现 2 项 Reka-UI 交互边界待修 |
+| 阶段一 | `1.2` `ctxmenu-rust-workspace-reveal` | 已完成 | 本次提交（下批回填哈希） | 独立验收 PASS，Rust/Tauri/Web 全绿 |
 | 阶段一 | `1.3` `ctxmenu-nav-projects-channels-members` | 待实施 | — | 依赖 1.1、1.2 |
 | 阶段一 | `1.4` `ctxmenu-workspace-file-workbench` | 待实施 | — | 依赖 1.1、1.2，可与 1.3 并行 |
 | 阶段二 | `2.1` `ctxmenu-chat-timeline-and-search` | 待实施 | — | 依赖 1.1、1.2 |

@@ -323,7 +323,7 @@ pub fn resolve_target_path(
     let Some(raw) = relative_path else {
         return Ok((root_dir.to_path_buf(), false));
     };
-    if raw.chars().any(|c| (c as u32) < 32) {
+    if raw.chars().any(|c| (c as u32) < 32 || c == '\x7f') {
         return Err(WorkspaceActionResult::err(
             "invalid_path",
             "invalid_relative_path",
@@ -522,6 +522,91 @@ fn resolve_editor_executable(
     ))
 }
 
+fn resolve_safe_directory(
+    root_dir: &Path,
+    target_path: &Path,
+    is_file_target: bool,
+) -> Result<PathBuf, WorkspaceActionResult> {
+    let root_resolved = root_dir
+        .canonicalize()
+        .map_err(|_| WorkspaceActionResult::err("missing_path", "workspace_path_not_found"))?;
+    if !root_resolved.is_dir() {
+        return Err(WorkspaceActionResult::err(
+            "missing_path",
+            "workspace_path_not_found",
+        ));
+    }
+    let candidate = if is_file_target {
+        target_path
+            .parent()
+            .ok_or_else(|| WorkspaceActionResult::err("invalid_path", "path_escape"))?
+    } else {
+        target_path
+    };
+    if !candidate.exists() {
+        return Err(WorkspaceActionResult::err("missing_path", "file_not_found"));
+    }
+    let resolved = candidate
+        .canonicalize()
+        .map_err(|_| WorkspaceActionResult::err("invalid_path", "invalid_relative_path"))?;
+    if !resolved.is_dir() {
+        return Err(WorkspaceActionResult::err(
+            "invalid_path",
+            "invalid_relative_path",
+        ));
+    }
+    if !resolved.starts_with(&root_resolved) {
+        return Err(WorkspaceActionResult::err("invalid_path", "path_escape"));
+    }
+    Ok(crate::strip_windows_verbatim_prefix(resolved))
+}
+
+/// Resolve the validated working directory for opening a terminal at a workspace target.
+/// File targets fall back to their parent directory inside `root_dir`.
+pub fn resolve_terminal_working_dir(
+    root_dir: &Path,
+    target_path: &Path,
+    is_file_target: bool,
+) -> Result<PathBuf, WorkspaceActionResult> {
+    resolve_safe_directory(root_dir, target_path, is_file_target)
+}
+
+/// Build the exact Win32 `raw_arg` string passed to `explorer.exe` for revealing a file.
+pub fn build_windows_explorer_select_raw_arg(
+    target_path: &Path,
+) -> Result<String, WorkspaceActionResult> {
+    let cleaned = crate::strip_windows_verbatim_prefix(target_path.to_path_buf());
+    let raw = cleaned.to_string_lossy();
+    if raw.trim().is_empty() || raw.contains('"') || raw.chars().any(char::is_control) {
+        return Err(WorkspaceActionResult::err(
+            "invalid_path",
+            "invalid_relative_path",
+        ));
+    }
+    Ok(format!("/select,\"{raw}\""))
+}
+
+/// Build `/usr/bin/open` arguments for opening a directory or revealing a file in Finder.
+pub fn build_macos_explorer_args(target_path: &Path, is_file_target: bool) -> Vec<String> {
+    let cleaned = crate::strip_windows_verbatim_prefix(target_path.to_path_buf());
+    let path_str = cleaned.to_string_lossy().into_owned();
+    if is_file_target {
+        vec!["-R".to_string(), path_str]
+    } else {
+        vec![path_str]
+    }
+}
+
+/// Resolve the directory target passed to `xdg-open` on Linux.
+/// File targets safely fall back to their parent directory inside `root_dir`.
+pub fn resolve_linux_explorer_target(
+    root_dir: &Path,
+    target_path: &Path,
+    is_file_target: bool,
+) -> Result<PathBuf, WorkspaceActionResult> {
+    resolve_safe_directory(root_dir, target_path, is_file_target)
+}
+
 /// Safely open registered room/channel/worktree directories in OS tools without shell injection.
 pub struct DesktopWorkspaceActionService<R: WorkspaceDirectoryResolver> {
     resolver: R,
@@ -536,29 +621,53 @@ impl<R: WorkspaceDirectoryResolver> DesktopWorkspaceActionService<R> {
         &self,
         room_id: &str,
         channel_id: Option<&str>,
+        root_id: Option<&str>,
+        relative_path: Option<&str>,
     ) -> WorkspaceActionResult {
-        let resolved = match self.resolve_existing_dir(room_id, channel_id) {
-            Ok(p) => p,
-            Err(err) => return err,
-        };
+        let (root_dir, target_path, is_file_target) =
+            match self.resolve_workspace_target(room_id, channel_id, root_id, relative_path) {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
         let result = {
             #[cfg(target_os = "windows")]
             {
-                Command::new("explorer.exe").arg(&resolved).spawn()
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let _ = &root_dir;
+                let mut cmd = Command::new("explorer.exe");
+                if is_file_target {
+                    let raw_arg = match build_windows_explorer_select_raw_arg(&target_path) {
+                        Ok(arg) => arg,
+                        Err(err) => return err,
+                    };
+                    cmd.raw_arg(raw_arg);
+                } else {
+                    cmd.arg(&target_path);
+                }
+                cmd.creation_flags(CREATE_NO_WINDOW).spawn()
             }
             #[cfg(target_os = "macos")]
             {
-                Command::new("/usr/bin/open").arg(&resolved).spawn()
+                let _ = &root_dir;
+                Command::new("/usr/bin/open")
+                    .args(build_macos_explorer_args(&target_path, is_file_target))
+                    .spawn()
             }
             #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
             {
-                Command::new("xdg-open").arg(&resolved).spawn()
+                let resolved_dir =
+                    match resolve_linux_explorer_target(&root_dir, &target_path, is_file_target) {
+                        Ok(dir) => dir,
+                        Err(err) => return err,
+                    };
+                Command::new("xdg-open").arg(&resolved_dir).spawn()
             }
         };
         match result {
             Ok(_) => WorkspaceActionResult::ok(),
             Err(err) => {
-                tracing::error!("Failed to open workspace directory in explorer: {err}");
+                tracing::error!("Failed to open workspace target in explorer: {err}");
                 WorkspaceActionResult::err("error", "open_failed")
             }
         }
@@ -568,9 +677,16 @@ impl<R: WorkspaceDirectoryResolver> DesktopWorkspaceActionService<R> {
         &self,
         room_id: &str,
         channel_id: Option<&str>,
+        root_id: Option<&str>,
+        relative_path: Option<&str>,
     ) -> WorkspaceActionResult {
-        let resolved = match self.resolve_existing_dir(room_id, channel_id) {
-            Ok(p) => p,
+        let (root_dir, target_path, is_file_target) =
+            match self.resolve_workspace_target(room_id, channel_id, root_id, relative_path) {
+                Ok(v) => v,
+                Err(err) => return err,
+            };
+        let resolved = match resolve_terminal_working_dir(&root_dir, &target_path, is_file_target) {
+            Ok(dir) => dir,
             Err(err) => return err,
         };
         #[cfg(target_os = "macos")]
@@ -667,32 +783,11 @@ impl<R: WorkspaceDirectoryResolver> DesktopWorkspaceActionService<R> {
         if line == Some(0) || column == Some(0) {
             return WorkspaceActionResult::err("invalid_request", "invalid_position");
         }
-        let (effective_channel, worktree_root_id) = match resolve_root_target(channel_id, root_id) {
-            Ok(v) => v,
-            Err(err) => return err,
-        };
-        let root_dir = if let Some(wt_id) = worktree_root_id {
-            match self
-                .resolver
-                .resolve_git_worktree_directory(room_id, &wt_id)
-            {
-                Ok(dir) => match ensure_existing_dir(dir) {
-                    Ok(p) => p,
-                    Err(err) => return err,
-                },
+        let (root_dir, target_path, is_file_target) =
+            match self.resolve_workspace_target(room_id, channel_id, root_id, relative_path) {
+                Ok(v) => v,
                 Err(err) => return err,
-            }
-        } else {
-            match self.resolve_existing_dir(room_id, effective_channel.as_deref()) {
-                Ok(p) => p,
-                Err(err) => return err,
-            }
-        };
-
-        let (target_path, is_file_target) = match resolve_target_path(&root_dir, relative_path) {
-            Ok(v) => v,
-            Err(err) => return err,
-        };
+            };
 
         let (pref, custom_cmd) = self.resolver.editor_preferences();
         let (editor_id, executable) = match resolve_editor_executable(pref, &custom_cmd) {
@@ -733,6 +828,30 @@ impl<R: WorkspaceDirectoryResolver> DesktopWorkspaceActionService<R> {
                 WorkspaceActionResult::err("error", "open_failed")
             }
         }
+    }
+
+    fn resolve_workspace_target(
+        &self,
+        room_id: &str,
+        channel_id: Option<&str>,
+        root_id: Option<&str>,
+        relative_path: Option<&str>,
+    ) -> Result<(PathBuf, PathBuf, bool), WorkspaceActionResult> {
+        let (effective_channel, worktree_root_id) = resolve_root_target(channel_id, root_id)?;
+        let root_dir = if let Some(wt_id) = worktree_root_id {
+            let clean_room = room_id.trim();
+            if clean_room.is_empty() {
+                return Err(WorkspaceActionResult::err("not_found", "room_not_found"));
+            }
+            let dir = self
+                .resolver
+                .resolve_git_worktree_directory(clean_room, &wt_id)?;
+            ensure_existing_dir(dir)?
+        } else {
+            self.resolve_existing_dir(room_id, effective_channel.as_deref())?
+        };
+        let (target_path, is_file_target) = resolve_target_path(&root_dir, relative_path)?;
+        Ok((root_dir, target_path, is_file_target))
     }
 
     fn resolve_existing_dir(
@@ -831,12 +950,18 @@ mod tests {
             "\\Windows\\System32",
             "C:\\Windows",
             "src/main.rs\0.txt",
+            "src/main\nrs",
+            "src/main\x7frs",
         ] {
             assert!(
                 resolve_target_path(root.path(), Some(bad)).is_err(),
                 "should reject: {bad:?}"
             );
         }
+
+        let missing_err = resolve_target_path(root.path(), Some("src/missing.rs")).unwrap_err();
+        assert_eq!(missing_err.status, "missing_path");
+        assert_eq!(missing_err.code.as_deref(), Some("file_not_found"));
 
         #[cfg(unix)]
         {
@@ -884,5 +1009,291 @@ mod tests {
                 "/repo/src/lib.rs:12:4"
             ]
         );
+    }
+
+    struct MultiRootStubResolver {
+        main_dir: PathBuf,
+        channel_dir: PathBuf,
+        worktree_dir: PathBuf,
+    }
+
+    impl WorkspaceDirectoryResolver for MultiRootStubResolver {
+        fn resolve_workspace_directory(
+            &self,
+            room_id: &str,
+            channel_id: Option<&str>,
+        ) -> Result<PathBuf, WorkspaceActionResult> {
+            if room_id != "r1" {
+                return Err(WorkspaceActionResult::err("not_found", "room_not_found"));
+            }
+            match channel_id {
+                None => Ok(self.main_dir.clone()),
+                Some("ch1") => Ok(self.channel_dir.clone()),
+                Some(_) => Err(WorkspaceActionResult::err("not_found", "channel_not_found")),
+            }
+        }
+
+        fn resolve_git_worktree_directory(
+            &self,
+            room_id: &str,
+            worktree_root_id: &str,
+        ) -> Result<PathBuf, WorkspaceActionResult> {
+            if room_id == "r1" && worktree_root_id == "worktree:0123456789ab" {
+                Ok(self.worktree_dir.clone())
+            } else {
+                Err(WorkspaceActionResult::err(
+                    "not_found",
+                    "workspace_root_not_found",
+                ))
+            }
+        }
+    }
+
+    #[test]
+    fn windows_explorer_select_raw_arg_formats_and_rejects_unsafe_paths() {
+        assert_eq!(
+            build_windows_explorer_select_raw_arg(Path::new(r"C:\项目\my repo\src\file (1).rs"))
+                .unwrap(),
+            r#"/select,"C:\项目\my repo\src\file (1).rs""#
+        );
+
+        #[cfg(windows)]
+        assert_eq!(
+            build_windows_explorer_select_raw_arg(Path::new(r"\\?\C:\repo\src\main.rs")).unwrap(),
+            r#"/select,"C:\repo\src\main.rs""#
+        );
+
+        for bad in [
+            "",
+            "   ",
+            r#"C:\repo\"evil".rs"#,
+            "C:\\repo\\bad\0file.rs",
+            "C:\\repo\\bad\nfile.rs",
+            "C:\\repo\\bad\x7ffile.rs",
+        ] {
+            let err = build_windows_explorer_select_raw_arg(Path::new(bad)).unwrap_err();
+            assert_eq!(err.status, "invalid_path");
+            assert_eq!(err.code.as_deref(), Some("invalid_relative_path"));
+        }
+    }
+
+    #[test]
+    fn macos_explorer_args_switches_between_reveal_and_directory_open() {
+        assert_eq!(
+            build_macos_explorer_args(Path::new("/repo/src/main.rs"), true),
+            vec!["-R", "/repo/src/main.rs"]
+        );
+        assert_eq!(
+            build_macos_explorer_args(Path::new("/repo/src"), false),
+            vec!["/repo/src"]
+        );
+    }
+
+    #[test]
+    fn terminal_and_linux_explorer_resolve_safe_directory_inside_root() {
+        let root = TempDir::new().expect("root");
+        let outside = TempDir::new().expect("outside");
+        let root_file = root.path().join("README.md");
+        let subdir = root.path().join("src").join("nested");
+        let sub_file = subdir.join("lib.rs");
+        let outside_file = outside.path().join("secret.txt");
+        std::fs::create_dir_all(&subdir).expect("mkdir");
+        std::fs::write(&root_file, "# root").expect("write root file");
+        std::fs::write(&sub_file, "pub fn ok() {}").expect("write sub file");
+        std::fs::write(&outside_file, "secret").expect("write outside file");
+
+        let clean_root = crate::strip_windows_verbatim_prefix(root.path().canonicalize().unwrap());
+        let clean_subdir = crate::strip_windows_verbatim_prefix(subdir.canonicalize().unwrap());
+
+        assert_eq!(
+            resolve_terminal_working_dir(root.path(), &sub_file, true).unwrap(),
+            clean_subdir
+        );
+        assert_eq!(
+            resolve_terminal_working_dir(root.path(), &root_file, true).unwrap(),
+            clean_root
+        );
+        assert_eq!(
+            resolve_terminal_working_dir(root.path(), &subdir, false).unwrap(),
+            clean_subdir
+        );
+        assert_eq!(
+            resolve_linux_explorer_target(root.path(), &sub_file, true).unwrap(),
+            clean_subdir
+        );
+        assert_eq!(
+            resolve_linux_explorer_target(root.path(), &subdir, false).unwrap(),
+            clean_subdir
+        );
+
+        let escape_err =
+            resolve_terminal_working_dir(root.path(), &outside_file, true).unwrap_err();
+        assert_eq!(escape_err.status, "invalid_path");
+        assert_eq!(escape_err.code.as_deref(), Some("path_escape"));
+
+        let linux_escape_err =
+            resolve_linux_explorer_target(root.path(), &outside_file, true).unwrap_err();
+        assert_eq!(linux_escape_err.status, "invalid_path");
+        assert_eq!(linux_escape_err.code.as_deref(), Some("path_escape"));
+
+        let missing_err =
+            resolve_terminal_working_dir(root.path(), &root.path().join("missing"), false)
+                .unwrap_err();
+        assert_eq!(missing_err.status, "missing_path");
+        assert_eq!(missing_err.code.as_deref(), Some("file_not_found"));
+    }
+
+    #[test]
+    fn workspace_action_service_resolves_multi_root_and_blocks_sandbox_escapes() {
+        let main_dir = TempDir::new().expect("main");
+        let channel_dir = TempDir::new().expect("channel");
+        let worktree_dir = TempDir::new().expect("worktree");
+        let main_file = main_dir.path().join("README.md");
+        let ch_subdir = channel_dir.path().join("docs");
+        let wt_file = worktree_dir.path().join("src").join("main.rs");
+        std::fs::write(&main_file, "main").expect("write main");
+        std::fs::create_dir_all(&ch_subdir).expect("mkdir ch");
+        std::fs::create_dir_all(wt_file.parent().unwrap()).expect("mkdir wt");
+        std::fs::write(&wt_file, "fn main() {}").expect("write wt");
+
+        let service = DesktopWorkspaceActionService::new(MultiRootStubResolver {
+            main_dir: main_dir.path().to_path_buf(),
+            channel_dir: channel_dir.path().to_path_buf(),
+            worktree_dir: worktree_dir.path().to_path_buf(),
+        });
+
+        // main root overrides channel_id
+        let (root, target, is_file) = service
+            .resolve_workspace_target("r1", Some("ch1"), Some("main"), Some("README.md"))
+            .expect("main file");
+        assert_eq!(
+            root,
+            crate::strip_windows_verbatim_prefix(main_dir.path().canonicalize().unwrap())
+        );
+        assert_eq!(
+            target,
+            crate::strip_windows_verbatim_prefix(main_file.canonicalize().unwrap())
+        );
+        assert!(is_file);
+
+        // channel:<id>
+        let (root, target, is_file) = service
+            .resolve_workspace_target("r1", None, Some("channel:ch1"), Some("docs"))
+            .expect("channel dir");
+        assert_eq!(
+            root,
+            crate::strip_windows_verbatim_prefix(channel_dir.path().canonicalize().unwrap())
+        );
+        assert_eq!(
+            target,
+            crate::strip_windows_verbatim_prefix(ch_subdir.canonicalize().unwrap())
+        );
+        assert!(!is_file);
+
+        // worktree:<12hex>
+        let (root, target, is_file) = service
+            .resolve_workspace_target(
+                "r1",
+                Some("ch1"),
+                Some("worktree:0123456789ab"),
+                Some("src/main.rs"),
+            )
+            .expect("worktree file");
+        assert_eq!(
+            root,
+            crate::strip_windows_verbatim_prefix(worktree_dir.path().canonicalize().unwrap())
+        );
+        assert_eq!(
+            target,
+            crate::strip_windows_verbatim_prefix(wt_file.canonicalize().unwrap())
+        );
+        assert!(is_file);
+
+        // omitted relative_path resolves to root dir
+        let (root, target, is_file) = service
+            .resolve_workspace_target("r1", None, None, None)
+            .expect("default root");
+        assert_eq!(root, target);
+        assert!(!is_file);
+
+        // empty room_id rejected even for worktree root
+        let empty_room = service.open_in_explorer("   ", None, Some("worktree:0123456789ab"), None);
+        assert_eq!(empty_room.status, "not_found");
+        assert_eq!(empty_room.code.as_deref(), Some("room_not_found"));
+
+        // invalid roots / path errors fail cleanly without spawning any external process
+        for (root_id, rel, expected_status, expected_code) in [
+            (Some("unknown:x"), None, "invalid_request", "invalid_root"),
+            (
+                Some("worktree:BAD"),
+                None,
+                "invalid_request",
+                "invalid_root",
+            ),
+            (Some("channel:   "), None, "invalid_request", "invalid_root"),
+            (
+                Some("main"),
+                Some("../secret"),
+                "invalid_path",
+                "invalid_relative_path",
+            ),
+            (
+                Some("main"),
+                Some("/etc/passwd"),
+                "invalid_path",
+                "invalid_relative_path",
+            ),
+            (
+                Some("main"),
+                Some("src/bad\0.rs"),
+                "invalid_path",
+                "invalid_relative_path",
+            ),
+            (
+                Some("worktree:0123456789ab"),
+                Some("src/missing.rs"),
+                "missing_path",
+                "file_not_found",
+            ),
+        ] {
+            let exp_res = service.open_in_explorer("r1", Some("ch1"), root_id, rel);
+            assert_eq!(
+                exp_res.status, expected_status,
+                "explorer {root_id:?} {rel:?}"
+            );
+            assert_eq!(
+                exp_res.code.as_deref(),
+                Some(expected_code),
+                "explorer {root_id:?} {rel:?}"
+            );
+
+            let term_res = service.open_in_terminal("r1", Some("ch1"), root_id, rel);
+            assert_eq!(
+                term_res.status, expected_status,
+                "terminal {root_id:?} {rel:?}"
+            );
+            assert_eq!(
+                term_res.code.as_deref(),
+                Some(expected_code),
+                "terminal {root_id:?} {rel:?}"
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            let outside = TempDir::new().expect("outside");
+            let secret = outside.path().join("secret.txt");
+            std::fs::write(&secret, "top-secret").expect("write secret");
+            let link = main_dir.path().join("escape.txt");
+            std::os::unix::fs::symlink(&secret, &link).expect("symlink");
+
+            let exp_res = service.open_in_explorer("r1", None, Some("main"), Some("escape.txt"));
+            assert_eq!(exp_res.status, "invalid_path");
+            assert_eq!(exp_res.code.as_deref(), Some("path_escape"));
+
+            let term_res = service.open_in_terminal("r1", None, Some("main"), Some("escape.txt"));
+            assert_eq!(term_res.status, "invalid_path");
+            assert_eq!(term_res.code.as_deref(), Some("path_escape"));
+        }
     }
 }

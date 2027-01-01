@@ -39,6 +39,20 @@ fn validate_optional_positive_u32(field: &str, value: Option<i64>) -> Result<Opt
     }
 }
 
+fn validate_workspace_action_request(
+    room_id: String,
+    channel_id: Option<String>,
+    root_id: Option<String>,
+    relative_path: Option<String>,
+) -> Result<WorkspaceActionRequest, String> {
+    Ok(WorkspaceActionRequest {
+        room_id: validate_workspace_room_id(&room_id)?,
+        channel_id,
+        root_id,
+        relative_path,
+    })
+}
+
 fn validate_workspace_editor_request(
     room_id: String,
     channel_id: Option<String>,
@@ -269,11 +283,10 @@ pub async fn desktop_open_workspace_explorer(
     state: State<'_, AppState>,
     room_id: String,
     channel_id: Option<String>,
+    root_id: Option<String>,
+    relative_path: Option<String>,
 ) -> Result<WorkspaceActionResult, String> {
-    let req = WorkspaceActionRequest {
-        room_id: validate_workspace_room_id(&room_id)?,
-        channel_id,
-    };
+    let req = validate_workspace_action_request(room_id, channel_id, root_id, relative_path)?;
     let service = Arc::clone(&state.service);
     tauri::async_runtime::spawn_blocking(move || service.open_workspace_in_explorer(&req))
         .await
@@ -285,11 +298,10 @@ pub async fn desktop_open_workspace_terminal(
     state: State<'_, AppState>,
     room_id: String,
     channel_id: Option<String>,
+    root_id: Option<String>,
+    relative_path: Option<String>,
 ) -> Result<WorkspaceActionResult, String> {
-    let req = WorkspaceActionRequest {
-        room_id: validate_workspace_room_id(&room_id)?,
-        channel_id,
-    };
+    let req = validate_workspace_action_request(room_id, channel_id, root_id, relative_path)?;
     let service = Arc::clone(&state.service);
     tauri::async_runtime::spawn_blocking(move || service.open_workspace_in_terminal(&req))
         .await
@@ -393,6 +405,34 @@ mod tests {
         assert!(validate_workspace_room_id("").is_err());
         assert!(validate_workspace_room_id("   ").is_err());
         assert_eq!(validate_workspace_room_id(" room-1 ").unwrap(), "room-1");
+
+        assert!(validate_workspace_action_request("".into(), None, None, None).is_err());
+        assert!(
+            validate_workspace_action_request("   ".into(), Some("c1".into()), None, None).is_err()
+        );
+        let legacy_action =
+            validate_workspace_action_request(" r1 ".into(), Some("c1".into()), None, None)
+                .expect("valid legacy action request");
+        assert_eq!(legacy_action.room_id, "r1");
+        assert_eq!(legacy_action.channel_id.as_deref(), Some("c1"));
+        assert_eq!(legacy_action.root_id, None);
+        assert_eq!(legacy_action.relative_path, None);
+
+        let extended_action = validate_workspace_action_request(
+            "r1".into(),
+            Some("c1".into()),
+            Some("worktree:0123456789ab".into()),
+            Some("src/main.rs".into()),
+        )
+        .expect("valid extended action request");
+        assert_eq!(
+            extended_action.root_id.as_deref(),
+            Some("worktree:0123456789ab")
+        );
+        assert_eq!(
+            extended_action.relative_path.as_deref(),
+            Some("src/main.rs")
+        );
 
         assert!(
             validate_workspace_editor_request("".into(), None, None, None, None, None).is_err()
