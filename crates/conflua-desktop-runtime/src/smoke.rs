@@ -209,6 +209,25 @@ async fn http_get_status(host_port: &str, path: &str) -> Result<u16, String> {
     })?
 }
 
+#[cfg(any(windows, test))]
+fn parse_windows_tasklist_csv_rss_kib(output: &str) -> Option<u64> {
+    let line = output
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with('"') && line.ends_with('"'))?;
+    let inner = line.strip_prefix('"')?.strip_suffix('"')?;
+    let cols: Vec<&str> = inner.split("\",\"").collect();
+    if cols.len() < 5 {
+        return None;
+    }
+    let mem_col = cols.last()?;
+    let digits: String = mem_col.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<u64>().ok()
+}
+
 fn sample_current_rss_mib() -> Option<f64> {
     #[cfg(unix)]
     {
@@ -235,10 +254,7 @@ fn sample_current_rss_mib() -> Option<f64> {
             return None;
         }
         let text = String::from_utf8_lossy(&output.stdout);
-        let line = text.lines().next()?.trim();
-        let mem_col = line.rsplit(',').next()?;
-        let digits: String = mem_col.chars().filter(|c| c.is_ascii_digit()).collect();
-        let kib = digits.parse::<u64>().ok()?;
+        let kib = parse_windows_tasklist_csv_rss_kib(&text)?;
         Some(round2(kib as f64 / 1024.0))
     }
     #[cfg(not(any(unix, windows)))]
@@ -295,9 +311,44 @@ mod tests {
             packaged_cli
         );
         assert!(report["readyMs"].as_f64().unwrap() >= 0.0);
-        #[cfg(unix)]
-        assert!(report["rssMib"].as_f64().unwrap() > 0.0);
+        #[cfg(any(unix, windows))]
+        assert!(report["rssMib"].as_f64().unwrap() > 1.0);
         assert!(!user_root.join(RUNTIME_FILENAME).exists());
         assert!(is_desktop_exited(&user_root));
+    }
+
+    #[test]
+    fn parse_windows_tasklist_csv_rss_kib_handles_commas_spaces_and_no_tasks() {
+        assert_eq!(
+            parse_windows_tasklist_csv_rss_kib(
+                "\"conflua.exe\",\"1234\",\"Console\",\"1\",\"45,180 K\"\r\n"
+            ),
+            Some(45_180)
+        );
+        assert_eq!(
+            parse_windows_tasklist_csv_rss_kib(
+                "\"conflua.exe\",\"1234\",\"Console\",\"1\",\"1,234,567 K\"\r\n"
+            ),
+            Some(1_234_567)
+        );
+        assert_eq!(
+            parse_windows_tasklist_csv_rss_kib(
+                "\"conflua.exe\",\"1234\",\"Console\",\"1\",\"850 K\"\n"
+            ),
+            Some(850)
+        );
+        assert_eq!(
+            parse_windows_tasklist_csv_rss_kib(
+                "\"conflua.exe\",\"1234\",\"Console\",\"1\",\"45 180 Ko\"\r\n"
+            ),
+            Some(45_180)
+        );
+        assert_eq!(
+            parse_windows_tasklist_csv_rss_kib(
+                "INFO: No tasks are running which match the specified criteria.\r\n"
+            ),
+            None
+        );
+        assert_eq!(parse_windows_tasklist_csv_rss_kib(""), None);
     }
 }
