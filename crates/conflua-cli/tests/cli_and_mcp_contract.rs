@@ -1,0 +1,1267 @@
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::SocketAddr;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use conflua_domain::models::{Presence, Room, Session};
+use conflua_domain::{cli_version_line, VERSION};
+use conflua_storage::{open_sqlite_pool, DbPool, Storage};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use tempfile::tempdir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, Notify};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+const CLI_BIN: &str = env!("CARGO_BIN_EXE_conflua-cli");
+
+#[derive(Debug, Clone)]
+struct RecordedRequest {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: String,
+}
+
+#[derive(Default)]
+struct StubState {
+    requests: Vec<RecordedRequest>,
+    inbox_items: Vec<Value>,
+    acked_ids: Vec<String>,
+    tasks: Vec<Value>,
+    event_id: i64,
+    session_close_mode: String,
+    rooms: Vec<Value>,
+    channels: Vec<Value>,
+    messages: Vec<Value>,
+}
+
+struct StubServer {
+    addr: SocketAddr,
+    state: Arc<Mutex<StubState>>,
+    ws_tx: broadcast::Sender<Value>,
+    ws_connected: Arc<Notify>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for StubServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+impl StubServer {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(Mutex::new(StubState {
+            session_close_mode: "closed".to_string(),
+            ..Default::default()
+        }));
+        let (ws_tx, _) = broadcast::channel::<Value>(32);
+        let ws_connected = Arc::new(Notify::new());
+
+        let state_bg = Arc::clone(&state);
+        let ws_tx_bg = ws_tx.clone();
+        let ws_conn_bg = Arc::clone(&ws_connected);
+        let handle = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let st = Arc::clone(&state_bg);
+                let tx = ws_tx_bg.clone();
+                let connected = Arc::clone(&ws_conn_bg);
+                tokio::spawn(async move {
+                    handle_connection(stream, st, tx, connected).await;
+                });
+            }
+        });
+
+        Self {
+            addr,
+            state,
+            ws_tx,
+            ws_connected,
+            handle,
+        }
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+}
+
+async fn read_http_head(stream: &mut TcpStream) -> Option<(Vec<u8>, usize)> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    loop {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            return Some((buf, pos + 4));
+        }
+        if buf.len() > 64 * 1024 {
+            return None;
+        }
+    }
+}
+
+async fn handle_connection(
+    mut stream: TcpStream,
+    state: Arc<Mutex<StubState>>,
+    ws_tx: broadcast::Sender<Value>,
+    ws_connected: Arc<Notify>,
+) {
+    let Some((mut buf, header_end)) = read_http_head(&mut stream).await else {
+        return;
+    };
+    let head_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = head_str.split("\r\n");
+    let request_line = lines.next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET").to_string();
+    let raw_target = parts.next().unwrap_or("/").to_string();
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+
+    if headers
+        .get("upgrade")
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+    {
+        // Complete RFC 6455 handshake directly so we keep the already-read request bytes intact.
+        let Some(ws_key) = headers.get("sec-websocket-key") else {
+            return;
+        };
+        let accept =
+            tokio_tungstenite::tungstenite::handshake::derive_accept_key(ws_key.as_bytes());
+        let resp = format!(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+        );
+        if stream.write_all(resp.as_bytes()).await.is_err() {
+            return;
+        }
+        let mut ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
+            stream,
+            tokio_tungstenite::tungstenite::protocol::Role::Server,
+            None,
+        )
+        .await;
+        let mut rx = ws_tx.subscribe();
+        let initial_ev = state.lock().unwrap().event_id;
+        let _ = ws
+            .send(WsMessage::Text(
+                json!({
+                    "events": [],
+                    "nextEventId": initial_ev,
+                    "hasMore": false,
+                    "resyncRequired": false,
+                })
+                .to_string()
+                .into(),
+            ))
+            .await;
+        ws_connected.notify_waiters();
+
+        loop {
+            tokio::select! {
+                Ok(frame) = rx.recv() => {
+                    if ws.send(WsMessage::Text(frame.to_string().into())).await.is_err() {
+                        break;
+                    }
+                }
+                incoming = ws.next() => {
+                    match incoming {
+                        Some(Ok(WsMessage::Ping(p))) => {
+                            let _ = ws.send(WsMessage::Pong(p)).await;
+                        }
+                        Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    let content_len: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    while buf.len() < header_end + content_len {
+        let mut tmp = vec![0u8; (header_end + content_len - buf.len()).min(4096)];
+        let Ok(n) = stream.read(&mut tmp).await else {
+            return;
+        };
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let body = String::from_utf8_lossy(&buf[header_end..buf.len().min(header_end + content_len)])
+        .to_string();
+    let path_only = raw_target
+        .split('?')
+        .next()
+        .unwrap_or(&raw_target)
+        .to_string();
+
+    let (status, payload) = {
+        let mut st = state.lock().unwrap();
+        st.requests.push(RecordedRequest {
+            method: method.clone(),
+            path: raw_target.clone(),
+            headers: headers.clone(),
+            body: body.clone(),
+        });
+        route_stub_request(&mut st, &method, &path_only, &body)
+    };
+
+    let reason = match status {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        404 => "Not Found",
+        422 => "Unprocessable Entity",
+        500 => "Internal Server Error",
+        _ => "OK",
+    };
+    let body_bytes = if status == 204 {
+        Vec::new()
+    } else {
+        serde_json::to_vec(&payload).unwrap()
+    };
+    let header_out = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nX-Request-Id: req-stub-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body_bytes.len()
+    );
+    let _ = stream.write_all(header_out.as_bytes()).await;
+    if !body_bytes.is_empty() {
+        let _ = stream.write_all(&body_bytes).await;
+    }
+}
+
+fn route_stub_request(st: &mut StubState, method: &str, path: &str, body: &str) -> (u16, Value) {
+    let parsed_body: Value = serde_json::from_str(body).unwrap_or_else(|_| json!({}));
+
+    match (method, path) {
+        ("GET", "/api/preferences") => (
+            200,
+            json!({"language": "zh-CN", "resolvedLanguage": "zh-CN"}),
+        ),
+        ("GET", "/api/room") => (200, json!(st.rooms)),
+        ("POST", "/api/room") => {
+            let room = json!({
+                "id": "r_stub_1",
+                "name": parsed_body.get("name").and_then(Value::as_str).unwrap_or("Room"),
+                "workspacePath": parsed_body.get("workspacePath").and_then(Value::as_str).unwrap_or("/tmp"),
+            });
+            st.rooms.push(room.clone());
+            (201, room)
+        }
+        ("DELETE", "/api/room/missing") => (
+            404,
+            json!({"error": "Room not found", "code": "room_not_found", "requestId": "req-stub-1"}),
+        ),
+        ("POST", "/api/room/r_stub_1/channel/issue-id") => (200, json!({"channelId": "ch_stub_1"})),
+        ("POST", "/api/room/r_stub_1/channel") => {
+            let ch = json!({
+                "id": "ch_stub_1",
+                "roomId": "r_stub_1",
+                "name": parsed_body.get("name").and_then(Value::as_str).unwrap_or("General"),
+            });
+            st.channels.push(ch.clone());
+            (201, ch)
+        }
+        ("GET", "/api/channel/ch_stub_1") => (
+            200,
+            st.channels.first().cloned().unwrap_or_else(
+                || json!({"id": "ch_stub_1", "roomId": "r_stub_1", "name": "General"}),
+            ),
+        ),
+        ("GET", p)
+            if p.starts_with("/api/channel/ch_stub_1/session/") && p.ends_with("/member") =>
+        {
+            (
+                200,
+                json!({"id": "m_ext_1", "name": "ExternalWorker", "hostingMode": "external"}),
+            )
+        }
+        ("POST", "/api/channel/ch_stub_1/member/add") => (
+            201,
+            json!({
+                "id": "m_added_1",
+                "name": parsed_body.get("name").and_then(Value::as_str).unwrap_or("worker"),
+                "hostingMode": parsed_body.get("hostingMode").and_then(Value::as_str).unwrap_or("managed"),
+            }),
+        ),
+        ("GET", "/api/channel/ch_stub_1/member/tree") => (
+            200,
+            json!({"groups": [], "members": [{"id": "m_ext_1", "name": "ExternalWorker"}]}),
+        ),
+        ("GET", "/api/channel/ch_stub_1/member/m_ext_1/catalog") => (
+            200,
+            json!({"channelId": "ch_stub_1", "members": [{"id": "m_ext_1", "name": "ExternalWorker"}]}),
+        ),
+        ("POST", "/api/channel/ch_stub_1/task") => {
+            let task = json!({
+                "id": "t_stub_1",
+                "seq": 1,
+                "title": parsed_body.get("title").and_then(Value::as_str).unwrap_or("Task 1"),
+                "status": "todo",
+            });
+            st.tasks.push(task.clone());
+            (201, task)
+        }
+        ("GET", "/api/channel/ch_stub_1/task") => (200, json!({"tasks": st.tasks})),
+        ("PATCH", "/api/channel/ch_stub_1/task/t_stub_1") => {
+            if let Some(t) = st.tasks.first_mut() {
+                if let Some(status) = parsed_body.get("status").and_then(Value::as_str) {
+                    t["status"] = json!(status);
+                }
+                (200, t.clone())
+            } else {
+                (
+                    404,
+                    json!({"error": "Task not found", "code": "task_not_found"}),
+                )
+            }
+        }
+        ("DELETE", "/api/channel/ch_stub_1/task/t_stub_1") => {
+            st.tasks.retain(|t| t["id"] != "t_stub_1");
+            (200, json!({"id": "t_stub_1", "deleted": true}))
+        }
+        ("POST", "/api/channel/ch_stub_1/member/m_ext_1/message") => {
+            let msg = json!({
+                "id": "msg_stub_1",
+                "seq": 1,
+                "content": parsed_body.get("content").and_then(Value::as_str).unwrap_or(""),
+                "publicationId": parsed_body.get("publicationId").cloned().unwrap_or(Value::Null),
+            });
+            st.messages.push(msg.clone());
+            (201, msg)
+        }
+        ("POST", "/api/channel/ch_err/member/m_ext_1/message") => (
+            500,
+            json!({"error": "Simulated server error", "code": "internal_error", "requestId": "req-stub-1"}),
+        ),
+        ("GET", "/api/channel/ch_stub_1/message") => {
+            (200, json!({"messages": st.messages, "hasMore": false}))
+        }
+        ("GET", "/api/channel/ch_stub_1/member/m_ext_1/inbox") => {
+            let pending: Vec<Value> = st
+                .inbox_items
+                .iter()
+                .filter(|item| {
+                    let did = item["deliveryId"].as_str().unwrap_or("");
+                    !st.acked_ids.iter().any(|a| a == did)
+                })
+                .cloned()
+                .collect();
+            (
+                200,
+                json!({
+                    "channelId": "ch_stub_1",
+                    "memberId": "m_ext_1",
+                    "eventId": st.event_id,
+                    "items": pending,
+                }),
+            )
+        }
+        ("POST", "/api/channel/ch_stub_1/member/m_ext_1/inbox/ack") => {
+            let mut newly_acked = Vec::new();
+            if let Some(ids) = parsed_body.get("deliveryIds").and_then(Value::as_array) {
+                for id in ids.iter().filter_map(Value::as_str) {
+                    if !st.acked_ids.iter().any(|existing| existing == id) {
+                        st.acked_ids.push(id.to_string());
+                        newly_acked.push(id.to_string());
+                    }
+                }
+            }
+            st.event_id += 1;
+            (
+                200,
+                json!({
+                    "channelId": "ch_stub_1",
+                    "memberId": "m_ext_1",
+                    "ackedCount": newly_acked.len(),
+                    "deliveryIds": newly_acked,
+                    "eventId": st.event_id,
+                }),
+            )
+        }
+        ("POST", p) if p.starts_with("/api/session/") && p.ends_with("/close") => {
+            let sid = p
+                .trim_start_matches("/api/session/")
+                .trim_end_matches("/close");
+            match st.session_close_mode.as_str() {
+                "closed" => (200, json!({"sessionId": sid, "status": "closed"})),
+                "not_found" => (200, json!({"sessionId": sid, "status": "not_found"})),
+                _ => (
+                    200,
+                    json!({"sessionId": sid, "status": "corrupted_receipt"}),
+                ),
+            }
+        }
+        _ => (
+            404,
+            json!({
+                "error": format!("No stub route for {method} {path}"),
+                "code": "not_found",
+                "requestId": "req-stub-1"
+            }),
+        ),
+    }
+}
+
+fn clean_cli_cmd() -> Command {
+    let mut cmd = Command::new(CLI_BIN);
+    for key in [
+        "CONFLUA_URL",
+        "CONFLUA_CHANNEL_ID",
+        "CONFLUA_SESSION_ID",
+        "CONFLUA_HTTP_TIMEOUT",
+        "CONFLUA_DATABASE__URL",
+        "CONFLUA_PROFILE",
+        "CODEX_THREAD_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd
+}
+
+#[test]
+fn cli_version_and_top_level_help_contract() {
+    for flag in ["--version", "-V"] {
+        let out = clean_cli_cmd().arg(flag).output().unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        assert!(out.stderr.is_empty());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(stdout.trim(), cli_version_line());
+        assert!(stdout.contains(VERSION));
+    }
+
+    let help = clean_cli_cmd().arg("--help").output().unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    let help_text = String::from_utf8_lossy(&help.stdout);
+
+    let expected_commands = [
+        "mcp",
+        "session",
+        "preferences",
+        "codex",
+        "agy",
+        "worktree",
+        "migrate",
+        "room",
+        "channel",
+        "member",
+        "message",
+        "task",
+        "queue",
+        "delivery",
+        "image",
+        "inbox",
+    ];
+    for cmd_name in expected_commands {
+        assert!(
+            help_text
+                .lines()
+                .any(|line| line.trim_start().starts_with(cmd_name)),
+            "expected top-level command '{cmd_name}' in --help:\n{help_text}"
+        );
+    }
+    assert!(
+        !help_text
+            .lines()
+            .any(|line| line.trim_start().starts_with("hook")),
+        "hidden internal 'hook' command must not appear in --help"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_crud_output_flag_positions_exit_codes_session_close_and_env_isolation() {
+    let stub = StubServer::start().await;
+    let base_url = stub.base_url();
+
+    // 1. -o json before and after subcommand produce identical JSON envelopes.
+    let before = clean_cli_cmd()
+        .args(["--base-url", &base_url, "-o", "json", "room", "list"])
+        .output()
+        .unwrap();
+    let after = clean_cli_cmd()
+        .args(["--base-url", &base_url, "room", "list", "-o", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(before.status.code(), Some(0));
+    assert_eq!(after.status.code(), Some(0));
+    let j_before: Value = serde_json::from_slice(&before.stdout).unwrap();
+    let j_after: Value = serde_json::from_slice(&after.stdout).unwrap();
+    assert_eq!(j_before, j_after);
+    assert_eq!(j_before["requestId"], "req-stub-1");
+
+    // 2. Exit code 2: invalid local arguments (bad base URL, missing channel-id).
+    let bad_url = clean_cli_cmd()
+        .args(["--base-url", "not-a-url", "-o", "json", "room", "list"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_url.status.code(), Some(2));
+    assert!(bad_url.stdout.is_empty());
+    let err2: Value = serde_json::from_slice(&bad_url.stderr).unwrap();
+    assert!(err2["error"]["code"].is_string());
+
+    let missing_ch = clean_cli_cmd()
+        .args(["--base-url", &base_url, "-o", "json", "message", "list"])
+        .output()
+        .unwrap();
+    assert_eq!(missing_ch.status.code(), Some(2));
+
+    // 3. Exit code 3: 4xx API rejection (404 room_not_found).
+    let not_found = clean_cli_cmd()
+        .args([
+            "--base-url",
+            &base_url,
+            "-o",
+            "json",
+            "room",
+            "delete",
+            "missing",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(not_found.status.code(), Some(3));
+    assert!(not_found.stdout.is_empty());
+    let err3: Value = serde_json::from_slice(&not_found.stderr).unwrap();
+    assert_eq!(err3["error"]["code"], "room_not_found");
+
+    // 4. Exit code 4: 5xx API failure.
+    let server_err = clean_cli_cmd()
+        .env("CONFLUA_SESSION_ID", "0194f1c1-1111-7000-8000-0000000000aa")
+        .args([
+            "--base-url",
+            &base_url,
+            "--channel-id",
+            "ch_err",
+            "-o",
+            "json",
+            "message",
+            "publish",
+            "--content",
+            "hello",
+            "--publication-id",
+            "pub-err-1",
+            "--mention",
+            "m_ext_1",
+            "--as-member",
+            "m_ext_1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(server_err.status.code(), Some(4));
+    let err4: Value = serde_json::from_slice(&server_err.stderr).unwrap();
+    assert_eq!(err4["error"]["code"], "internal_error");
+
+    // 5. Exit code 5: unreachable port transport failure.
+    let unused_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_port = unused_listener.local_addr().unwrap().port();
+    drop(unused_listener);
+    let transport_err = clean_cli_cmd()
+        .args([
+            "--base-url",
+            &format!("http://127.0.0.1:{dead_port}"),
+            "--timeout",
+            "1",
+            "-o",
+            "json",
+            "room",
+            "list",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(transport_err.status.code(), Some(5));
+    let err5: Value = serde_json::from_slice(&transport_err.stderr).unwrap();
+    assert!(err5["error"]["code"].is_string());
+
+    // 6. session close receipts: closed (exit 0), not_found (exit 0), invalid receipt (exit 4 unknown).
+    let sid = "0194f1c1-1111-7000-8000-000000000099";
+    for mode in ["closed", "not_found"] {
+        stub.state.lock().unwrap().session_close_mode = mode.to_string();
+        let out = clean_cli_cmd()
+            .args([
+                "--base-url",
+                &base_url,
+                "-o",
+                "json",
+                "session",
+                "close",
+                sid,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        let json_out: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json_out["data"]["sessionId"], sid);
+        assert_eq!(json_out["data"]["status"], mode);
+
+        let txt = clean_cli_cmd()
+            .args(["--base-url", &base_url, "session", "close", sid])
+            .output()
+            .unwrap();
+        assert_eq!(txt.status.code(), Some(0));
+        assert!(!String::from_utf8_lossy(&txt.stdout).trim().is_empty());
+    }
+
+    stub.state.lock().unwrap().session_close_mode = "invalid".to_string();
+    let bad_close = clean_cli_cmd()
+        .args([
+            "--base-url",
+            &base_url,
+            "-o",
+            "json",
+            "session",
+            "close",
+            sid,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(bad_close.status.code(), Some(4));
+    let bad_close_err: Value = serde_json::from_slice(&bad_close.stderr).unwrap();
+    assert_eq!(bad_close_err["error"]["code"], "invalid_response");
+    assert_eq!(bad_close_err["error"]["outcome"], "unknown");
+    assert_eq!(bad_close_err["error"]["recovery"], "query_session");
+
+    // 7. CONFLUA_SESSION_ID & CONFLUA_HTTP_TIMEOUT do not collide with subcommand --session-id / --timeout.
+    let caller_sid = "0194f1c1-1111-7000-8000-000000000001";
+    let target_sid = "0194f1c1-2222-7000-8000-000000000002";
+    let add_out = clean_cli_cmd()
+        .env("CONFLUA_SESSION_ID", caller_sid)
+        .env("CONFLUA_HTTP_TIMEOUT", "10")
+        .args([
+            "--base-url",
+            &base_url,
+            "-o",
+            "json",
+            "member",
+            "add",
+            "--channel-id",
+            "ch_stub_1",
+            "--name",
+            "ExtPeer",
+            "--session-id",
+            target_sid,
+            "--hosting-mode",
+            "external",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        add_out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&add_out.stderr)
+    );
+    let recorded_add = stub
+        .state
+        .lock()
+        .unwrap()
+        .requests
+        .iter()
+        .rfind(|r| r.method == "POST" && r.path == "/api/channel/ch_stub_1/member/add")
+        .cloned()
+        .expect("recorded POST member");
+    assert_eq!(
+        recorded_add
+            .headers
+            .get("x-conflua-session-id")
+            .map(String::as_str),
+        Some(caller_sid)
+    );
+    let add_body: Value = serde_json::from_str(&recorded_add.body).unwrap();
+    assert_eq!(add_body["session"]["id"], target_sid);
+    assert_eq!(add_body["hostingMode"], "external");
+}
+
+#[test]
+fn cli_offline_worktree_create_and_help() {
+    let help = clean_cli_cmd()
+        .args(["worktree", "--help"])
+        .output()
+        .unwrap();
+    assert_eq!(help.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("create"));
+
+    let root = tempdir().unwrap();
+    let repo = root.path().join("demo-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let run_git = |args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .expect("git must be available");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init", "-b", "main"]);
+    run_git(&["config", "user.name", "Test"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    std::fs::write(repo.join("README.md"), "# demo\n").unwrap();
+    run_git(&["add", "README.md"]);
+    run_git(&["commit", "-m", "init"]);
+
+    let out = clean_cli_cmd()
+        .args([
+            "-o",
+            "json",
+            "worktree",
+            "create",
+            "feature-box",
+            "--repo",
+            repo.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json_out: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json_out["data"]["branch"], "conflua/feature-box");
+    let wt_path = root.path().join("demo-repo-feature-box");
+    assert!(wt_path.is_dir(), "expected sibling worktree at {wt_path:?}");
+
+    let _ = Command::new("git")
+        .current_dir(&repo)
+        .args(["worktree", "remove", "--force", wt_path.to_str().unwrap()])
+        .output();
+}
+
+#[tokio::test]
+async fn cli_migrate_sqlite_creates_schema_is_idempotent_and_rejects_invalid_dsn() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("migrated.db");
+    let db_posix = db_path.to_string_lossy().replace('\\', "/");
+    let db_url = format!("sqlite+pysqlite:///{db_posix}");
+
+    // First run creates schema.
+    let first = clean_cli_cmd()
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env("CONFLUA_DATABASE__URL", &db_url)
+        .args(["migrate", "-o", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let first_json: Value = serde_json::from_slice(&first.stdout).unwrap();
+    assert_eq!(first_json["data"]["backend"], "sqlite");
+    assert_eq!(first_json["data"]["status"], "migrated");
+
+    // Verify the migrated schema (through 0008 reasoning_effort) is live directly via conflua-storage.
+    let pool = open_sqlite_pool(Some(&db_path), 5000, 2).await.unwrap();
+    let storage = Storage::new(DbPool::Sqlite(pool));
+    assert!(storage.list_rooms().await.unwrap().is_empty());
+    storage
+        .insert_room(&Room {
+            id: "r_mig".into(),
+            name: "Mig".into(),
+            workspace_path: "/tmp/ws".into(),
+            raw_workspace_path: "/tmp/ws".into(),
+            description: String::new(),
+            created_at: None,
+            archived_at: None,
+            repository_key: None,
+        })
+        .await
+        .unwrap();
+    storage
+        .upsert_session(
+            "r_mig",
+            &Session {
+                id: "sess-migrate-check".into(),
+                name: "MigrateCheck".into(),
+                provider: "codex".into(),
+                runtime: "codex".into(),
+                model: Some("gpt-5.4".into()),
+                reasoning_effort: Some("high".into()),
+                presence: Presence::Available,
+                observed_at: None,
+                can_rename: true,
+            },
+        )
+        .await
+        .unwrap();
+    let sessions = storage.list_sessions("r_mig").await.unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].reasoning_effort.as_deref(), Some("high"));
+    storage.pool().close().await;
+
+    // Second run with -o json before subcommand is idempotent.
+    let second = clean_cli_cmd()
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env("CONFLUA_DATABASE__URL", &db_url)
+        .args(["-o", "json", "migrate"])
+        .output()
+        .unwrap();
+    assert_eq!(second.status.code(), Some(0));
+    let second_json: Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(second_json["data"]["backend"], "sqlite");
+
+    // Invalid DSN exits with config error code 2, empty stdout, structured JSON stderr.
+    let invalid = clean_cli_cmd()
+        .env("HOME", dir.path())
+        .env("USERPROFILE", dir.path())
+        .env("CONFLUA_DATABASE__URL", "mysql://127.0.0.1/conflua")
+        .args(["migrate", "-o", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stdout.is_empty());
+    let err_json: Value = serde_json::from_slice(&invalid.stderr).unwrap();
+    assert!(err_json["error"]["code"].is_string());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_stdio_handshake_stdout_purity_errors_and_end_to_end_tools() {
+    let stub = StubServer::start().await;
+    stub.state.lock().unwrap().inbox_items.push(json!({
+        "deliveryId": "del_mcp_1",
+        "messageId": "msg_mcp_1",
+        "seq": 1,
+        "content": "ping via mcp",
+    }));
+
+    let mut child = clean_cli_cmd()
+        .env("CONFLUA_URL", stub.base_url())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut reader = BufReader::new(stdout);
+
+    let mut rpc = |payload: Value, expect_reply: bool| -> Option<Value> {
+        writeln!(stdin, "{}", serde_json::to_string(&payload).unwrap()).unwrap();
+        stdin.flush().unwrap();
+        if !expect_reply {
+            return None;
+        }
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap();
+        assert!(n > 0, "unexpected EOF reading MCP stdout");
+        let parsed: Value = serde_json::from_str(line.trim()).unwrap_or_else(|e| {
+            panic!("MCP stdout emitted non-JSON line ({e}): {line:?}");
+        });
+        Some(parsed)
+    };
+
+    // 1. Handshake + notifications/initialized + tools/list stdout purity.
+    let init = rpc(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "test-client", "version": "1.0"}
+            }
+        }),
+        true,
+    )
+    .unwrap();
+    assert_eq!(init["jsonrpc"], "2.0");
+    assert_eq!(init["id"], 1);
+    assert_eq!(init["result"]["serverInfo"]["name"], "conflua");
+    assert_eq!(init["result"]["serverInfo"]["version"], VERSION);
+
+    rpc(
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        false,
+    );
+
+    let tools_resp = rpc(
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        true,
+    )
+    .unwrap();
+    let tools = tools_resp["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 57);
+    for tool in tools {
+        assert!(tool["name"].is_string());
+        assert!(tool["description"].is_string());
+        assert!(tool["inputSchema"].is_object());
+        assert!(tool["annotations"].is_object());
+    }
+
+    // 2. Missing session -> isError=true with session_required.
+    let no_session = rpc(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "message_publish",
+                "arguments": {
+                    "channel_id": "ch_stub_1",
+                    "publication_id": "pub-missing-sess",
+                    "content": "hi"
+                }
+            }
+        }),
+        true,
+    )
+    .unwrap();
+    assert_eq!(no_session["result"]["isError"], true);
+    let no_sess_body: Value =
+        serde_json::from_str(no_session["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(no_sess_body["error"]["code"], "session_required");
+
+    // 3. Local tool codex_queue_list with nonexistent cwd -> codex_directory_invalid.
+    let bad_codex = rpc(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "codex_queue_list",
+                "arguments": {
+                    "session_id": "0194f1c1-1111-7000-8000-000000000011",
+                    "cwd": "/definitely/does/not/exist/conflua-test-dir"
+                }
+            }
+        }),
+        true,
+    )
+    .unwrap();
+    assert_eq!(bad_codex["result"]["isError"], true);
+    let bad_codex_body: Value =
+        serde_json::from_str(bad_codex["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(bad_codex_body["error"]["code"], "codex_directory_invalid");
+
+    // 4. End-to-end tool loop with _meta.sessionId across rooms, channels, members, tasks, messages, inbox.
+    let meta = json!({"sessionId": "0194f1c1-1111-7000-8000-0000000000aa"});
+    let calls = [
+        (10, "preferences_get", json!({})),
+        (
+            11,
+            "room_create",
+            json!({"name": "R1", "workspace_path": "/tmp/ws"}),
+        ),
+        (12, "room_list", json!({})),
+        (
+            13,
+            "channel_create",
+            json!({"room_id": "r_stub_1", "name": "General"}),
+        ),
+        (14, "channel_get", json!({"channel_id": "ch_stub_1"})),
+        (15, "member_tree", json!({"channel_id": "ch_stub_1"})),
+        (16, "member_catalog", json!({"channel_id": "ch_stub_1"})),
+        (
+            17,
+            "task_create",
+            json!({"channel_id": "ch_stub_1", "title": "Ship T7"}),
+        ),
+        (18, "task_list", json!({"channel_id": "ch_stub_1"})),
+        (
+            19,
+            "task_update",
+            json!({"channel_id": "ch_stub_1", "task_id": "t_stub_1", "status": "done"}),
+        ),
+        (
+            20,
+            "task_delete",
+            json!({"channel_id": "ch_stub_1", "task_id": "t_stub_1"}),
+        ),
+        (
+            21,
+            "message_publish",
+            json!({
+                "channel_id": "ch_stub_1",
+                "publication_id": "pub-mcp-1",
+                "content": "hello from mcp",
+                "mentioned_member_ids": ["m_ext_1"]
+            }),
+        ),
+        (22, "message_list", json!({"channel_id": "ch_stub_1"})),
+        (23, "inbox_pull", json!({"channel_id": "ch_stub_1"})),
+        (
+            24,
+            "inbox_ack",
+            json!({"channel_id": "ch_stub_1", "delivery_ids": ["del_mcp_1"]}),
+        ),
+    ];
+
+    for (id, name, args) in calls {
+        let resp = rpc(
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {
+                    "_meta": meta,
+                    "name": name,
+                    "arguments": args,
+                }
+            }),
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            resp["result"]["isError"], false,
+            "tool {name} unexpectedly returned error: {resp}"
+        );
+    }
+
+    drop(stdin);
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_external_inbox_pull_ack_wait_live_ws_watch_tasks_and_timeout() {
+    let stub = StubServer::start().await;
+    let base_url = stub.base_url();
+    let sid = "0194f1c1-1111-7000-8000-0000000000ee";
+
+    // Seed one pre-existing pending item.
+    stub.state.lock().unwrap().inbox_items.push(json!({
+        "deliveryId": "del_1",
+        "messageId": "msg_1",
+        "seq": 1,
+        "content": "pre-existing work",
+    }));
+
+    // 1. inbox pull returns the pending item.
+    let pull = clean_cli_cmd()
+        .env("CONFLUA_SESSION_ID", sid)
+        .args([
+            "--base-url",
+            &base_url,
+            "--channel-id",
+            "ch_stub_1",
+            "-o",
+            "json",
+            "inbox",
+            "pull",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(pull.status.code(), Some(0));
+    let pull_json: Value = serde_json::from_slice(&pull.stdout).unwrap();
+    assert_eq!(pull_json["data"]["items"].as_array().unwrap().len(), 1);
+    assert_eq!(pull_json["data"]["items"][0]["deliveryId"], "del_1");
+
+    // 2. inbox wait --auto-ack immediately hits Phase 1 snapshot and acks del_1.
+    let wait_phase1 = clean_cli_cmd()
+        .env("CONFLUA_SESSION_ID", sid)
+        .env("CONFLUA_HTTP_TIMEOUT", "15")
+        .args([
+            "--base-url",
+            &base_url,
+            "--channel-id",
+            "ch_stub_1",
+            "-o",
+            "json",
+            "inbox",
+            "wait",
+            "--timeout",
+            "5",
+            "--auto-ack",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(wait_phase1.status.code(), Some(0));
+    let wp1_json: Value = serde_json::from_slice(&wait_phase1.stdout).unwrap();
+    assert_eq!(wp1_json["data"]["reason"], "inbox");
+    assert_eq!(wp1_json["data"]["items"][0]["deliveryId"], "del_1");
+    assert!(stub
+        .state
+        .lock()
+        .unwrap()
+        .acked_ids
+        .contains(&"del_1".to_string()));
+
+    // 3. inbox ack is idempotent on already-acked delivery.
+    let reack = clean_cli_cmd()
+        .env("CONFLUA_SESSION_ID", sid)
+        .args([
+            "--base-url",
+            &base_url,
+            "--channel-id",
+            "ch_stub_1",
+            "-o",
+            "json",
+            "inbox",
+            "ack",
+            "--delivery-id",
+            "del_1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(reack.status.code(), Some(0));
+    let reack_json: Value = serde_json::from_slice(&reack.stdout).unwrap();
+    assert_eq!(reack_json["data"]["ackedCount"], 0);
+
+    // 4. inbox wait on empty inbox times out cleanly with reason=timeout and exit 0.
+    let timeout_out = tokio::task::spawn_blocking({
+        let base_url = base_url.clone();
+        move || {
+            clean_cli_cmd()
+                .env("CONFLUA_SESSION_ID", sid)
+                .args([
+                    "--base-url",
+                    &base_url,
+                    "--channel-id",
+                    "ch_stub_1",
+                    "-o",
+                    "json",
+                    "inbox",
+                    "wait",
+                    "--timeout",
+                    "0.5",
+                ])
+                .output()
+                .unwrap()
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(timeout_out.status.code(), Some(0));
+    let to_json: Value = serde_json::from_slice(&timeout_out.stdout).unwrap();
+    assert_eq!(to_json["data"]["reason"], "timeout");
+    assert_eq!(to_json["data"]["items"].as_array().unwrap().len(), 0);
+
+    // 5. Phase 2 live WS delivery wakeup: waits until WS connects, then pushes del_2 + WS frame.
+    let ws_ready = stub.ws_connected.notified();
+    let wait_live_task = tokio::task::spawn_blocking({
+        let base_url = base_url.clone();
+        move || {
+            clean_cli_cmd()
+                .env("CONFLUA_SESSION_ID", sid)
+                .args([
+                    "--base-url",
+                    &base_url,
+                    "--channel-id",
+                    "ch_stub_1",
+                    "-o",
+                    "json",
+                    "inbox",
+                    "wait",
+                    "--timeout",
+                    "5",
+                    "--auto-ack",
+                ])
+                .output()
+                .unwrap()
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(3), ws_ready)
+        .await
+        .expect("CLI inbox wait should open WS");
+    {
+        let mut st = stub.state.lock().unwrap();
+        st.event_id += 1;
+        let ev_id = st.event_id;
+        st.inbox_items.push(json!({
+            "deliveryId": "del_2",
+            "messageId": "msg_2",
+            "seq": 2,
+            "content": "live wakeup",
+        }));
+        let _ = stub.ws_tx.send(json!({
+            "events": [{"id": ev_id, "kind": "delivery"}],
+            "nextEventId": ev_id,
+            "hasMore": false,
+            "resyncRequired": false,
+        }));
+    }
+    let live_out = wait_live_task.await.unwrap();
+    assert_eq!(live_out.status.code(), Some(0));
+    let live_json: Value = serde_json::from_slice(&live_out.stdout).unwrap();
+    assert_eq!(live_json["data"]["reason"], "inbox");
+    assert_eq!(live_json["data"]["items"][0]["deliveryId"], "del_2");
+    assert!(stub
+        .state
+        .lock()
+        .unwrap()
+        .acked_ids
+        .contains(&"del_2".to_string()));
+
+    // 6. Phase 2 --watch-tasks --task-id wakes up when watched task transitions to done.
+    stub.state.lock().unwrap().tasks = vec![json!({
+        "id": "t_watch_1",
+        "seq": 1,
+        "title": "Build",
+        "status": "in_progress",
+    })];
+    let ws_ready_task = stub.ws_connected.notified();
+    let watch_task = tokio::task::spawn_blocking({
+        let base_url = base_url.clone();
+        move || {
+            clean_cli_cmd()
+                .env("CONFLUA_SESSION_ID", sid)
+                .args([
+                    "--base-url",
+                    &base_url,
+                    "--channel-id",
+                    "ch_stub_1",
+                    "-o",
+                    "json",
+                    "inbox",
+                    "wait",
+                    "--timeout",
+                    "5",
+                    "--watch-tasks",
+                    "--task-id",
+                    "t_watch_1",
+                ])
+                .output()
+                .unwrap()
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(3), ws_ready_task)
+        .await
+        .expect("CLI inbox wait --watch-tasks should open WS");
+    {
+        let mut st = stub.state.lock().unwrap();
+        st.event_id += 1;
+        let ev_id = st.event_id;
+        st.tasks[0]["status"] = json!("done");
+        let _ = stub.ws_tx.send(json!({
+            "events": [{"id": ev_id, "kind": "task"}],
+            "nextEventId": ev_id,
+            "hasMore": false,
+            "resyncRequired": false,
+        }));
+    }
+    let watch_out = watch_task.await.unwrap();
+    assert_eq!(watch_out.status.code(), Some(0));
+    let watch_json: Value = serde_json::from_slice(&watch_out.stdout).unwrap();
+    assert_eq!(watch_json["data"]["reason"], "task");
+    assert_eq!(watch_json["data"]["tasks"][0]["id"], "t_watch_1");
+    assert_eq!(watch_json["data"]["tasks"][0]["status"], "done");
+}

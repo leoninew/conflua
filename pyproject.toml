@@ -1,7 +1,7 @@
 [project]
 name = "conflua"
 version = "0.0.0"
-description = "Maintenance scripts and contract test tooling for Conflua."
+description = "Maintenance and packaging scripts for Conflua."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -16,7 +16,6 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-  "httpx2>=2.12.0",
   "mypy>=1.15",
   "pytest>=8.3",
   "ruff>=0.9",
@@ -47,10 +46,6 @@ testpaths = ["tests/unit/packaging"]
 python_files = ["test_*.py"]
 pythonpath = ["tests", "scripts"]
 addopts = "-ra"
-markers = [
-  "integration: minimal persistence-only SQL and schema alignment checks",
-  "thread: backend concurrency and race-condition tests",
-]
 
 [tool.mypy]
 python_version = "3.12"

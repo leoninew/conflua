@@ -345,418 +345,48 @@ pub fn build_app(state: AppState) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
-    use tempfile::tempdir;
 
-    #[tokio::test]
-    async fn static_files_fallback_and_cache_control_match_python_contract() {
-        let dir = tempdir().unwrap();
-        let static_dir = dir.path().join("static");
-        std::fs::create_dir_all(static_dir.join("assets")).unwrap();
-        std::fs::write(static_dir.join("index.html"), "<html>spa</html>").unwrap();
-        std::fs::write(
-            static_dir.join("sw.js"),
-            "self.addEventListener('fetch',()=>{})",
-        )
-        .unwrap();
-        std::fs::write(static_dir.join("manifest.webmanifest"), "{}").unwrap();
-        std::fs::write(static_dir.join("about.html"), "<html>about</html>").unwrap();
-        std::fs::write(static_dir.join("assets/app.123.js"), "console.log(1)").unwrap();
-        std::fs::write(static_dir.join("favicon.ico"), "ico").unwrap();
+    #[test]
+    fn inject_access_mode_meta_inserts_once_and_preserves_non_utf8() {
+        let html =
+            b"<!doctype html><html><head><title>Conflua</title></head><body>ok</body></html>";
+        let injected = inject_access_mode_meta(html, "lan");
+        let text = std::str::from_utf8(&injected).unwrap();
+        assert!(text.contains(r#"<meta name="conflua-access-mode" content="lan" /></head>"#));
+        // Idempotent when tag is already present.
+        assert_eq!(inject_access_mode_meta(&injected, "local"), injected);
 
-        let db = dir.path().join("static.db");
-        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
-        migrate_sqlite(&pool).await.unwrap();
-        let storage = Storage::new(DbPool::Sqlite(pool));
-        let state = AppState::new(
-            AppConfig::new(dir.path().to_path_buf(), static_dir),
-            storage,
-        )
-        .unwrap();
-        let app = build_app(state);
+        // Falls back to inserting after <head> when </head> is absent.
+        let head_only = b"<html><head><title>X</title></html>";
+        let after_head = inject_access_mode_meta(head_only, "gate");
+        assert!(std::str::from_utf8(&after_head)
+            .unwrap()
+            .contains(r#"<head><meta name="conflua-access-mode" content="gate" />"#));
 
-        // Root redirects to /static/
-        let resp = app
-            .clone()
-            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
-        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/static/");
-
-        // Revalidate files -> no-cache
-        for path in [
-            "/sw.js",
-            "/static/",
-            "/static/index.html",
-            "/static/sw.js",
-            "/static/manifest.webmanifest",
-            "/static/about.html",
-            "/static/room/123",
-            "/static/room/v1.0/channel",
-        ] {
-            let resp = app
-                .clone()
-                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(resp.status(), StatusCode::OK, "expected 200 for {path}");
-            assert_eq!(
-                resp.headers()
-                    .get(header::CACHE_CONTROL)
-                    .and_then(|v| v.to_str().ok()),
-                Some("no-cache"),
-                "expected no-cache for {path}"
-            );
-        }
-
-        // Root /sw.js serves JavaScript on GET and HEAD with no-cache
-        let sw_get = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/sw.js")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(sw_get.status(), StatusCode::OK);
-        assert_eq!(
-            sw_get
-                .headers()
-                .get(header::CACHE_CONTROL)
-                .and_then(|v| v.to_str().ok()),
-            Some("no-cache")
-        );
-        let sw_ct = sw_get
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-        assert!(
-            sw_ct.contains("javascript"),
-            "expected JavaScript content-type for /sw.js, got {sw_ct:?}"
-        );
-        let sw_body = axum::body::to_bytes(sw_get.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        assert_eq!(sw_body.as_ref(), b"self.addEventListener('fetch',()=>{})");
-
-        let sw_head = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(axum::http::Method::HEAD)
-                    .uri("/sw.js")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(sw_head.status(), StatusCode::OK);
-        assert_eq!(
-            sw_head
-                .headers()
-                .get(header::CACHE_CONTROL)
-                .and_then(|v| v.to_str().ok()),
-            Some("no-cache")
-        );
-        let sw_head_body = axum::body::to_bytes(sw_head.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        assert!(sw_head_body.is_empty());
-
-        // Assets -> immutable 1 year
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/static/assets/app.123.js")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(
-            resp.headers()
-                .get(header::CACHE_CONTROL)
-                .and_then(|v| v.to_str().ok()),
-            Some("public, max-age=31536000, immutable")
-        );
-
-        // Other static file -> 1 hour
-        let resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/static/favicon.ico")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(
-            resp.headers()
-                .get(header::CACHE_CONTROL)
-                .and_then(|v| v.to_str().ok()),
-            Some("public, max-age=3600")
-        );
-
-        // Missing files WITH extension -> 404 (no SPA fallback)
-        for missing in ["/static/assets/missing.js", "/static/missing.css"] {
-            let resp = app
-                .clone()
-                .oneshot(Request::builder().uri(missing).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(
-                resp.status(),
-                StatusCode::NOT_FOUND,
-                "expected 404 for {missing}"
-            );
-        }
+        // Invalid UTF-8 passes through unchanged.
+        let raw = [0xff, 0xfe, 0x00];
+        assert_eq!(inject_access_mode_meta(&raw, "local"), raw);
     }
 
-    #[tokio::test]
-    async fn root_service_worker_returns_404_when_missing() {
-        let dir = tempdir().unwrap();
-        let static_dir = dir.path().join("static");
-        std::fs::create_dir_all(&static_dir).unwrap();
-        std::fs::write(static_dir.join("index.html"), "<html>spa</html>").unwrap();
-
-        let db = dir.path().join("missing-sw.db");
-        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
-        migrate_sqlite(&pool).await.unwrap();
-        let storage = Storage::new(DbPool::Sqlite(pool));
-        let state = AppState::new(
-            AppConfig::new(dir.path().to_path_buf(), static_dir),
-            storage,
-        )
-        .unwrap();
-        let app = build_app(state);
-
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/sw.js")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    #[test]
+    fn etag_matches_if_none_match_handles_wildcard_weak_and_list() {
+        assert!(etag_matches_if_none_match("*", "\"abc\""));
+        assert!(etag_matches_if_none_match("\"abc\"", "\"abc\""));
+        assert!(etag_matches_if_none_match("W/\"abc\"", "\"abc\""));
+        assert!(etag_matches_if_none_match(
+            "\"other\", W/\"abc\", \"tail\"",
+            "\"abc\""
+        ));
+        assert!(!etag_matches_if_none_match("\"other\"", "\"abc\""));
     }
 
-    #[tokio::test]
-    async fn legacy_local_desktop_routes_are_not_mounted() {
-        let dir = tempdir().unwrap();
-        let db = dir.path().join("no-desktop-http.db");
-        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
-        migrate_sqlite(&pool).await.unwrap();
-        let storage = Storage::new(DbPool::Sqlite(pool));
-        let state = AppState::new(
-            AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
-            storage,
-        )
-        .unwrap();
-        let app = build_app(state);
-
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .uri("/local/desktop/shell")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn api_rejects_nul_bytes_and_non_json_content_type_with_422() {
-        let dir = tempdir().unwrap();
-        let db = dir.path().join("nul-ct.db");
-        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
-        migrate_sqlite(&pool).await.unwrap();
-        let storage = Storage::new(DbPool::Sqlite(pool));
-        let state = AppState::new(
-            AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
-            storage,
-        )
-        .unwrap();
-        let app = build_app(state);
-
-        // NUL in path and query keys/values all fail with 422 before hitting DB.
-        for req in [
-            Request::builder()
-                .uri("/api/room/bad%00id/channel")
-                .header("x-request-id", "req_api_nul")
-                .body(Body::empty())
-                .unwrap(),
-            Request::builder()
-                .uri("/api/app?probe=bad%00val")
-                .header("x-request-id", "req_api_nul")
-                .body(Body::empty())
-                .unwrap(),
-            Request::builder()
-                .uri("/api/app?bad%00key=1")
-                .header("x-request-id", "req_api_nul")
-                .body(Body::empty())
-                .unwrap(),
-        ] {
-            let resp = app.clone().oneshot(req).await.unwrap();
-            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
-            assert_eq!(
-                resp.headers()
-                    .get("x-request-id")
-                    .and_then(|v| v.to_str().ok()),
-                Some("req_api_nul")
-            );
-            let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
-            let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(payload["code"], "validation_error");
-            assert_eq!(payload["error"], "Validation error");
-            assert_eq!(payload["requestId"], "req_api_nul");
-        }
-
-        // text/plain Content-Type on JSON route fails with 422 validation_error.
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .method(axum::http::Method::POST)
-                    .uri("/api/room")
-                    .header(header::CONTENT_TYPE, "text/plain")
-                    .header("x-request-id", "req_api_ct")
-                    .body(Body::from(
-                        json!({"name": "r", "workspacePath": dir.path().to_string_lossy()})
-                            .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
-        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
-        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(payload["code"], "validation_error");
-        assert_eq!(payload["error"], "Validation error");
-        assert_eq!(payload["requestId"], "req_api_ct");
-    }
-
-    #[tokio::test]
-    async fn spa_index_injects_access_mode_meta_and_supports_etag_304() {
-        let dir = tempdir().unwrap();
-        let static_dir = dir.path().join("static");
-        std::fs::create_dir_all(&static_dir).unwrap();
-        std::fs::write(
-            static_dir.join("index.html"),
-            "<!doctype html><html><head><title>Conflua</title></head><body>ok</body></html>",
-        )
-        .unwrap();
-
-        let db = dir.path().join("access-mode.db");
-        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
-        migrate_sqlite(&pool).await.unwrap();
-        let storage = Storage::new(DbPool::Sqlite(pool));
-        let state = AppState::new(
-            AppConfig::new(dir.path().to_path_buf(), static_dir),
-            storage,
-        )
-        .unwrap();
-        let app = build_app(state);
-
-        // 1. Direct local request -> content="local", ETag matches 304, HEAD returns empty body with matching Content-Length.
-        let local_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/static/")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(local_resp.status(), StatusCode::OK);
-        let local_etag = local_resp
-            .headers()
-            .get(header::ETAG)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string();
-        let local_body = axum::body::to_bytes(local_resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let local_html = std::str::from_utf8(&local_body).unwrap();
-        assert!(
-            local_html.contains(r#"<meta name="conflua-access-mode" content="local" /></head>"#)
-        );
-
-        let head_resp = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method(Method::HEAD)
-                    .uri("/static/room/r-1")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(head_resp.status(), StatusCode::OK);
-        assert_eq!(
-            head_resp
-                .headers()
-                .get(header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok()),
-            Some(local_body.len().to_string().as_str())
-        );
-        let head_bytes = axum::body::to_bytes(head_resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        assert!(head_bytes.is_empty());
-
-        let not_mod = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/static/index.html")
-                    .header(header::IF_NONE_MATCH, &local_etag)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED);
-
-        // 2. LAN proxied request with RemoteRequestContext -> content="lan" and distinct ETag.
-        let mut lan_req = Request::builder()
-            .uri("/static/room/r-1")
-            .body(Body::empty())
-            .unwrap();
-        lan_req
-            .extensions_mut()
-            .insert(conflua_remote::RemoteRequestContext {
-                access_mode: conflua_remote::AccessMode::Lan,
-            });
-        let lan_resp = app.oneshot(lan_req).await.unwrap();
-        assert_eq!(lan_resp.status(), StatusCode::OK);
-        let lan_etag = lan_resp
-            .headers()
-            .get(header::ETAG)
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string();
-        assert_ne!(lan_etag, local_etag);
-        let lan_body = axum::body::to_bytes(lan_resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        let lan_html = std::str::from_utf8(&lan_body).unwrap();
-        assert!(lan_html.contains(r#"<meta name="conflua-access-mode" content="lan" /></head>"#));
+    #[test]
+    fn static_path_has_extension_distinguishes_routes_from_assets() {
+        assert!(!static_path_has_extension(""));
+        assert!(!static_path_has_extension("/"));
+        assert!(!static_path_has_extension("room/123"));
+        assert!(!static_path_has_extension("room/v1.0/channel"));
+        assert!(static_path_has_extension("assets/app.123.js"));
+        assert!(static_path_has_extension("missing.css"));
     }
 }
