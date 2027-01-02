@@ -7,6 +7,7 @@
     <MessageTimeline
       ref="timelineRef"
       direct-mode
+      :show-direct-filter-action="!compact"
       :has-after-messages="Boolean(activeTurn || showOutcome)"
       :readonly="readonly"
       :channel-id="channelId"
@@ -43,6 +44,7 @@
       @export-message="emit('exportMessage', $event)"
       @delete-message="emit('deleteMessage', $event)"
       @open-activity="handleTimelineOpenActivity"
+      @filter-member-messages="emit('filterMemberMessages', $event)"
       @open-workspace-file="emit('openWorkspaceFile', $event)"
       @open-workspace-file-external="emit('openWorkspaceFileExternal', $event)"
       @select-channel="emit('selectChannel', $event)"
@@ -395,6 +397,7 @@
 
   const emit = defineEmits<{
     openActivity: [payload: { sessionId: string; memberId?: string | null }];
+    filterMemberMessages: [member: Member];
     openMessageDetails: [message: RoomMessage];
     replyMessage: [message: RoomMessage];
     cancelReply: [];

@@ -413,4 +413,33 @@ describe("GlobalAssistantDrawer", () => {
     expect(memberActivity.activeScope).toEqual({ roomId: "r-code", channelId: "ch-code-1" });
     app.unmount();
   });
+
+  it("localizes backend Chinese default channel name as Default in English drawer switcher, menu, and context chip", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const rooms = useRoomsStore(pinia);
+    const channels = useChannelsStore(pinia);
+    const assistant = useAssistantDrawerStore(pinia);
+
+    rooms.rooms = [directRoom, codeRoom];
+    channels.byRoom[roomCacheKey("r-direct", "channels")] = [
+      { ...directDefaultChannel, name: "默认", isDefault: true },
+    ];
+    channels.byRoom[roomCacheKey("r-code", "channels")] = [
+      { ...codeMainChannel, name: "默认", isDefault: true },
+    ];
+    channels.loadedRooms[roomCacheKey("r-direct", "channels")] = true;
+    channels.loadedRooms[roomCacheKey("r-code", "channels")] = true;
+    assistant.openDrawer("ch-d-default");
+
+    const enApp = createSSRApp({
+      render: () => h(GlobalAssistantDrawer, { mobile: false }),
+    });
+    enApp.use(pinia);
+    enApp.use(createAppI18n("en"));
+    const enHtml = await renderToString(enApp);
+    expect(enHtml).toContain("Default");
+    expect(enHtml).toContain("Context: Conflua / Default");
+    expect(enHtml).not.toContain("默认");
+  });
 });

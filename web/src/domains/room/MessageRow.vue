@@ -48,6 +48,8 @@
               appearance="author"
               :show-external-badge="false"
               :readonly="readonly"
+              :direct-mode="directMode"
+              :show-filter-messages="showDirectFilterAction"
               :busy="busy"
               :interrupting-member-ids="interruptingMemberIds"
               :resuming-member-ids="resumingMemberIds"
@@ -345,6 +347,7 @@
     referenceLabel: string;
     readonly: boolean;
     directMode?: boolean;
+    showDirectFilterAction?: boolean;
     busy: boolean;
     speechSupported: boolean;
     interruptingMemberIds: readonly string[];

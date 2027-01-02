@@ -67,6 +67,7 @@
             readonly,
             busy,
             directMode,
+            showDirectFilterAction,
             membersById,
             sessionsById,
             skillDescriptions,
@@ -102,6 +103,7 @@
           :readonly="Boolean(readonly)"
           :busy="busy"
           :direct-mode="directMode"
+          :show-direct-filter-action="showDirectFilterAction"
           :speech-supported="speechSupported"
           :interrupting-member-ids="interruptingMemberIds"
           :resuming-member-ids="resumingMemberIds"
@@ -210,6 +212,7 @@
   import type { AgentRuntime, Member, RoomMessage, Session } from "@/services/roomApi";
   import { isAgentRuntime } from "@/services/runtimeRegistry";
   import { useSpeechPlayback } from "@/services/speechPlayback";
+  import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDate, formatMinute, sameLocalDay } from "@/utils/time";
 
@@ -217,6 +220,7 @@
     defineProps<{
       readonly?: boolean;
       directMode?: boolean;
+      showDirectFilterAction?: boolean;
       hasAfterMessages?: boolean;
       channelId?: string;
       channels?: Channel[];
@@ -247,6 +251,7 @@
     }>(),
     {
       directMode: false,
+      showDirectFilterAction: true,
       hasAfterMessages: false,
       channelId: "",
       channels: () => [],
@@ -324,6 +329,7 @@
   );
   const { locale, t } = useI18n();
   const displayMemberName = useMemberDisplayName();
+  const preferences = usePreferencesStore();
   const speech = useSpeechPlayback();
   const toasts = useToastsStore();
   const codeCopyTimers = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>();
@@ -487,12 +493,18 @@
         dateLabel: showDateDivider ? formatDate(message.createdAt) : "",
         showMinuteDivider,
         minuteLabel: showMinuteDivider ? formatMinute(message.createdAt) : "",
-        isUser: authorActionMember?.kind === "human",
+        isUser:
+          authorActionMember?.kind === "human" ||
+          Boolean(
+            props.directMode &&
+            !message.directMeta?.runtime &&
+            message.messageKind !== "system_notice",
+          ),
         authorName: senderMemberName(message),
         authorMember: senderIdentityMember(message),
         authorActionMember,
         authorSessionName: sessionName(message.senderId),
-        authorRuntime: sessionRuntime(message.senderId),
+        authorRuntime: sessionRuntime(message.senderId, message),
         sourceChannel: resolveSourceChannel(message),
         recipients,
         status: isOptimistic ? undefined : deliverySummary(message),
@@ -798,6 +810,8 @@
       message: row.message,
       isOptimistic: row.isOptimistic,
       readonly: Boolean(props.readonly),
+      directMode: Boolean(props.directMode),
+      showDirectFilterAction: Boolean(props.showDirectFilterAction),
       busy: Boolean(props.busy),
       speechSupported: speechSupported.value,
       isSpeaking: row.isSpeaking,
@@ -857,18 +871,35 @@
 
   function senderMemberName(message: RoomMessage): string {
     const found = findMember(message.senderId);
-    return found
-      ? displayMemberName(found, message.senderId)
-      : message.senderName || message.senderId;
+    if (found) {
+      return displayMemberName(found, message.senderId);
+    }
+    if (
+      props.directMode &&
+      !message.directMeta?.runtime &&
+      message.messageKind !== "system_notice"
+    ) {
+      return preferences.userName || t("member.you");
+    }
+    return message.senderName || message.senderId;
   }
 
   function senderIdentityMember(message: RoomMessage) {
-    return (
-      findMember(message.senderId) ?? {
+    const found = findMember(message.senderId);
+    if (found) {
+      return found;
+    }
+    if (props.directMode && message.messageKind !== "system_notice") {
+      return {
         id: message.senderId,
         name: message.senderName || message.senderId,
-      }
-    );
+        kind: message.directMeta?.runtime ? ("agent" as const) : ("human" as const),
+      };
+    }
+    return {
+      id: message.senderId,
+      name: message.senderName || message.senderId,
+    };
   }
 
   function resolveSourceChannel(
@@ -896,7 +927,10 @@
     return sessionId ? sessionsById.value.get(sessionId)?.name : undefined;
   }
 
-  function sessionRuntime(memberId: string): AgentRuntime | undefined {
+  function sessionRuntime(memberId: string, message?: RoomMessage): AgentRuntime | undefined {
+    if (props.directMode && isAgentRuntime(message?.directMeta?.runtime)) {
+      return message.directMeta.runtime;
+    }
     const member = membersById.value.get(memberId);
     const session = member?.sessionId ? sessionsById.value.get(member.sessionId) : undefined;
     if (isAgentRuntime(session?.runtime)) {

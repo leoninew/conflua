@@ -249,6 +249,7 @@ export default {
     copyCodexId: "复制会话 ID",
     sequence: "序号",
     sender: "发送人",
+    systemNotice: "系统提示",
     sourceChannel: "来源频道",
     sentAt: "发送时间",
     name: "名称",

@@ -255,6 +255,7 @@ export default {
     copyCodexId: "Copy session ID",
     sequence: "Sequence",
     sender: "Sender",
+    systemNotice: "System notice",
     sourceChannel: "Source channel",
     sentAt: "Sent at",
     name: "Name",

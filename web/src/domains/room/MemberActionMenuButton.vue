@@ -44,12 +44,17 @@
         @close-auto-focus="handleMenuCloseAutoFocus"
       >
         <DropdownMenuItem
+          v-if="!directMode"
           class="room-menu-action"
           @select="handleViewMemberDetails(interactiveMember)"
         >
           <AppIcon name="info" />{{ t("timeline.view") }}
         </DropdownMenuItem>
-        <DropdownMenuItem class="room-menu-action" @select="handleMessageMember(interactiveMember)">
+        <DropdownMenuItem
+          v-if="!directMode"
+          class="room-menu-action"
+          @select="handleMessageMember(interactiveMember)"
+        >
           <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
         </DropdownMenuItem>
         <DropdownMenuItem
@@ -65,23 +70,26 @@
           <span>{{ action.label }}</span>
         </DropdownMenuItem>
         <DropdownMenuItem
+          v-if="showFilterMessages"
           class="room-menu-action"
           @select="handleFilterMemberMessages(interactiveMember)"
         >
           <AppIcon name="search" />{{ t("sidebar.filterMessages") }}
         </DropdownMenuItem>
-        <DropdownMenuItem
-          v-for="action in secondaryRowActions"
-          :key="action.key"
-          class="room-menu-action"
-          :class="{ 'room-menu-danger': action.tone === 'destructive' }"
-          :disabled="action.disabled"
-          @select="action.onClick"
-        >
-          <AppSpinner v-if="action.loading" />
-          <AppIcon v-else :name="action.icon" />
-          <span>{{ action.label }}</span>
-        </DropdownMenuItem>
+        <template v-if="!directMode">
+          <DropdownMenuItem
+            v-for="action in secondaryRowActions"
+            :key="action.key"
+            class="room-menu-action"
+            :class="{ 'room-menu-danger': action.tone === 'destructive' }"
+            :disabled="action.disabled"
+            @select="action.onClick"
+          >
+            <AppSpinner v-if="action.loading" />
+            <AppIcon v-else :name="action.icon" />
+            <span>{{ action.label }}</span>
+          </DropdownMenuItem>
+        </template>
       </DropdownMenuContent>
     </DropdownMenuPortal>
   </DropdownMenuRoot>
@@ -152,6 +160,7 @@
     type MemberRowActionKey,
   } from "@/domains/room/memberSidebarAction";
   import { onContextMenuOpen } from "@/services/contextMenu";
+  import { canOpenMemberActivity } from "@/services/memberTerminal";
   import type { AgentRuntime, Member } from "@/services/roomApi";
 
   defineOptions({ inheritAttrs: false });
@@ -166,6 +175,8 @@
       appearance?: "default" | "author" | "text";
       showExternalBadge?: boolean;
       readonly?: boolean;
+      directMode?: boolean;
+      showFilterMessages?: boolean;
       busy?: boolean;
       interruptingMemberIds?: readonly string[];
       resumingMemberIds?: readonly string[];
@@ -178,6 +189,8 @@
       appearance: "default",
       showExternalBadge: true,
       readonly: false,
+      directMode: false,
+      showFilterMessages: true,
       busy: false,
       interruptingMemberIds: () => [],
       resumingMemberIds: () => [],
@@ -207,6 +220,9 @@
   const interactiveMember = computed(() => {
     const candidate = props.actionMember;
     if (props.readonly || !candidate || candidate.kind !== "agent" || candidate.deletedAt) {
+      return undefined;
+    }
+    if (props.directMode && !props.showFilterMessages && !canOpenMemberActivity(candidate)) {
       return undefined;
     }
     return candidate;

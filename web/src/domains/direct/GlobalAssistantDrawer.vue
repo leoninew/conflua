@@ -204,6 +204,7 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import { channelDisplayName } from "@/domains/channel/channelDisplay";
   import {
     assistantContextScopeKey,
     nextAssistantChatName,
@@ -269,10 +270,7 @@
   );
 
   function formatChannelLabel(channel: Pick<Channel, "name" | "isDefault">): string {
-    if (channel.isDefault && channel.name.trim().toLowerCase() === "default") {
-      return t("assistant.defaultChatName");
-    }
-    return channel.name;
+    return channelDisplayName(channel, t);
   }
 
   const currentChannelDisplayName = computed(() =>

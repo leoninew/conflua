@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, effectScope, h, ref, type SetupContext } from "vue";
+import { createSSRApp, effectScope, h, ref, type Component, type SetupContext } from "vue";
 import { renderToString } from "vue/server-renderer";
 
 vi.mock("reka-ui", async (importOriginal) => {
@@ -47,9 +47,11 @@ vi.mock("reka-ui", async (importOriginal) => {
 });
 
 import ChannelBar from "@/domains/channel/ChannelBar.vue";
+import MemberActionMenuButton from "@/domains/room/MemberActionMenuButton.vue";
 import MessageDetails from "@/domains/room/MessageDetails.vue";
 import MessageRow from "@/domains/room/MessageRow.vue";
 import MessageTimeline from "@/domains/room/MessageTimeline.vue";
+import { buildMessageContextMenuItems } from "@/domains/room/messageContextMenu";
 import RoomConversationHeader from "@/domains/room/RoomConversationHeader.vue";
 import type { RoomMainTab } from "@/domains/room/useRoomPanel";
 import { useRoomWorkbenchShortcuts } from "@/domains/room/useRoomWorkbenchShortcuts";
@@ -488,5 +490,255 @@ describe("direct room UI trimming and zero regression", () => {
     emptyStreamingApp.use(i18n);
     const emptyStreamingHtml = await renderToString(emptyStreamingApp);
     expect(emptyStreamingHtml).toContain('data-testid="empty-streaming-marker"');
+  });
+
+  it("restricts MemberActionMenuButton in directMode to safe read-only actions and keeps regular rooms unchanged", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const i18n = createAppI18n("en");
+
+    // Wrap MemberActionMenuButton to trigger its real openLazyMenu() before SSR template render
+    const OpenedMenu = {
+      ...MemberActionMenuButton,
+      setup(props: Record<string, unknown>, ctx: SetupContext) {
+        const setupFn = (
+          MemberActionMenuButton as unknown as {
+            setup: (p: Record<string, unknown>, c: SetupContext) => Record<string, unknown>;
+          }
+        ).setup;
+        const result = setupFn(props, ctx);
+        (result.openLazyMenu as () => void)();
+        return result;
+      },
+    } as unknown as Component;
+
+    async function renderOpenedMenuHtml(directMode: boolean): Promise<string> {
+      const app = createSSRApp({
+        render: () =>
+          h(OpenedMenu, {
+            member: baseMember,
+            actionMember: baseMember,
+            appearance: "author",
+            directMode,
+            showFilterMessages: true,
+          }),
+      });
+      app.use(pinia);
+      app.use(i18n);
+      return renderToString(app);
+    }
+
+    const directMenuHtml = await renderOpenedMenuHtml(true);
+    expect(directMenuHtml).toContain(i18n.global.t("terminal.open"));
+    expect(directMenuHtml).toContain(i18n.global.t("sidebar.filterMessages"));
+    expect(directMenuHtml).not.toContain(i18n.global.t("timeline.view"));
+    expect(directMenuHtml).not.toContain(i18n.global.t("sidebar.sendMessage"));
+    expect(directMenuHtml).not.toContain(i18n.global.t("sidebar.switchToExternal"));
+    expect(directMenuHtml).not.toContain(i18n.global.t("common.edit"));
+    expect(directMenuHtml).not.toContain(i18n.global.t("sidebar.closeSession"));
+    expect(directMenuHtml).not.toContain(i18n.global.t("common.delete"));
+
+    // Regular project keeps full member management menu items
+    const regularMenuHtml = await renderOpenedMenuHtml(false);
+    expect(regularMenuHtml).toContain(i18n.global.t("timeline.view"));
+    expect(regularMenuHtml).toContain(i18n.global.t("sidebar.sendMessage"));
+    expect(regularMenuHtml).toContain(i18n.global.t("sidebar.switchToExternal"));
+    expect(regularMenuHtml).toContain(i18n.global.t("common.edit"));
+    expect(regularMenuHtml).toContain(i18n.global.t("sidebar.closeSession"));
+    expect(regularMenuHtml).toContain(i18n.global.t("common.delete"));
+
+    // Without filter action and without session, directMode button must be disabled
+    const noSessionMember: Member = { ...baseMember, sessionId: null };
+    const disabledApp = createSSRApp({
+      render: () =>
+        h(MemberActionMenuButton, {
+          member: noSessionMember,
+          actionMember: noSessionMember,
+          appearance: "author",
+          directMode: true,
+          showFilterMessages: false,
+        }),
+    });
+    disabledApp.use(pinia);
+    disabledApp.use(i18n);
+    const disabledHtml = await renderToString(disabledApp);
+    expect(disabledHtml).toContain("disabled");
+
+    // Right-click member context menu in directMode keeps only safe read-only entries
+    const directCtxItems = buildMessageContextMenuItems({
+      hit: { kind: "member", memberId: baseMember.id },
+      message: baseMessage,
+      isOptimistic: false,
+      readonly: false,
+      directMode: true,
+      showDirectFilterAction: true,
+      busy: false,
+      speechSupported: false,
+      isSpeaking: false,
+      showCollapseToggle: false,
+      isCollapsed: false,
+      canOpenLocalActions: false,
+      targetMember: baseMember,
+      t: (key) => i18n.global.t(key),
+      callbacks: {
+        copySelection: vi.fn(),
+        copyCode: vi.fn(),
+        copyPath: vi.fn(),
+        copyUrl: vi.fn(),
+        copyImageUrl: vi.fn(),
+        openWorkspaceFile: vi.fn(),
+        openWorkspaceFileExternal: vi.fn(),
+        openExternalLink: vi.fn(),
+        viewFullImage: vi.fn(),
+        downloadImage: vi.fn(),
+        reply: vi.fn(),
+        copyMessage: vi.fn(),
+        toggleSpeak: vi.fn(),
+        viewDetails: vi.fn(),
+        copyLink: vi.fn(),
+        exportMessage: vi.fn(),
+        toggleCollapse: vi.fn(),
+        deleteMessage: vi.fn(),
+        onMemberAction: vi.fn(),
+      },
+    });
+    const directCtxIds = directCtxItems.map((item) => item.id);
+    expect(directCtxIds).toEqual(["activity", "filterMessages"]);
+  });
+
+  it("renders MessageDetails sender as plain display in directMode and hides stale sender on system_notice", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const i18n = createAppI18n("en");
+
+    // Normal direct chat message: sender is plain text identity, NOT a clickable Select member button
+    const directDetailApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          roomId: "direct-1",
+          channelId: "ch-1",
+          detailsTab: "details",
+          directMode: true,
+          readonly: false,
+          message: baseMessage,
+          members: [baseMember],
+          sessions: [],
+        }),
+    });
+    directDetailApp.use(pinia);
+    directDetailApp.use(i18n);
+    const directDetailHtml = await renderToString(directDetailApp);
+    expect(directDetailHtml).not.toContain('aria-label="Select member: Claude"');
+    expect(directDetailHtml).toContain("Claude");
+
+    // Regular project keeps clickable MemberRecipientButton
+    const regularDetailApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          roomId: "room-1",
+          channelId: "ch-1",
+          detailsTab: "details",
+          directMode: false,
+          readonly: false,
+          message: baseMessage,
+          members: [baseMember],
+          sessions: [],
+        }),
+    });
+    regularDetailApp.use(pinia);
+    regularDetailApp.use(i18n);
+    const regularDetailHtml = await renderToString(regularDetailApp);
+    expect(regularDetailHtml).toContain('aria-label="Select member: Claude"');
+
+    // system_notice message must NOT display stale FK senderName ("Antigravity")
+    const noticeMessage: RoomMessage = {
+      ...baseMessage,
+      id: "notice-3",
+      seq: 3,
+      senderName: "Antigravity",
+      messageKind: "system_notice",
+      content: "Switched to Codex",
+      directMeta: {
+        noticeKind: "agent_switched",
+        runtime: "codex",
+        model: "group/ds",
+      },
+    };
+    const noticeDetailApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          roomId: "direct-1",
+          channelId: "ch-1",
+          detailsTab: "details",
+          directMode: true,
+          readonly: false,
+          message: noticeMessage,
+          members: [baseMember],
+          sessions: [],
+        }),
+    });
+    noticeDetailApp.use(pinia);
+    noticeDetailApp.use(i18n);
+    const noticeDetailHtml = await renderToString(noticeDetailApp);
+    expect(noticeDetailHtml).toContain("System notice");
+    expect(noticeDetailHtml).toContain("Switched to Codex (group/ds)");
+    expect(noticeDetailHtml).not.toContain("Antigravity");
+    expect(noticeDetailHtml).not.toContain('aria-label="Select member:');
+  });
+
+  it("renders runtime brand icon and localized human User label in directMode even when members is empty", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const i18nEn = createAppI18n("en");
+
+    const standaloneMessages: RoomMessage[] = [
+      {
+        ...baseMessage,
+        id: "u-1",
+        seq: 1,
+        senderId: "human-1",
+        senderName: "用户",
+        content: "Hi",
+        directMeta: null,
+      },
+      {
+        ...baseMessage,
+        id: "a-1",
+        seq: 2,
+        senderId: "agent-ag",
+        senderName: "Antigravity",
+        content: "Hello!",
+        directMeta: {
+          runtime: "antigravity",
+          model: "gemini-3",
+          turnId: "t-ag",
+        },
+      },
+    ];
+
+    const app = createSSRApp({
+      render: () =>
+        h(MessageTimeline, {
+          directMode: true,
+          messages: standaloneMessages,
+          members: [],
+          sessions: [],
+          loading: false,
+          unavailable: false,
+          hasMore: false,
+          hasNewer: false,
+          loadingOlder: false,
+        }),
+    });
+    app.use(pinia);
+    app.use(i18nEn);
+    const html = await renderToString(app);
+    // Human message shows localized "User" (not raw Chinese "用户") and lucide user-round icon
+    expect(html).toContain(">User<");
+    expect(html).not.toContain(">用户<");
+    expect(html).toContain("lucide-user-round");
+    // Agent message renders Antigravity brand icon SVG (not generic lucide-bot) even with empty members
+    expect(html).toContain("M19.94 20.59c1.09.82");
+    expect(html).not.toContain("lucide-bot");
   });
 });

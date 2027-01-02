@@ -277,6 +277,8 @@ export interface BuildMessageContextMenuItemsParams {
   message: RoomMessage;
   isOptimistic: boolean;
   readonly: boolean;
+  directMode?: boolean;
+  showDirectFilterAction?: boolean;
   busy: boolean;
   speechSupported: boolean;
   isSpeaking: boolean;
@@ -339,7 +341,18 @@ export function buildMessageContextMenuItems(
         ...params.memberActionOptions,
         readonly,
       });
-      return buildSidebarContextMenuItems(entries, t, (key) =>
+      const filteredEntries = params.directMode
+        ? entries.filter(
+            (entry) =>
+              entry.kind !== "separator" &&
+              (entry.key === "activity" ||
+                (entry.key === "filterMessages" && params.showDirectFilterAction !== false)),
+          )
+        : entries;
+      if (filteredEntries.length === 0) {
+        return [];
+      }
+      return buildSidebarContextMenuItems(filteredEntries, t, (key) =>
         callbacks.onMemberAction(key, targetMember),
       );
     }

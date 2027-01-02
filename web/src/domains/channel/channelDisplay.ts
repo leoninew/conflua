@@ -7,6 +7,14 @@ export function isWorktreeChannel(channel?: Pick<Channel, "workspaceKind"> | nul
   return channel?.workspaceKind === "worktree";
 }
 
+/** Returns the localized display name for a channel (using `channel.default` for default channels). */
+export function channelDisplayName(
+  channel: Pick<Channel, "name" | "isDefault">,
+  t: (key: string) => string,
+): string {
+  return channel.isDefault ? t("channel.default") : channel.name;
+}
+
 /** Returns the icon name representing a channel in sidebar and detail views. */
 export function channelIconName(channel?: Pick<Channel, "workspaceKind"> | null): ChannelIconName {
   return isWorktreeChannel(channel) ? "git-branch" : "chat";

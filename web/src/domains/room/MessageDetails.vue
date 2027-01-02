@@ -631,7 +631,7 @@
         </section>
       </template>
       <template v-else-if="message">
-        <section v-if="sender" class="message-detail-section">
+        <section v-if="sender || isSystemNotice" class="message-detail-section">
           <div class="detail-section-header">
             <h3>{{ t("queue.message") }}</h3>
             <DropdownMenuRoot :modal="false">
@@ -677,16 +677,30 @@
           <dl class="detail-message-meta">
             <dt>{{ t("details.sequence") }}</dt>
             <dd>#{{ message.seq }}</dd>
-            <dt>{{ t("details.sender") }}</dt>
-            <dd>
-              <MemberRecipientButton
-                :member="sender"
-                :session-name="sessionName(sender)"
-                :runtime="sessionRuntime(sender)"
-                :disabled="busy"
-                @select="$emit('selectMember', $event)"
-              />
-            </dd>
+            <template v-if="isSystemNotice">
+              <dt>{{ t("details.systemNotice") }}</dt>
+              <dd>{{ systemNoticeText }}</dd>
+            </template>
+            <template v-else-if="sender">
+              <dt>{{ t("details.sender") }}</dt>
+              <dd>
+                <MemberIdentity
+                  v-if="directMode"
+                  :member="sender"
+                  :session-name="sessionName(sender)"
+                  :runtime="sessionRuntime(sender)"
+                  :show-external-badge="false"
+                />
+                <MemberRecipientButton
+                  v-else
+                  :member="sender"
+                  :session-name="sessionName(sender)"
+                  :runtime="sessionRuntime(sender)"
+                  :disabled="busy"
+                  @select="$emit('selectMember', $event)"
+                />
+              </dd>
+            </template>
             <template v-if="sourceChannel">
               <dt>{{ t("details.sourceChannel") }}</dt>
               <dd>
@@ -761,6 +775,8 @@
   import { computed, onBeforeUnmount, onMounted, ref, useId } from "vue";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import { formatDirectSwitchNotice } from "@/domains/direct/directModelSelection";
+  import MemberIdentity from "@/domains/room/MemberIdentity.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import {
@@ -1233,14 +1249,26 @@
     effectiveDetailsTab.value === "queue" ? t("queue.title") : detailLabel.value,
   );
 
+  const isSystemNotice = computed(() => props.message?.messageKind === "system_notice");
+  const systemNoticeText = computed(() => {
+    const message = props.message;
+    if (!message || !isSystemNotice.value) {
+      return "";
+    }
+    return formatDirectSwitchNotice(message.directMeta, message.content, t);
+  });
+
   const sender = computed(() => {
     const message = props.message;
-    return message
-      ? (props.members.find((member) => member.id === message.senderId) ?? {
-          id: message.senderId,
-          name: message.senderName || message.senderId,
-        })
-      : undefined;
+    if (!message || isSystemNotice.value) {
+      return undefined;
+    }
+    return (
+      props.members.find((member) => member.id === message.senderId) ?? {
+        id: message.senderId,
+        name: message.senderName || message.senderId,
+      }
+    );
   });
 
   const sourceChannel = computed(() => {

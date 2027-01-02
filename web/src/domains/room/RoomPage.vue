@@ -380,6 +380,7 @@
             @open-workspace-file="handleOpenWorkspaceFile"
             @open-workspace-file-external="handleOpenWorkspaceFileExternal"
             @open-activity="handleDirectOpenActivity"
+            @filter-member-messages="filterMemberMessages"
             @select="selectTimelineMessage"
             @open-message-details="viewTimelineMessageDetails"
             @copy-link="interactions.copyMessageLink"

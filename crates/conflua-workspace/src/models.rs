@@ -110,6 +110,33 @@ fn safe_identity(raw: &str) -> String {
     }
 }
 
+fn canonical_identity(raw: &str) -> Option<String> {
+    let canonical = std::fs::canonicalize(raw).ok()?;
+    let identity = safe_identity(&canonical.to_string_lossy());
+    if identity.is_empty() {
+        None
+    } else {
+        Some(identity)
+    }
+}
+
+fn register_root_identities(seen: &mut HashSet<String>, raw: &str) -> Option<String> {
+    let lexical = safe_identity(raw);
+    let canonical = canonical_identity(raw).filter(|canon| canon != &lexical);
+    if seen.contains(&lexical)
+        || canonical
+            .as_ref()
+            .is_some_and(|canon| seen.contains(canon.as_str()))
+    {
+        return None;
+    }
+    seen.insert(lexical.clone());
+    if let Some(canon) = canonical {
+        seen.insert(canon);
+    }
+    Some(lexical)
+}
+
 fn path_label(normalized_path: &str, fallback: &str) -> String {
     normalized_path
         .rsplit('/')
@@ -226,7 +253,6 @@ pub fn build_workspace_roots(
     git_worktrees: &[GitWorktreeInfo],
 ) -> Vec<WorkspaceRoot> {
     let main_path = safe_normalize_path(room_workspace_path);
-    let main_identity = safe_identity(room_workspace_path);
     let mut roots = vec![WorkspaceRoot {
         root_id: "main".to_string(),
         kind: WorkspaceRootKind::Main,
@@ -238,15 +264,14 @@ pub fn build_workspace_roots(
         is_git_repo: false,
     }];
     let mut seen_identities = HashSet::new();
-    seen_identities.insert(main_identity);
+    let _ = register_root_identities(&mut seen_identities, room_workspace_path);
 
     for channel in channels {
         if channel.status != "active" {
             continue;
         }
         let working_path = safe_normalize_path(&channel.working_path);
-        let identity = safe_identity(&channel.working_path);
-        if !seen_identities.insert(identity) {
+        if register_root_identities(&mut seen_identities, &channel.working_path).is_none() {
             continue;
         }
         let trimmed_name = channel.name.trim();
@@ -272,10 +297,9 @@ pub fn build_workspace_roots(
             continue;
         }
         let wt_path = safe_normalize_path(&worktree.path);
-        let identity = safe_identity(&worktree.path);
-        if !seen_identities.insert(identity.clone()) {
+        let Some(identity) = register_root_identities(&mut seen_identities, &worktree.path) else {
             continue;
-        }
+        };
         roots.push(WorkspaceRoot {
             root_id: format!("worktree:{}", sha256_hex_12(identity.as_bytes())),
             kind: WorkspaceRootKind::Worktree,
@@ -363,5 +387,56 @@ mod tests {
         assert_eq!(roots[1].root_id, "channel:ch1");
         assert_eq!(roots[2].path, "C:/Repo-other");
         assert_eq!(roots[2].root_id, make_git_worktree_root_id("c:/repo-other"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_workspace_roots_deduplicates_symlink_and_canonical_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_main = dir.path().join("real-repo");
+        let real_wt = dir.path().join("real-wt");
+        let extra_wt = dir.path().join("extra-wt");
+        std::fs::create_dir_all(&real_main).unwrap();
+        std::fs::create_dir_all(&real_wt).unwrap();
+        std::fs::create_dir_all(&extra_wt).unwrap();
+
+        let link_main = dir.path().join("link-repo");
+        let link_wt = dir.path().join("link-wt");
+        std::os::unix::fs::symlink(&real_main, &link_main).unwrap();
+        std::os::unix::fs::symlink(&real_wt, &link_wt).unwrap();
+
+        let canon_main = std::fs::canonicalize(&real_main).unwrap();
+        let canon_wt = std::fs::canonicalize(&real_wt).unwrap();
+        let canon_extra = std::fs::canonicalize(&extra_wt).unwrap();
+
+        let roots = build_workspace_roots(
+            &link_main.to_string_lossy(),
+            &[WorkspaceChannelRef {
+                id: "ch1".into(),
+                name: "feat".into(),
+                status: "active".into(),
+                working_path: link_wt.to_string_lossy().into_owned(),
+                branch: Some("conflua/feat".into()),
+            }],
+            &[
+                GitWorktreeInfo {
+                    path: canon_main.to_string_lossy().into_owned(),
+                    branch: Some("main".into()),
+                },
+                GitWorktreeInfo {
+                    path: canon_wt.to_string_lossy().into_owned(),
+                    branch: Some("conflua/feat".into()),
+                },
+                GitWorktreeInfo {
+                    path: canon_extra.to_string_lossy().into_owned(),
+                    branch: Some("extra".into()),
+                },
+            ],
+        );
+
+        assert_eq!(roots.len(), 3);
+        assert_eq!(roots[0].root_id, "main");
+        assert_eq!(roots[1].root_id, "channel:ch1");
+        assert_eq!(roots[2].branch.as_deref(), Some("extra"));
     }
 }
