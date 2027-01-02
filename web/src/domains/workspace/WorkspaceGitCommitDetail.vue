@@ -15,9 +15,18 @@
           :key="refItem.fullName"
           class="ws-gg-detail-ref"
           :class="refBadgeClass(refItem)"
-          :title="refItem.fullName"
+          :title="formatRefBadgeTitle(refItem)"
         >
-          {{ refItem.name }}
+          <span class="ws-gg-detail-ref-name">{{ refItem.name }}</span>
+          <span
+            v-if="hasOtherWorktreeCheckout(refItem)"
+            class="ws-gg-worktree-badge"
+            :title="formatWorktreeTooltip(refItem.checkedOutWorktree!)"
+            data-testid="ws-gg-worktree-badge"
+          >
+            <FolderGit2 :size="10" aria-hidden="true" />
+            <span>{{ formatWorktreeLabel(refItem.checkedOutWorktree!) }}</span>
+          </span>
         </span>
       </div>
 
@@ -43,6 +52,18 @@
           <span class="ws-gg-detail-mono">{{ displayShortSha }}</span>
           <Check v-if="copiedSha === displaySha" :size="11" aria-hidden="true" />
           <Copy v-else :size="11" aria-hidden="true" />
+        </button>
+
+        <button
+          v-if="canQuoteToChat && displayShortSha"
+          type="button"
+          class="ws-gg-detail-icon-btn"
+          :title="t('workspace.gitGraph.quoteCommitTooltip')"
+          :aria-label="t('workspace.gitGraph.quoteCommitTooltip')"
+          data-testid="ws-git-detail-quote-commit"
+          @click="onQuoteCommit"
+        >
+          <MessageSquareQuote :size="13" aria-hidden="true" />
         </button>
 
         <button
@@ -213,10 +234,21 @@
 </template>
 
 <script setup lang="ts">
-  import { AlertCircle, Check, Columns2, Copy, LoaderCircle, Rows2, X } from "@lucide/vue";
+  import {
+    AlertCircle,
+    Check,
+    Columns2,
+    Copy,
+    FolderGit2,
+    LoaderCircle,
+    MessageSquareQuote,
+    Rows2,
+    X,
+  } from "@lucide/vue";
   import { computed, getCurrentScope, onScopeDispose, ref } from "vue";
 
   import type {
+    WorkspaceGitCheckedOutWorktree,
     WorkspaceGitCommit,
     WorkspaceGitCommitDetailResponse,
     WorkspaceGitCommitFile,
@@ -225,6 +257,7 @@
   import { copyText } from "@/utils/clipboard";
   import { formatDateTime } from "@/utils/time";
   import type { GitChangedFileLike } from "./gitFileTree";
+  import { formatWorkspaceCommitReference } from "./workspaceContextMenu";
   import WorkspaceGitChangedFiles from "./WorkspaceGitChangedFiles.vue";
   import { useWorkspaceText } from "./workspaceI18n";
 
@@ -239,6 +272,7 @@
       parentOutOfViewHint?: boolean;
       layout?: "bottom" | "right";
       showLayoutToggle?: boolean;
+      canQuoteToChat?: boolean;
     }>(),
     {
       selectedCommitSummary: null,
@@ -246,6 +280,7 @@
       parentOutOfViewHint: false,
       layout: "bottom",
       showLayoutToggle: true,
+      canQuoteToChat: false,
     },
   );
 
@@ -259,6 +294,7 @@
     (e: "open-commit-file", file: WorkspaceGitCommitFile): void;
     (e: "open-working-file", file: WorkspaceGitCommitFile): void;
     (e: "view-file-history", file: WorkspaceGitCommitFile): void;
+    (e: "quote-commit", text: string): void;
   }>();
 
   const t = useWorkspaceText();
@@ -295,13 +331,57 @@
     );
   });
 
+  function hasOtherWorktreeCheckout(item: WorkspaceGitCommitRef): boolean {
+    return Boolean(
+      item.kind === "local" && item.checkedOutWorktree && !item.checkedOutWorktree.isCurrentRoot,
+    );
+  }
+
+  function formatWorktreeLabel(wt: WorkspaceGitCheckedOutWorktree): string {
+    if (wt.isMain) {
+      return t("workspace.gitGraph.worktreeMainShort");
+    }
+    return wt.channelName?.trim() || wt.label;
+  }
+
+  function formatWorktreeTooltip(wt: WorkspaceGitCheckedOutWorktree): string {
+    if (wt.isMain) {
+      return t("workspace.gitGraph.worktreeTooltipMain", { label: wt.label });
+    }
+    if (wt.channelName?.trim()) {
+      return t("workspace.gitGraph.worktreeTooltipChannel", { channel: wt.channelName.trim() });
+    }
+    return t("workspace.gitGraph.worktreeTooltipExternal", { label: wt.label });
+  }
+
+  function formatRefBadgeTitle(item: WorkspaceGitCommitRef): string {
+    if (hasOtherWorktreeCheckout(item)) {
+      return `${item.fullName} · ${formatWorktreeTooltip(item.checkedOutWorktree!)}`;
+    }
+    return item.fullName;
+  }
+
   function refBadgeClass(item: WorkspaceGitCommitRef): Record<string, boolean> {
     return {
       "is-local": item.kind === "local",
       "is-remote": item.kind === "remote",
       "is-tag": item.kind === "tag",
       "is-head": item.isHead,
+      "has-worktree": hasOtherWorktreeCheckout(item),
     };
+  }
+
+  function onQuoteCommit(): void {
+    if (!props.canQuoteToChat || !displayShortSha.value) {
+      return;
+    }
+    const text = formatWorkspaceCommitReference({
+      shortSha: displayShortSha.value,
+      subject: props.detail?.subject ?? props.selectedCommitSummary?.subject ?? "",
+    });
+    if (text) {
+      emit("quote-commit", text);
+    }
   }
 
   function formatPerson(name: string, email: string): string {
@@ -415,6 +495,9 @@
   }
 
   .ws-gg-detail-ref {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     flex-shrink: 0;
     max-width: 140px;
     padding: 1px 6px;
@@ -424,6 +507,35 @@
     line-height: 1.3;
     font-weight: 500;
     white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .ws-gg-detail-ref.has-worktree {
+    max-width: 240px;
+  }
+
+  .ws-gg-detail-ref-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ws-gg-worktree-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+    max-width: 96px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: hsl(var(--background) / 0.72);
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-micro);
+    line-height: 1.25;
+    font-weight: 500;
+    overflow: hidden;
+  }
+
+  .ws-gg-worktree-badge > span {
     overflow: hidden;
     text-overflow: ellipsis;
   }

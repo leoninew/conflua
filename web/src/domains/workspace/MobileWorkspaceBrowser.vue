@@ -29,8 +29,8 @@
         <button
           type="button"
           class="icon-button mwb-icon-btn"
-          :class="{ 'is-active': searchExpanded && !isChangesMode }"
-          :aria-pressed="searchExpanded && !isChangesMode"
+          :class="{ 'is-active': searchExpanded && isFilesMode }"
+          :aria-pressed="searchExpanded && isFilesMode"
           :title="searchToggleLabel"
           :aria-label="searchToggleLabel"
           data-testid="mobile-ws-search-toggle"
@@ -55,6 +55,19 @@
         <button
           type="button"
           class="icon-button mwb-icon-btn"
+          :class="{ 'is-active': isHistoryMode }"
+          :aria-pressed="isHistoryMode"
+          :title="historyToggleLabel"
+          :aria-label="historyToggleLabel"
+          data-testid="mobile-ws-history-toggle"
+          @click="toggleHistoryMode"
+        >
+          <History :size="16" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          class="icon-button mwb-icon-btn"
           :disabled="isRefreshing"
           :title="t('workspace.sidebar.refresh')"
           :aria-label="t('workspace.sidebar.refresh')"
@@ -71,7 +84,7 @@
     </header>
 
     <div
-      v-if="searchExpanded && !isChangesMode"
+      v-if="searchExpanded && isFilesMode"
       class="mwb-search-bar"
       data-testid="mobile-ws-search-bar"
     >
@@ -101,7 +114,7 @@
     </div>
 
     <div
-      v-if="!isChangesMode && !isShowingSearchResults && activeRoot && currentDirPath"
+      v-if="isFilesMode && !isShowingSearchResults && activeRoot && currentDirPath"
       class="mwb-breadcrumb"
       data-testid="mobile-ws-breadcrumb"
     >
@@ -170,7 +183,17 @@
         <span>{{ pullRefreshLabel }}</span>
       </div>
 
-      <template v-if="isChangesMode">
+      <template v-if="isHistoryMode">
+        <MobileGitGraphList
+          ref="mobileGitGraphRef"
+          :workspace="workspace"
+          :root-id="effectiveRootId"
+          :active="active"
+          @open-commit-diff="emit('open-commit-diff', $event)"
+        />
+      </template>
+
+      <template v-else-if="isChangesMode">
         <div
           v-if="workspace.changesLoading.value && workspace.rootChanges.value.length === 0"
           class="mwb-state"
@@ -509,6 +532,7 @@
     Folder,
     FolderGit2,
     GitBranch,
+    History,
     LoaderCircle,
     RefreshCw,
     Search,
@@ -520,6 +544,7 @@
   import { usePullToRefresh } from "@/composables/usePullToRefresh";
   import { useBackHandler } from "@/services/mobileBack";
   import type { WorkspaceRootChanges } from "@/services/workspaceFilesApi";
+  import MobileGitGraphList, { type MobileOpenCommitDiffPayload } from "./MobileGitGraphList.vue";
   import type { WorkspaceMultiRootStore } from "./useWorkspaceMultiRoot";
   import { useWorkspaceText } from "./workspaceI18n";
   import {
@@ -582,16 +607,19 @@
   const emit = defineEmits<{
     (e: "open-file", payload: { rootId: string; path: string }): void;
     (e: "open-diff", payload: { rootId: string; path: string }): void;
+    (e: "open-commit-diff", payload: MobileOpenCommitDiffPayload): void;
   }>();
 
   const t = useWorkspaceText();
 
   const scrollRef = ref<HTMLElement | null>(null);
   const searchInputRef = ref<HTMLInputElement | null>(null);
+  const mobileGitGraphRef = ref<InstanceType<typeof MobileGitGraphList> | null>(null);
 
   const manualRootId = ref<string | null>(null);
   const currentDirPath = ref("");
   const rootSheetOpen = ref(false);
+  const mobileHistoryMode = ref(false);
   const searchExpanded = ref(false);
   const localSearchQuery = ref("");
   const pullRefreshing = ref(false);
@@ -599,7 +627,11 @@
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
   const hasMultipleRoots = computed(() => props.workspace.roots.value.length > 1);
-  const isChangesMode = computed(() => props.workspace.sidebarMode.value === "changes");
+  const isHistoryMode = computed(() => mobileHistoryMode.value);
+  const isChangesMode = computed(
+    () => !mobileHistoryMode.value && props.workspace.sidebarMode.value === "changes",
+  );
+  const isFilesMode = computed(() => !isHistoryMode.value && !isChangesMode.value);
 
   const effectiveRootId = computed(() => {
     const roots = props.workspace.roots.value;
@@ -626,17 +658,21 @@
   const activeRootBranch = computed(() => activeRoot.value?.branch ?? "");
 
   const isShowingSearchResults = computed(
-    () => !isChangesMode.value && searchExpanded.value && localSearchQuery.value.trim().length > 0,
+    () => isFilesMode.value && searchExpanded.value && localSearchQuery.value.trim().length > 0,
   );
 
   const searchToggleLabel = computed(() =>
-    searchExpanded.value && !isChangesMode.value
+    searchExpanded.value && isFilesMode.value
       ? t("workspace.mobile.closeSearch")
       : t("workspace.mobile.openSearch"),
   );
 
   const changesToggleLabel = computed(() =>
     isChangesMode.value ? t("workspace.sidebar.toggleFiles") : t("workspace.sidebar.toggleChanges"),
+  );
+
+  const historyToggleLabel = computed(() =>
+    isHistoryMode.value ? t("workspace.sidebar.toggleFiles") : t("workspace.mobile.toggleHistory"),
   );
 
   const currentDirNode = computed(() => {
@@ -672,6 +708,9 @@
   });
 
   const isBodyLoading = computed(() => {
+    if (isHistoryMode.value) {
+      return Boolean(mobileGitGraphRef.value?.isInitialLoading);
+    }
     if (isChangesMode.value) {
       return props.workspace.changesLoading.value && props.workspace.rootChanges.value.length === 0;
     }
@@ -687,6 +726,9 @@
   const isRefreshing = computed(() => {
     if (manualRefreshCount.value > 0 || pullRefreshing.value) {
       return true;
+    }
+    if (isHistoryMode.value) {
+      return Boolean(mobileGitGraphRef.value?.isRefreshing) || props.workspace.rootsLoading.value;
     }
     if (isChangesMode.value) {
       return props.workspace.changesLoading.value || props.workspace.rootsLoading.value;
@@ -813,7 +855,10 @@
   }
 
   async function openSearch(): Promise<void> {
-    if (isChangesMode.value) {
+    if (mobileHistoryMode.value) {
+      mobileHistoryMode.value = false;
+    }
+    if (props.workspace.sidebarMode.value === "changes") {
       props.workspace.setSidebarMode("files");
     }
     searchExpanded.value = true;
@@ -823,7 +868,10 @@
 
   function showSearchResults(query: string): void {
     clearSearchTimer();
-    if (isChangesMode.value) {
+    if (mobileHistoryMode.value) {
+      mobileHistoryMode.value = false;
+    }
+    if (props.workspace.sidebarMode.value === "changes") {
       props.workspace.setSidebarMode("files");
     }
     searchExpanded.value = true;
@@ -831,7 +879,7 @@
   }
 
   function toggleSearch(): void {
-    if (searchExpanded.value && !isChangesMode.value) {
+    if (searchExpanded.value && isFilesMode.value) {
       closeSearch();
       return;
     }
@@ -839,6 +887,13 @@
   }
 
   function toggleChangesMode(): void {
+    if (mobileHistoryMode.value) {
+      mobileHistoryMode.value = false;
+      closeSearch();
+      props.workspace.setSidebarMode("changes");
+      scrollToTop();
+      return;
+    }
     if (isChangesMode.value) {
       props.workspace.setSidebarMode("files");
       ensureCurrentDirLoaded();
@@ -848,11 +903,26 @@
     props.workspace.setSidebarMode("changes");
   }
 
+  function toggleHistoryMode(): void {
+    if (mobileHistoryMode.value) {
+      mobileHistoryMode.value = false;
+      if (props.workspace.sidebarMode.value !== "files") {
+        props.workspace.setSidebarMode("files");
+      }
+      scrollToTop();
+      ensureCurrentDirLoaded();
+      return;
+    }
+    closeSearch();
+    mobileHistoryMode.value = true;
+    scrollToTop();
+  }
+
   function ensureCurrentDirLoaded(force = false): void {
     if (
       !props.active ||
       !props.workspace.roomId.value ||
-      isChangesMode.value ||
+      !isFilesMode.value ||
       !effectiveRootId.value
     ) {
       return;
@@ -890,11 +960,11 @@
     manualRootId.value = rootId;
     currentDirPath.value = "";
     scrollToTop();
-    if (searchExpanded.value && localSearchQuery.value.trim()) {
+    if (searchExpanded.value && isFilesMode.value && localSearchQuery.value.trim()) {
       void props.workspace.runSearch(localSearchQuery.value.trim(), rootId);
       return;
     }
-    if (!isChangesMode.value && props.workspace.roomId.value) {
+    if (isFilesMode.value && props.workspace.roomId.value) {
       void props.workspace.loadDir(rootId, "", false);
     }
   }
@@ -905,6 +975,13 @@
     }
     manualRefreshCount.value += 1;
     try {
+      if (isHistoryMode.value) {
+        await Promise.all([
+          props.workspace.loadRoots(true),
+          mobileGitGraphRef.value?.refresh() ?? Promise.resolve(),
+        ]);
+        return;
+      }
       if (isChangesMode.value) {
         await Promise.all([props.workspace.loadRoots(true), props.workspace.loadChanges()]);
         return;
@@ -938,18 +1015,30 @@
     () =>
       props.active &&
       (rootSheetOpen.value ||
-        searchExpanded.value ||
-        (!isChangesMode.value && currentDirPath.value !== "")),
+        isHistoryMode.value ||
+        (isFilesMode.value && (searchExpanded.value || currentDirPath.value !== ""))),
     () => {
       if (rootSheetOpen.value) {
         rootSheetOpen.value = false;
+        return;
+      }
+      if (isHistoryMode.value) {
+        if (mobileGitGraphRef.value?.handleBack()) {
+          return;
+        }
+        mobileHistoryMode.value = false;
+        if (props.workspace.sidebarMode.value !== "files") {
+          props.workspace.setSidebarMode("files");
+        }
+        scrollToTop();
+        ensureCurrentDirLoaded();
         return;
       }
       if (searchExpanded.value) {
         closeSearch();
         return;
       }
-      if (!isChangesMode.value && currentDirPath.value !== "") {
+      if (isFilesMode.value && currentDirPath.value !== "") {
         goParentDir();
       }
     },
@@ -962,6 +1051,7 @@
       manualRootId.value = null;
       currentDirPath.value = "";
       rootSheetOpen.value = false;
+      mobileHistoryMode.value = false;
       searchExpanded.value = false;
       localSearchQuery.value = "";
     },
@@ -977,7 +1067,7 @@
   );
 
   watch(
-    () => [effectiveRootId.value, props.active, isChangesMode.value] as const,
+    () => [effectiveRootId.value, props.active, isFilesMode.value] as const,
     ([nextRoot], [prevRoot]) => {
       if (prevRoot && nextRoot !== prevRoot) {
         currentDirPath.value = "";
@@ -995,7 +1085,7 @@
       ) {
         void props.workspace.loadChanges();
       }
-    } else {
+    } else if (isFilesMode.value) {
       ensureCurrentDirLoaded(false);
     }
   });
@@ -1005,6 +1095,8 @@
   });
 
   defineExpose({
+    mobileHistoryMode,
+    mobileGitGraphRef,
     openSearch,
     showSearchResults,
     closeSearch,
@@ -1012,6 +1104,7 @@
     goParentDir,
     selectRoot,
     toggleChangesMode,
+    toggleHistoryMode,
     refreshCurrent,
   });
 </script>

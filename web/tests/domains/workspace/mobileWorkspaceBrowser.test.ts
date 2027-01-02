@@ -277,7 +277,7 @@ describe("MobileWorkspaceBrowser", () => {
     }
   });
 
-  it("renders single-line toolbar with exact icon order [Search, FileDiff, RefreshCw] and collapsed search bar", async () => {
+  it("renders single-line toolbar with exact icon order [Search, FileDiff, History, RefreshCw] and collapsed search bar", async () => {
     const store = createPopulatedStore();
     const app = createSSRApp({
       render: () => h(MobileWorkspaceBrowser, { workspace: store, active: false }),
@@ -293,10 +293,12 @@ describe("MobileWorkspaceBrowser", () => {
 
     const searchIndex = html.indexOf('data-testid="mobile-ws-search-toggle"');
     const diffIndex = html.indexOf('data-testid="mobile-ws-toggle-changes"');
+    const historyIndex = html.indexOf('data-testid="mobile-ws-history-toggle"');
     const refreshIndex = html.indexOf('data-testid="mobile-ws-refresh"');
     expect(searchIndex).toBeGreaterThan(-1);
     expect(diffIndex).toBeGreaterThan(searchIndex);
-    expect(refreshIndex).toBeGreaterThan(diffIndex);
+    expect(historyIndex).toBeGreaterThan(diffIndex);
+    expect(refreshIndex).toBeGreaterThan(historyIndex);
 
     // Directory row renders name without fake child counts; file row renders size + git status badge
     expect(html).toContain('data-testid="mobile-ws-dir-row"');
@@ -641,6 +643,86 @@ describe("MobileWorkspaceBrowser", () => {
       expect(loadRootsSpy).toHaveBeenCalledWith(true);
       expect(loadChangesSpy).toHaveBeenCalledTimes(1);
       expect(loadDirSpy).not.toHaveBeenCalled();
+    } finally {
+      mounted.unmount();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("supports history mode toggle, retains history mode while inactive (viewer open), refreshes git graph, and exits via back handler", async () => {
+    const store = createPopulatedStore();
+    const active = ref(true);
+
+    const loadDirSpy = vi.spyOn(store, "loadDir").mockResolvedValue();
+    const loadRootsSpy = vi.spyOn(store, "loadRoots").mockResolvedValue();
+    const loadChangesSpy = vi.spyOn(store, "loadChanges").mockResolvedValue();
+
+    let exposed: {
+      mobileHistoryMode: boolean;
+      toggleHistoryMode: () => void;
+      toggleChangesMode: () => void;
+      refreshCurrent: () => Promise<void>;
+    } | null = null;
+
+    const BrowserHarness = {
+      ...MobileWorkspaceBrowser,
+      render: () => null,
+    } as Component;
+
+    const mounted = mountWithNoopRenderer(
+      () =>
+        h(BrowserHarness, {
+          workspace: store,
+          active: active.value,
+          ref: (inst: unknown) => {
+            exposed = inst as typeof exposed;
+          },
+        }),
+      createTestI18n(),
+    );
+
+    try {
+      expect(exposed!.mobileHistoryMode).toBe(false);
+      exposed!.toggleHistoryMode();
+      await nextTick();
+      expect(exposed!.mobileHistoryMode).toBe(true);
+      // Desktop sidebarMode stays untouched
+      expect(store.sidebarMode.value).toBe("files");
+
+      // Opening MobileWorkspaceViewer sets active=false -> history mode must stay preserved
+      active.value = false;
+      await nextTick();
+      expect(exposed!.mobileHistoryMode).toBe(true);
+      expect(handleMobileBack()).toBe(false);
+
+      // Closing MobileWorkspaceViewer restores active=true -> history mode still active
+      active.value = true;
+      await nextTick();
+      expect(exposed!.mobileHistoryMode).toBe(true);
+
+      // Refresh in history mode refreshes roots without reloading files or changes
+      loadRootsSpy.mockClear();
+      loadDirSpy.mockClear();
+      loadChangesSpy.mockClear();
+      await exposed!.refreshCurrent();
+      expect(loadRootsSpy).toHaveBeenCalledWith(true);
+      expect(loadDirSpy).not.toHaveBeenCalled();
+      expect(loadChangesSpy).not.toHaveBeenCalled();
+
+      // Back in history mode exits cleanly to files mode
+      expect(handleMobileBack()).toBe(true);
+      await nextTick();
+      expect(exposed!.mobileHistoryMode).toBe(false);
+      expect(handleMobileBack()).toBe(false);
+
+      // Switching from history directly into changes exits history mode
+      exposed!.toggleHistoryMode();
+      await nextTick();
+      expect(exposed!.mobileHistoryMode).toBe(true);
+      exposed!.toggleChangesMode();
+      await nextTick();
+      expect(exposed!.mobileHistoryMode).toBe(false);
+      expect(store.sidebarMode.value).toBe("changes");
     } finally {
       mounted.unmount();
       vi.restoreAllMocks();

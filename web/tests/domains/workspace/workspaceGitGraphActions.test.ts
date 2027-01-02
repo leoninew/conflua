@@ -1483,4 +1483,132 @@ describe("P2-T4 Git Graph context menu, branch dialog, and conflict banner", () 
       injectedGitGraphStore = null;
     }
   });
+
+  it("handles Stage 3 worktree channel switch, graph root switch, worktree channel creation, and quote commit actions", async () => {
+    const scope = effectScope();
+    scopes.push(scope);
+    const workspace = scope.run(() =>
+      useWorkspaceMultiRoot({ roomId: "room-1", activeChannelId: "ch-gg", autoLoad: false }),
+    )!;
+    const otherRoot: WorkspaceRoot = {
+      rootId: "channel:ch-other",
+      kind: "worktree",
+      label: "feat-other",
+      channelId: "ch-other",
+      channelName: "feat-other",
+      path: "D:/repo/feat-other",
+      isGitRepo: true,
+      branch: "feat/other",
+    };
+    workspace.roots.value = [SAMPLE_ROOT, otherRoot];
+    const loadRootsSpy = vi.spyOn(workspace, "loadRoots").mockResolvedValue(undefined);
+
+    const gitGraph = scope.run(() =>
+      useWorkspaceGitGraph({
+        roomId: () => workspace.roomId.value,
+        roots: () => workspace.roots.value,
+        activeChannelId: () => workspace.activeChannelId.value,
+        autoLoad: false,
+      }),
+    )!;
+    gitGraph.selectedRootId.value = SAMPLE_ROOT.rootId;
+    const selectRootSpy = vi.spyOn(gitGraph, "selectRoot").mockResolvedValue(undefined);
+
+    const commit = makeCommit({
+      sha: "cccc3333cccc3333cccc3333cccc3333cccc3333",
+      shortSha: "cccc3333",
+      subject: "feat: collaborate on git graph",
+    });
+
+    type Stage3Exposed = {
+      onContextSwitchWorktreeChannel: (channelId: string) => void;
+      onContextViewWorktreeInGraph: (rootId: string) => Promise<void>;
+      onContextCreateWorktreeChannel: (baseBranch: string) => void;
+      onContextQuoteCommit: (c: WorkspaceGitCommit) => void;
+    };
+
+    const switchedChannels: string[] = [];
+    const createdWorktrees: Array<{ baseBranch: string }> = [];
+    const quotedTexts: string[] = [];
+
+    const renderer = createNoopRenderer();
+    injectedGitGraphStore = gitGraph;
+    const Harness = { ...WorkspaceGitGraphView, render: () => null } as Component;
+
+    let exposed: Stage3Exposed | null = null;
+    const app = renderer.createApp({
+      render: () =>
+        h(Harness, {
+          workspace,
+          canQuoteToChat: true,
+          canCreateWorktreeChannel: true,
+          onSwitchChannel: (channelId: string) => switchedChannels.push(channelId),
+          onCreateWorktreeChannel: (payload: { baseBranch: string }) =>
+            createdWorktrees.push(payload),
+          onQuoteCommit: (text: string) => quotedTexts.push(text),
+          ref: (inst: unknown) => {
+            exposed = inst as Stage3Exposed | null;
+          },
+        }),
+    });
+    app.use(createAppI18n());
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.mount({ tag: "root" });
+
+    try {
+      exposed!.onContextSwitchWorktreeChannel("  ch-other  ");
+      expect(switchedChannels).toEqual(["ch-other"]);
+
+      // Existing root switches directly without reloading roots
+      await exposed!.onContextViewWorktreeInGraph("channel:ch-other");
+      expect(loadRootsSpy).not.toHaveBeenCalled();
+      expect(selectRootSpy).toHaveBeenCalledWith("channel:ch-other");
+
+      // Missing root triggers force reload before selecting
+      await exposed!.onContextViewWorktreeInGraph("channel:ch-newly-created");
+      expect(loadRootsSpy).toHaveBeenCalledWith(true);
+      expect(selectRootSpy).toHaveBeenLastCalledWith("channel:ch-newly-created");
+
+      exposed!.onContextCreateWorktreeChannel("feat/other");
+      exposed!.onContextCreateWorktreeChannel(commit.shortSha);
+      expect(createdWorktrees).toEqual([{ baseBranch: "feat/other" }, { baseBranch: "cccc3333" }]);
+
+      exposed!.onContextQuoteCommit(commit);
+      expect(quotedTexts).toEqual(["`cccc3333` feat: collaborate on git graph"]);
+    } finally {
+      app.unmount();
+    }
+
+    // Verify guards block quote and create-worktree-channel when disabled
+    const blockedCreated: Array<{ baseBranch: string }> = [];
+    const blockedQuoted: string[] = [];
+    let blockedExposed: Stage3Exposed | null = null;
+    const blockedApp = renderer.createApp({
+      render: () =>
+        h(Harness, {
+          workspace,
+          canQuoteToChat: false,
+          canCreateWorktreeChannel: false,
+          onCreateWorktreeChannel: (payload: { baseBranch: string }) =>
+            blockedCreated.push(payload),
+          onQuoteCommit: (text: string) => blockedQuoted.push(text),
+          ref: (inst: unknown) => {
+            blockedExposed = inst as Stage3Exposed | null;
+          },
+        }),
+    });
+    blockedApp.use(createAppI18n());
+    blockedApp.provide(ssrContextKey, { modules: new Set() });
+    blockedApp.mount({ tag: "root" });
+
+    try {
+      blockedExposed!.onContextCreateWorktreeChannel("feat/other");
+      blockedExposed!.onContextQuoteCommit(commit);
+      expect(blockedCreated).toEqual([]);
+      expect(blockedQuoted).toEqual([]);
+    } finally {
+      blockedApp.unmount();
+      injectedGitGraphStore = null;
+    }
+  });
 });

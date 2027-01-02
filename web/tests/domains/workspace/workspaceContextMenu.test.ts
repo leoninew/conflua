@@ -10,6 +10,7 @@ import {
   buildWorkspaceRootContextMenuItems,
   buildWorkspaceTabContextMenuItems,
   copyWorkspaceText,
+  formatWorkspaceCommitReference,
   formatWorkspacePathReference,
   isDeletedChangeStatus,
 } from "@/domains/workspace/workspaceContextMenu";
@@ -48,6 +49,40 @@ describe("workspaceContextMenu", () => {
     expect(formatWorkspacePathReference("src/main.rs:42")).toBe("`src/main.rs:42`");
     expect(formatWorkspacePathReference("./src\\main.rs#L10-L20")).toBe("`src/main.rs#L10-L20`");
     expect(formatWorkspacePathReference("/docs/a`b.md:7")).toBe("`` docs/a`b.md:7 ``");
+  });
+
+  it("formats commit references safely for chat quoting", () => {
+    expect(
+      formatWorkspaceCommitReference({
+        shortSha: "86e3bdfd",
+        subject: "feat(git-graph): add stash workflow",
+      }),
+    ).toBe("`86e3bdfd` feat(git-graph): add stash workflow");
+
+    // Collapses multiline whitespace and trims
+    expect(
+      formatWorkspaceCommitReference({
+        shortSha: "  a1b2c3d4 ",
+        subject: "  fix:\n  collapse   spaces \t here  ",
+      }),
+    ).toBe("`a1b2c3d4` fix: collapse spaces here");
+
+    // Truncates overly long subjects to 120 chars + ellipsis
+    const longSubject = "a".repeat(150);
+    const formattedLong = formatWorkspaceCommitReference({
+      shortSha: "12345678",
+      subject: longSubject,
+    });
+    expect(formattedLong).toBe(`\`12345678\` ${"a".repeat(120)}…`);
+
+    // Handles empty subject, blank sha, and backticks in sha safely
+    expect(formatWorkspaceCommitReference({ shortSha: "deadbeef", subject: "   " })).toBe(
+      "`deadbeef`",
+    );
+    expect(formatWorkspaceCommitReference({ shortSha: "   ", subject: "ignored" })).toBe("");
+    expect(formatWorkspaceCommitReference({ shortSha: "ab`cd", subject: "rare" })).toBe(
+      "`` ab`cd `` rare",
+    );
   });
 
   it("identifies deleted git statuses accurately", () => {

@@ -2,7 +2,7 @@ use crate::dto::{
     WorkspaceFileResponse, WorkspaceGitChangesResponse, WorkspaceGitCommitDetailResponse,
     WorkspaceGitCommitDiffResponse, WorkspaceGitCommitFileResponse,
     WorkspaceGitCompareDiffResponse, WorkspaceGitCompareResponse, WorkspaceGitDiffResponse,
-    WorkspaceGitLogOptions, WorkspaceGitLogResponse, WorkspaceGitPullMode,
+    WorkspaceGitLogOptions, WorkspaceGitLogResponse, WorkspaceGitPullMode, WorkspaceGitRefKind,
     WorkspaceGitRefsResponse, WorkspaceGitRemotesResponse, WorkspaceGitResetMode,
     WorkspaceGitRootChanges, WorkspaceGitStashDetailResponse, WorkspaceGitStashDiffResponse,
     WorkspaceGitStashesResponse, WorkspaceGitTagDetailResponse, WorkspaceGitWriteResult,
@@ -11,6 +11,9 @@ use crate::dto::{
 use crate::errors::WorkspaceFilesError;
 use crate::local_files::LocalWorkspaceFileReader;
 use crate::local_git::LocalWorkspaceGitReader;
+use crate::local_git_history::{
+    apply_checked_out_worktrees_to_commit_refs, apply_checked_out_worktrees_to_ref_items,
+};
 use crate::models::{resolve_workspace_root, GitWorktreeInfo, WorkspaceRawImage, WorkspaceRoot};
 use crate::path_policy::{
     DEFAULT_FILE_MAX_BYTES, DEFAULT_GIT_MAX_FILES, DEFAULT_RAW_IMAGE_MAX_BYTES,
@@ -239,7 +242,16 @@ impl WorkspaceFilesService {
         root_id: &str,
     ) -> Result<WorkspaceGitRefsResponse, WorkspaceFilesError> {
         let root = resolve_workspace_root(roots, root_id)?;
-        self.git_reader.git_refs(root)
+        let mut resp = self.git_reader.git_refs(root)?;
+        if resp
+            .refs
+            .iter()
+            .any(|item| item.kind == WorkspaceGitRefKind::Local)
+        {
+            let by_branch = self.git_reader.checked_out_worktrees_by_branch(root, roots);
+            apply_checked_out_worktrees_to_ref_items(&mut resp.refs, &by_branch);
+        }
+        Ok(resp)
     }
 
     pub fn git_log(
@@ -249,7 +261,19 @@ impl WorkspaceFilesService {
         options: &WorkspaceGitLogOptions<'_>,
     ) -> Result<WorkspaceGitLogResponse, WorkspaceFilesError> {
         let root = resolve_workspace_root(roots, root_id)?;
-        self.git_reader.git_log(root, options)
+        let mut resp = self.git_reader.git_log(root, options)?;
+        if resp.commits.iter().any(|commit| {
+            commit
+                .refs
+                .iter()
+                .any(|item| item.kind == WorkspaceGitRefKind::Local)
+        }) {
+            let by_branch = self.git_reader.checked_out_worktrees_by_branch(root, roots);
+            for commit in &mut resp.commits {
+                apply_checked_out_worktrees_to_commit_refs(&mut commit.refs, &by_branch);
+            }
+        }
+        Ok(resp)
     }
 
     pub fn git_commit_detail(
@@ -260,8 +284,18 @@ impl WorkspaceFilesService {
         parent_index: usize,
     ) -> Result<WorkspaceGitCommitDetailResponse, WorkspaceFilesError> {
         let root = resolve_workspace_root(roots, root_id)?;
-        self.git_reader
-            .git_commit_detail(root, sha, parent_index, self.max_git_files)
+        let mut resp =
+            self.git_reader
+                .git_commit_detail(root, sha, parent_index, self.max_git_files)?;
+        if resp
+            .refs
+            .iter()
+            .any(|item| item.kind == WorkspaceGitRefKind::Local)
+        {
+            let by_branch = self.git_reader.checked_out_worktrees_by_branch(root, roots);
+            apply_checked_out_worktrees_to_commit_refs(&mut resp.refs, &by_branch);
+        }
+        Ok(resp)
     }
 
     pub fn git_commit_diff(

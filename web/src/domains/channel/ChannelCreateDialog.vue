@@ -120,7 +120,10 @@
   import AppCheckbox from "@/components/AppCheckbox.vue";
   import AppDialog from "@/components/AppDialog.vue";
   import AppInput from "@/components/AppInput.vue";
-  import { useChannelCreation } from "@/domains/channel/useChannelCreation";
+  import {
+    useChannelCreation,
+    type ChannelCreatePrefill,
+  } from "@/domains/channel/useChannelCreation";
   import {
     WORKTREE_NAME_MAX_LENGTH,
     validateWorktreeBaseBranch,
@@ -133,6 +136,7 @@
     open: boolean;
     roomId?: string;
     sourceChannelId?: string;
+    prefill?: ChannelCreatePrefill;
   }>();
   const emit = defineEmits<{
     close: [];
@@ -179,6 +183,29 @@
   );
   const branchSuggestions = computed(() => worktreeContext.value?.branches ?? []);
 
+  function applyPrefill(prefill?: ChannelCreatePrefill): void {
+    if (!prefill || step.value !== "form" || !worktreeSupported.value) {
+      return;
+    }
+    if (typeof prefill.baseBranch === "string" && prefill.baseBranch.trim()) {
+      baseBranch.value = prefill.baseBranch.trim();
+    }
+    if (typeof prefill.worktreeName === "string" && prefill.worktreeName.trim()) {
+      worktreeName.value = prefill.worktreeName.trim();
+    }
+    if (prefill.useWorktree !== undefined) {
+      useWorktree.value = prefill.useWorktree;
+    }
+  }
+
+  if (props.open) {
+    if (!worktreeSupported.value) {
+      useWorktree.value = false;
+    } else {
+      applyPrefill(props.prefill);
+    }
+  }
+
   watch(
     () => props.open,
     (open) => {
@@ -186,6 +213,8 @@
         reset();
         if (!worktreeSupported.value) {
           useWorktree.value = false;
+        } else {
+          applyPrefill(props.prefill);
         }
       } else {
         abortWorktreeContext();

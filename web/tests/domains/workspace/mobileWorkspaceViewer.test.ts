@@ -19,10 +19,15 @@ import zhCN from "@/i18n/zh-CN";
 import { WORKSPACE_DEFAULT_MESSAGES, WORKSPACE_I18N_KEYS } from "@/domains/workspace/workspaceI18n";
 import { useWorkspaceMultiRoot } from "@/domains/workspace/useWorkspaceMultiRoot";
 import { handleMobileBack, useBackHandler } from "@/services/mobileBack";
-import type { WorkspaceFileResponse, WorkspaceGitDiffResponse } from "@/services/workspaceFilesApi";
+import type {
+  WorkspaceFileResponse,
+  WorkspaceGitCommitDiffResponse,
+  WorkspaceGitDiffResponse,
+} from "@/services/workspaceFilesApi";
 
 const fetchWorkspaceFileMock = vi.hoisted(() => vi.fn());
 const fetchWorkspaceGitDiffMock = vi.hoisted(() => vi.fn());
+const fetchWorkspaceGitCommitDiffMock = vi.hoisted(() => vi.fn());
 const copyTextMock = vi.hoisted(() => vi.fn(async () => undefined));
 const diffNextChangeMock = vi.hoisted(() => vi.fn());
 const diffPrevChangeMock = vi.hoisted(() => vi.fn());
@@ -33,6 +38,7 @@ vi.mock("@/services/workspaceFilesApi", async (importOriginal) => {
     ...actual,
     fetchWorkspaceFile: fetchWorkspaceFileMock,
     fetchWorkspaceGitDiff: fetchWorkspaceGitDiffMock,
+    fetchWorkspaceGitCommitDiff: fetchWorkspaceGitCommitDiffMock,
   };
 });
 
@@ -100,6 +106,8 @@ interface ViewerSetupState {
   error: unknown;
   fileData: WorkspaceFileResponse | null;
   diffData: WorkspaceGitDiffResponse | null;
+  commitDiffData: WorkspaceGitCommitDiffResponse | null;
+  headerSubtitle: string;
   wordWrap: boolean;
   copied: boolean;
   hunkCurrent: number;
@@ -337,6 +345,7 @@ describe("MobileWorkspaceViewer", () => {
   beforeEach(() => {
     fetchWorkspaceFileMock.mockReset();
     fetchWorkspaceGitDiffMock.mockReset();
+    fetchWorkspaceGitCommitDiffMock.mockReset();
     copyTextMock.mockReset();
     diffNextChangeMock.mockReset();
     diffPrevChangeMock.mockReset();
@@ -348,7 +357,7 @@ describe("MobileWorkspaceViewer", () => {
 
   it("keeps all workspace.mobile.* keys symmetric across workspaceI18n, zh-CN, and en", () => {
     const mobileKeys = WORKSPACE_I18N_KEYS.filter((k) => k.startsWith("workspace.mobile."));
-    expect(mobileKeys.length).toBe(18);
+    expect(mobileKeys.length).toBe(24);
     expect(Object.keys(zhCN.workspace.mobile).length).toBe(mobileKeys.length);
     expect(Object.keys(en.workspace.mobile).length).toBe(mobileKeys.length);
 
@@ -933,6 +942,92 @@ describe("MobileWorkspaceViewer", () => {
     await flushAsync();
     expect(mounted.state.error).toBe(notFoundErr);
     expect(mounted.state.canTogglePreviewSource).toBe(false);
+    mounted.unmount();
+  });
+
+  it("loads commit-diff via fetchWorkspaceGitCommitDiff with inline diff, parent subtitle, rename hint, and binary/truncated guards", async () => {
+    const makeCommitDiff = (
+      overrides: Partial<WorkspaceGitCommitDiffResponse> = {},
+    ): WorkspaceGitCommitDiffResponse => ({
+      rootId: "main",
+      sha: "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+      parentIndex: 1,
+      parentSha: "cccc3333cccc3333cccc3333cccc3333cccc3333",
+      path: "src/new-name.ts",
+      oldPath: "src/old-name.ts",
+      status: "R",
+      languageHint: "typescript",
+      originalExists: true,
+      modifiedExists: true,
+      originalContent: "export const v = 1;\n",
+      modifiedContent: "export const v = 2;\n",
+      isBinary: false,
+      truncated: false,
+      unifiedDiff: "@@ -1 +1 @@\n-export const v = 1;\n+export const v = 2;\n",
+      ...overrides,
+    });
+
+    fetchWorkspaceGitCommitDiffMock.mockResolvedValueOnce(makeCommitDiff());
+
+    const mounted = mountViewerState(
+      {
+        rootId: "main",
+        path: "src/new-name.ts",
+        oldPath: "src/old-name.ts",
+        viewKind: "commit-diff",
+        commitSha: "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+        commitShortSha: "aaaa1111",
+        parentSha: "cccc3333cccc3333cccc3333cccc3333cccc3333",
+        parentIndex: 1,
+        source: "browser",
+      },
+      "en",
+    );
+    await flushAsync();
+
+    expect(fetchWorkspaceGitCommitDiffMock).toHaveBeenCalledTimes(1);
+    const [roomId, opts] = fetchWorkspaceGitCommitDiffMock.mock.calls[0];
+    expect(roomId).toBe("room-1");
+    expect(opts).toMatchObject({
+      rootId: "main",
+      sha: "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+      path: "src/new-name.ts",
+      oldPath: "src/old-name.ts",
+      parentIndex: 1,
+    });
+    expect(opts.signal).toBeInstanceOf(AbortSignal);
+    expect(mounted.state.commitDiffData?.oldPath).toBe("src/old-name.ts");
+    expect(mounted.state.headerSubtitle).toBe("cccc3333 → aaaa1111");
+
+    mounted.state.onHunkChange({ current: 1, total: 2 });
+    expect(mounted.state.statusBarRightItems).toEqual(["1 / 2 changes", "Read-only"]);
+    await mounted.state.handleCopyContent();
+    expect(copyTextMock).toHaveBeenCalledWith(
+      "@@ -1 +1 @@\n-export const v = 1;\n+export const v = 2;\n",
+    );
+
+    // Switching parentIndex busts cache and re-fetches
+    fetchWorkspaceGitCommitDiffMock.mockResolvedValueOnce(
+      makeCommitDiff({ parentIndex: 0, parentSha: null, isBinary: true }),
+    );
+    mounted.entry.value = {
+      rootId: "main",
+      path: "src/new-name.ts",
+      viewKind: "commit-diff",
+      commitSha: "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+      commitShortSha: "aaaa1111",
+      parentSha: null,
+      parentIndex: 0,
+      source: "browser",
+    };
+    await flushAsync();
+    expect(fetchWorkspaceGitCommitDiffMock).toHaveBeenCalledTimes(2);
+    expect(mounted.state.headerSubtitle).toBe("Initial commit · aaaa1111");
+    expect(mounted.state.statusBarRightItems).toEqual(["Read-only"]);
+
+    // Back closes viewer
+    expect(handleMobileBack()).toBe(true);
+    expect(mounted.closeSpy).toHaveBeenCalledTimes(1);
     mounted.unmount();
   });
 });

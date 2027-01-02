@@ -244,15 +244,17 @@ describe("useChannelMutations quickCreateChannel & inline rename", () => {
     expect(channelsStore.channel("room-1", "ch-2")?.name).toBe("需求评审");
     expect(mutations.inlineRenamingChannelId.value).toBeUndefined();
 
-    // 5. Existing channel edit dialog and create dialog remain intact
+    // 5. Existing channel edit dialog and worktree prefill create dialog remain intact
     mutations.inlineRenamingChannelId.value = ch.id;
     mutations.editChannel(ch);
     expect(mutations.editingChannel.value).toEqual(ch);
     expect(mutations.inlineRenamingChannelId.value).toBeUndefined();
 
-    mutations.inlineRenamingChannelId.value = ch.id;
-    mutations.openChannelCreate();
+    mutations.openChannelCreate({ useWorktree: true, baseBranch: "main" });
     expect(mutations.channelCreateOpen.value).toBe(true);
-    expect(mutations.inlineRenamingChannelId.value).toBeUndefined();
+    expect(mutations.channelCreatePrefill.value).toEqual({
+      useWorktree: true,
+      baseBranch: "main",
+    });
   });
 });

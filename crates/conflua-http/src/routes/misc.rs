@@ -6622,4 +6622,235 @@ mod tests {
             assert_eq!(err["code"], expected_code, "uri={uri}");
         }
     }
+
+    #[tokio::test]
+    async fn workspace_git_checked_out_worktree_metadata_http_contract() {
+        use axum::body::Body;
+        use axum::http::{Method, Request};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use std::process::Command;
+        use tempfile::tempdir;
+
+        let run_git = |cwd: &std::path::Path, args: &[&str]| -> String {
+            let output = Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .expect("git must run");
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+
+        let dir = tempdir().unwrap();
+        let bare = dir.path().join("origin.git");
+        let repo = dir.path().join("demo-repo");
+        let ext_wt = dir.path().join("ext-wt-dir");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        run_git(dir.path(), &["init", "--bare", "-b", "main", "origin.git"]);
+        run_git(&repo, &["init", "-b", "main"]);
+        run_git(&repo, &["config", "user.email", "tester@example.com"]);
+        run_git(&repo, &["config", "user.name", "Tester"]);
+        std::fs::write(repo.join("readme.md"), "hello\n").unwrap();
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-m", "initial"]);
+        let head_sha = run_git(&repo, &["rev-parse", "HEAD"]);
+        run_git(&repo, &["remote", "add", "origin", &bare.to_string_lossy()]);
+        run_git(&repo, &["push", "-u", "origin", "main"]);
+        run_git(&repo, &["tag", "v1.0", &head_sha]);
+        run_git(&repo, &["branch", "idle-branch", &head_sha]);
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "ext-manual",
+                &ext_wt.to_string_lossy(),
+            ],
+        );
+
+        let db = dir.path().join("stage3_wt.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let send_json = |method: Method, uri: String, body: Option<Value>| {
+            let app = app.clone();
+            async move {
+                let mut builder = Request::builder().method(method).uri(&uri);
+                let req = if let Some(b) = body {
+                    builder = builder.header(header::CONTENT_TYPE, "application/json");
+                    builder.body(Body::from(b.to_string())).unwrap()
+                } else {
+                    builder.body(Body::empty()).unwrap()
+                };
+                let resp = app.oneshot(req).await.unwrap();
+                let status = resp.status();
+                let val: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                (status, val)
+            }
+        };
+
+        let (st, room) = send_json(
+            Method::POST,
+            "/api/room".into(),
+            Some(json!({"name": "s3-room", "workspacePath": repo.to_string_lossy()})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let room_id = room["id"].as_str().unwrap().to_string();
+
+        // Create an active Conflua worktree channel.
+        let (st, ch) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/channel"),
+            Some(json!({
+                "name": "UI Collab",
+                "useWorktree": true,
+                "worktreeName": "ui-collab",
+                "baseBranch": "main"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let ch_id = ch["id"].as_str().unwrap().to_string();
+        let ch_branch = ch["branch"].as_str().unwrap().to_string();
+        let ch_root_id = format!("channel:{ch_id}");
+
+        // 1. Main root perspective: GET /git/refs, /git/log, /git/commits/{sha}
+        let (st, refs_main) = send_json(
+            Method::GET,
+            format!("/api/room/{room_id}/workspace/git/refs?root_id=main"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let ref_items = refs_main["refs"].as_array().unwrap();
+        let main_item = ref_items.iter().find(|r| r["name"] == "main").unwrap();
+        assert_eq!(
+            main_item["checkedOutWorktree"],
+            json!({
+                "rootId": "main",
+                "channelId": null,
+                "channelName": null,
+                "label": "demo-repo",
+                "isMain": true,
+                "isCurrentRoot": true
+            })
+        );
+
+        let ch_item = ref_items.iter().find(|r| r["name"] == ch_branch).unwrap();
+        assert_eq!(
+            ch_item["checkedOutWorktree"],
+            json!({
+                "rootId": ch_root_id,
+                "channelId": ch_id,
+                "channelName": "UI Collab",
+                "label": "UI Collab",
+                "isMain": false,
+                "isCurrentRoot": false
+            })
+        );
+
+        let ext_item = ref_items
+            .iter()
+            .find(|r| r["name"] == "ext-manual")
+            .unwrap();
+        assert_eq!(ext_item["checkedOutWorktree"]["channelId"], Value::Null);
+        assert_eq!(ext_item["checkedOutWorktree"]["channelName"], Value::Null);
+        assert_eq!(ext_item["checkedOutWorktree"]["label"], "ext-wt-dir");
+        assert_eq!(ext_item["checkedOutWorktree"]["isMain"], false);
+        assert_eq!(ext_item["checkedOutWorktree"]["isCurrentRoot"], false);
+
+        for name in ["idle-branch", "origin/main", "v1.0"] {
+            let item = ref_items.iter().find(|r| r["name"] == name).unwrap();
+            assert!(
+                item.get("checkedOutWorktree").is_none(),
+                "ref={name} must omit checkedOutWorktree"
+            );
+        }
+
+        let (st, log_main) = send_json(
+            Method::GET,
+            format!("/api/room/{room_id}/workspace/git/log?root_id=main"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let log_refs = log_main["commits"][0]["refs"].as_array().unwrap();
+        assert_eq!(
+            log_refs.iter().find(|r| r["name"] == ch_branch).unwrap()["checkedOutWorktree"]
+                ["channelId"],
+            ch_id
+        );
+        assert!(log_refs
+            .iter()
+            .find(|r| r["name"] == "origin/main")
+            .unwrap()
+            .get("checkedOutWorktree")
+            .is_none());
+
+        let (st, detail_main) = send_json(
+            Method::GET,
+            format!("/api/room/{room_id}/workspace/git/commits/{head_sha}?root_id=main"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let detail_refs = detail_main["refs"].as_array().unwrap();
+        assert_eq!(
+            detail_refs.iter().find(|r| r["name"] == ch_branch).unwrap()["checkedOutWorktree"]
+                ["rootId"],
+            ch_root_id
+        );
+        assert!(detail_refs
+            .iter()
+            .find(|r| r["name"] == "v1.0")
+            .unwrap()
+            .get("checkedOutWorktree")
+            .is_none());
+
+        // 2. Worktree channel perspective flips isCurrentRoot.
+        let encoded_root = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("root_id", &ch_root_id)
+            .finish();
+        let (st, refs_wt) = send_json(
+            Method::GET,
+            format!("/api/room/{room_id}/workspace/git/refs?{encoded_root}"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let wt_items = refs_wt["refs"].as_array().unwrap();
+        assert_eq!(
+            wt_items.iter().find(|r| r["name"] == ch_branch).unwrap()["checkedOutWorktree"]
+                ["isCurrentRoot"],
+            true
+        );
+        assert_eq!(
+            wt_items.iter().find(|r| r["name"] == "main").unwrap()["checkedOutWorktree"]
+                ["isCurrentRoot"],
+            false
+        );
+        assert_eq!(
+            wt_items.iter().find(|r| r["name"] == "main").unwrap()["checkedOutWorktree"]["isMain"],
+            true
+        );
+    }
 }

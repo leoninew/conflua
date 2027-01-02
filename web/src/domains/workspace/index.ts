@@ -18,6 +18,9 @@ export { default as WorkspaceGitTagDialog } from "./WorkspaceGitTagDialog.vue";
 export { default as WorkspaceGitResetDialog } from "./WorkspaceGitResetDialog.vue";
 export { default as WorkspaceGitConflictBanner } from "./WorkspaceGitConflictBanner.vue";
 export { default as MobileWorkspaceBrowser } from "./MobileWorkspaceBrowser.vue";
+export { default as MobileGitGraphList, MOBILE_GIT_GRAPH_GEOMETRY } from "./MobileGitGraphList.vue";
+export type { MobileOpenCommitDiffPayload } from "./MobileGitGraphList.vue";
+export { default as MobileGitCommitSheet } from "./MobileGitCommitSheet.vue";
 export { default as MobileWorkspaceViewer } from "./MobileWorkspaceViewer.vue";
 export type { MobileViewerEntry } from "./MobileWorkspaceViewer.vue";
 
@@ -47,6 +50,12 @@ export type {
   ResolveWorkspaceFileLinkParams,
   ResolveWorkspaceFileLinkResult,
 } from "./resolveWorkspaceFileLink";
+
+export {
+  formatWorkspaceCommitReference,
+  formatWorkspacePathReference,
+} from "./workspaceContextMenu";
+export type { WorkspaceLocalTargetPayload } from "./workspaceContextMenu";
 
 export {
   WORKSPACE_DEFAULT_MESSAGES,

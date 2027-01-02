@@ -1,5 +1,5 @@
 <template>
-  <div class="ws-gg-cf" data-testid="ws-gg-changed-files">
+  <div class="ws-gg-cf" :class="{ 'is-mobile': mobile }" data-testid="ws-gg-changed-files">
     <div class="ws-gg-cf-header">
       <span class="ws-gg-cf-count">
         {{ t("workspace.gitGraph.filesChanged", { count: displayedTotalCount }) }}
@@ -318,6 +318,7 @@
       canViewSnapshot?: boolean;
       canViewFileHistory?: boolean;
       defaultViewMode?: "tree" | "list";
+      mobile?: boolean;
     }>(),
     {
       totalFiles: undefined,
@@ -329,6 +330,7 @@
       canViewSnapshot: true,
       canViewFileHistory: true,
       defaultViewMode: "tree",
+      mobile: false,
     },
   );
 
@@ -834,5 +836,64 @@
   .ws-gg-stat-del {
     color: hsl(var(--destructive));
     font-weight: 500;
+  }
+
+  .ws-gg-cf.is-mobile {
+    flex: none;
+    overflow: visible;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-sm);
+    background: hsl(var(--card));
+  }
+
+  .ws-gg-cf.is-mobile .ws-gg-cf-header {
+    min-height: 40px;
+    padding: 6px 12px;
+  }
+
+  .ws-gg-cf.is-mobile .ws-gg-cf-icon-btn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .ws-gg-cf.is-mobile .ws-gg-cf-filter-row {
+    padding: 8px 12px;
+  }
+
+  .ws-gg-cf.is-mobile .ws-gg-cf-filter-icon {
+    left: 20px;
+  }
+
+  .ws-gg-cf.is-mobile .ws-gg-cf-filter-input {
+    height: 34px;
+    padding: 0 32px 0 28px;
+    font-size: var(--font-size-body);
+  }
+
+  .ws-gg-cf.is-mobile .ws-gg-cf-filter-clear {
+    right: 16px;
+    width: 24px;
+    height: 24px;
+  }
+
+  .ws-gg-cf.is-mobile .ws-gg-cf-list {
+    flex: none;
+    overflow: visible;
+    padding: 4px 0;
+  }
+
+  .ws-gg-cf.is-mobile .ws-gg-cf-dir-row,
+  .ws-gg-cf.is-mobile .ws-gg-cf-file-row {
+    min-height: 44px;
+    padding-top: 8px;
+    padding-bottom: 8px;
+    padding-right: 12px;
+    font-size: var(--font-size-body);
+    line-height: 1.35;
+  }
+
+  .ws-gg-cf.is-mobile .ws-gg-cf-dir-row:active,
+  .ws-gg-cf.is-mobile .ws-gg-cf-file-row:active {
+    background: hsl(var(--muted) / 0.7);
   }
 </style>

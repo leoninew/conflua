@@ -18,6 +18,9 @@ import { createI18n } from "vue-i18n";
 import RoomConversationHeader from "@/domains/room/RoomConversationHeader.vue";
 import { normalizeMainTabForViewport, useRoomPanel } from "@/domains/room/useRoomPanel";
 import {
+  MOBILE_GIT_GRAPH_GEOMETRY,
+  MobileGitCommitSheet,
+  MobileGitGraphList,
   MobileWorkspaceBrowser,
   MobileWorkspaceViewer,
   isPreviewablePath,
@@ -35,6 +38,7 @@ const fetchWorkspaceGitChangesMock = vi.hoisted(() => vi.fn());
 const fetchWorkspaceTreeMock = vi.hoisted(() => vi.fn());
 const fetchWorkspaceFileMock = vi.hoisted(() => vi.fn());
 const fetchWorkspaceGitDiffMock = vi.hoisted(() => vi.fn());
+const fetchWorkspaceGitCommitDiffMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/services/workspaceFilesApi", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -45,6 +49,7 @@ vi.mock("@/services/workspaceFilesApi", async (importOriginal) => {
     fetchWorkspaceTree: fetchWorkspaceTreeMock,
     fetchWorkspaceFile: fetchWorkspaceFileMock,
     fetchWorkspaceGitDiff: fetchWorkspaceGitDiffMock,
+    fetchWorkspaceGitCommitDiff: fetchWorkspaceGitCommitDiffMock,
   };
 });
 
@@ -185,6 +190,9 @@ describe("RoomPage mobile workspace integration", () => {
 
   it("exports mobile workspace components and types from the workspace barrel", () => {
     expect(MobileWorkspaceBrowser).toBeTruthy();
+    expect(MobileGitGraphList).toBeTruthy();
+    expect(MobileGitCommitSheet).toBeTruthy();
+    expect(MOBILE_GIT_GRAPH_GEOMETRY.rowHeight).toBe(52);
     expect(MobileWorkspaceViewer).toBeTruthy();
     const viewOptions: MonacoReadOnlyViewOptions = { mobile: true, wordWrap: "on" };
     expect(viewOptions.mobile).toBe(true);
@@ -541,5 +549,177 @@ describe("RoomPage mobile workspace integration", () => {
 
     app.unmount();
     scope.stop();
+  });
+
+  it("coordinates layered mobileBack order across commit-diff viewer -> commit sheet -> history list -> files", async () => {
+    const scope = effectScope();
+    const workspaceStore = scope.run(() =>
+      useWorkspaceMultiRoot({
+        roomId: "room-1",
+        autoLoad: false,
+      }),
+    )!;
+    workspaceStore.roots.value = [
+      {
+        rootId: "main",
+        kind: "main",
+        label: "Conflua",
+        branch: "develop",
+        channelId: null,
+        channelName: null,
+        path: "/repo/conflua",
+        isGitRepo: true,
+      },
+    ];
+    fetchWorkspaceGitCommitDiffMock.mockResolvedValueOnce({
+      rootId: "main",
+      sha: "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+      parentIndex: 0,
+      parentSha: "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222",
+      path: "src/app.ts",
+      oldPath: null,
+      status: "M",
+      languageHint: "typescript",
+      originalExists: true,
+      modifiedExists: true,
+      originalContent: "const a = 1;\n",
+      modifiedContent: "const a = 2;\n",
+      isBinary: false,
+      truncated: false,
+      unifiedDiff: "@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n",
+    });
+
+    const mobileViewerOpen = ref(false);
+    const mobileViewerEntry = ref<MobileViewerEntry | null>(null);
+    const selectedCommitSha = ref<string | null>("aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111");
+
+    const browserSetup = (
+      MobileWorkspaceBrowser as unknown as {
+        setup: (props: Record<string, unknown>, ctx: SetupContext) => Record<string, unknown>;
+      }
+    ).setup;
+    const sheetSetup = (
+      MobileGitCommitSheet as unknown as {
+        setup: (props: Record<string, unknown>, ctx: SetupContext) => Record<string, unknown>;
+      }
+    ).setup;
+    const viewerSetup = (
+      MobileWorkspaceViewer as unknown as {
+        setup: (props: Record<string, unknown>, ctx: SetupContext) => Record<string, unknown>;
+      }
+    ).setup;
+
+    let browserState: { mobileHistoryMode: boolean; toggleHistoryMode: () => void } | undefined;
+    let sheetState: { sheetOpen: boolean; onSheetClose: () => void } | undefined;
+
+    const BrowserWrap = {
+      props: (MobileWorkspaceBrowser as unknown as { props: unknown }).props,
+      emits: (MobileWorkspaceBrowser as unknown as { emits: unknown }).emits,
+      setup(props: Record<string, unknown>, ctx: SetupContext) {
+        browserState = proxyRefs(browserSetup(props, ctx)) as unknown as typeof browserState;
+        return () => h("div");
+      },
+    };
+    const SheetWrap = {
+      props: (MobileGitCommitSheet as unknown as { props: unknown }).props,
+      emits: (MobileGitCommitSheet as unknown as { emits: unknown }).emits,
+      setup(props: Record<string, unknown>, ctx: SetupContext) {
+        sheetState = proxyRefs(sheetSetup(props, ctx)) as unknown as typeof sheetState;
+        return () => h("div");
+      },
+    };
+    const ViewerWrap = {
+      props: (MobileWorkspaceViewer as unknown as { props: unknown }).props,
+      emits: (MobileWorkspaceViewer as unknown as { emits: unknown }).emits,
+      setup(props: Record<string, unknown>, ctx: SetupContext) {
+        viewerSetup(props, ctx);
+        return () => h("div");
+      },
+    };
+
+    const renderer = createMockRenderer();
+    const container: MockNode = { tag: "root", children: [], parent: null };
+    const app = renderer.createApp({
+      render: () => {
+        const browserActive = !mobileViewerOpen.value;
+        return h("div", [
+          h(BrowserWrap, {
+            workspace: workspaceStore,
+            active: browserActive,
+          }),
+          h(SheetWrap, {
+            open: Boolean(selectedCommitSha.value),
+            active: browserActive,
+            detail: null,
+            loading: false,
+            error: null,
+            selectedSha: selectedCommitSha.value,
+            onClose: () => {
+              selectedCommitSha.value = null;
+            },
+          }),
+          h(ViewerWrap, {
+            open: mobileViewerOpen.value,
+            workspace: workspaceStore,
+            initialEntry: mobileViewerEntry.value,
+            onClose: () => {
+              mobileViewerOpen.value = false;
+              mobileViewerEntry.value = null;
+            },
+          }),
+        ]);
+      },
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(makeI18n("zh-CN"));
+    app.mount(container);
+
+    try {
+      browserState!.toggleHistoryMode();
+      await flushAsync();
+      expect(browserState!.mobileHistoryMode).toBe(true);
+      expect(sheetState!.sheetOpen).toBe(true);
+
+      // Open commit-diff fullscreen viewer -> browserActive becomes false, sheet hides without losing selectedCommitSha
+      mobileViewerEntry.value = {
+        rootId: "main",
+        path: "src/app.ts",
+        viewKind: "commit-diff",
+        commitSha: "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111",
+        commitShortSha: "aaaa1111",
+        parentSha: "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222",
+        parentIndex: 0,
+        source: "browser",
+      };
+      mobileViewerOpen.value = true;
+      await flushAsync();
+      expect(sheetState!.sheetOpen).toBe(false);
+      expect(selectedCommitSha.value).toBe("aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111");
+
+      // Back #1 closes MobileWorkspaceViewer and seamlessly restores MobileGitCommitSheet
+      expect(handleMobileBack()).toBe(true);
+      await flushAsync();
+      expect(mobileViewerOpen.value).toBe(false);
+      expect(browserState!.mobileHistoryMode).toBe(true);
+      expect(selectedCommitSha.value).toBe("aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111");
+      expect(sheetState!.sheetOpen).toBe(true);
+
+      // Closing sheet clears selectedCommitSha while keeping history mode open
+      sheetState!.onSheetClose();
+      await flushAsync();
+      expect(selectedCommitSha.value).toBeNull();
+      expect(browserState!.mobileHistoryMode).toBe(true);
+
+      // Back #2 exits history mode back to files
+      expect(handleMobileBack()).toBe(true);
+      await flushAsync();
+      expect(browserState!.mobileHistoryMode).toBe(false);
+
+      // Back #3 is no longer consumed by browser
+      expect(handleMobileBack()).toBe(false);
+    } finally {
+      app.unmount();
+      scope.stop();
+    }
   });
 });

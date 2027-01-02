@@ -150,8 +150,13 @@
       v-show="isGitGraphTabActive"
       :workspace="workspace"
       :show-external-ide-button="showExternalIdeButton"
+      :can-quote-to-chat="canQuoteToChat"
+      :can-create-worktree-channel="canCreateWorktreeChannel"
       :external-ide-label="externalIdeLabel"
       @open-external="emit('open-external', $event)"
+      @quote-commit="emit('quote-commit', $event)"
+      @switch-channel="emit('switch-channel', $event)"
+      @create-worktree-channel="emit('create-worktree-channel', $event)"
     />
 
     <template v-if="activeTab && !isGitGraphTabActive">
@@ -680,12 +685,14 @@
       showExternalIdeButton?: boolean;
       canOpenLocalActions?: boolean;
       canQuoteToChat?: boolean;
+      canCreateWorktreeChannel?: boolean;
       externalIdeLabel?: string;
     }>(),
     {
       showExternalIdeButton: false,
       canOpenLocalActions: undefined,
       canQuoteToChat: true,
+      canCreateWorktreeChannel: false,
       externalIdeLabel: "",
     },
   );
@@ -694,6 +701,9 @@
     (e: "open-external", payload: WorkspaceExternalOpenPayload): void;
     (e: "open-explorer", payload: WorkspaceLocalTargetPayload): void;
     (e: "quote-path", path: string): void;
+    (e: "quote-commit", text: string): void;
+    (e: "switch-channel", channelId: string): void;
+    (e: "create-worktree-channel", payload: { baseBranch: string }): void;
     (e: "preview-image", payload: { src: string; alt: string }): void;
   }>();
 

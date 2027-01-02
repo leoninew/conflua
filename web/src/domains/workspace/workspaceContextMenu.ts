@@ -78,6 +78,40 @@ export function formatWorkspacePathReference(rawPath: string): string {
   return `\`${normalized}\``;
 }
 
+const COMMIT_REFERENCE_SUBJECT_MAX_LENGTH = 120;
+
+/**
+ * Formats a Git commit reference for inserting into the chat composer without
+ * colliding with workspace file reference links.
+ */
+export function formatWorkspaceCommitReference(commit: {
+  shortSha: string;
+  subject?: string | null;
+}): string {
+  const sha = commit.shortSha.trim();
+  if (!sha) {
+    return "";
+  }
+  let shaCode: string;
+  if (sha.includes("`")) {
+    const runs = sha.match(/`+/g) ?? [""];
+    const longest = Math.max(...runs.map((run) => run.length));
+    const fence = "`".repeat(longest + 1);
+    shaCode = `${fence} ${sha} ${fence}`;
+  } else {
+    shaCode = `\`${sha}\``;
+  }
+  const collapsed = (commit.subject ?? "").replace(/\s+/g, " ").trim();
+  if (!collapsed) {
+    return shaCode;
+  }
+  const summary =
+    collapsed.length > COMMIT_REFERENCE_SUBJECT_MAX_LENGTH
+      ? `${collapsed.slice(0, COMMIT_REFERENCE_SUBJECT_MAX_LENGTH).trimEnd()}…`
+      : collapsed;
+  return `${shaCode} ${summary}`;
+}
+
 export interface BuildWorkspaceTabContextMenuParams {
   tab: Pick<WorkspaceTab, "key" | "path" | "viewKind" | "loading" | "error" | "diffData"> &
     Partial<Pick<WorkspaceTab, "commitDiffData" | "compareDiffData" | "stashDiffData">>;

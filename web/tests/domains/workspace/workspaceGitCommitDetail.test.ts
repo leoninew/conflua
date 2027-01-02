@@ -464,4 +464,73 @@ describe("WorkspaceGitCommitDetail and Git Graph integration", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("renders other-worktree occupancy badge and header quote-commit button when canQuoteToChat is enabled", async () => {
+    const detailWithWorktrees: WorkspaceGitCommitDetailResponse = {
+      ...SAMPLE_DETAIL,
+      refs: [
+        {
+          name: "develop",
+          fullName: "refs/heads/develop",
+          kind: "local",
+          isHead: true,
+          remote: null,
+          checkedOutWorktree: {
+            rootId: "main",
+            channelId: null,
+            channelName: null,
+            label: "Conflua",
+            isMain: true,
+            isCurrentRoot: true,
+          },
+        },
+        {
+          name: "feat/collab",
+          fullName: "refs/heads/feat/collab",
+          kind: "local",
+          isHead: false,
+          remote: null,
+          checkedOutWorktree: {
+            rootId: "channel:ch-wt",
+            channelId: "ch-wt",
+            channelName: "collab-wt",
+            label: "conflua-collab-wt",
+            isMain: false,
+            isCurrentRoot: false,
+          },
+        },
+      ],
+    };
+
+    const htmlWithQuote = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(WorkspaceGitCommitDetail, {
+            detail: detailWithWorktrees,
+            loading: false,
+            error: null,
+            selectedSha: detailWithWorktrees.sha,
+            canQuoteToChat: true,
+          }),
+      }),
+    );
+    expect(htmlWithQuote).toContain('data-testid="ws-git-detail-quote-commit"');
+    expect(htmlWithQuote.match(/data-testid="ws-gg-worktree-badge"/g)).toHaveLength(1);
+    expect(htmlWithQuote).toContain("collab-wt");
+    expect(htmlWithQuote).toContain("Checked out in worktree channel: collab-wt");
+
+    const htmlWithoutQuote = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(WorkspaceGitCommitDetail, {
+            detail: detailWithWorktrees,
+            loading: false,
+            error: null,
+            selectedSha: detailWithWorktrees.sha,
+            canQuoteToChat: false,
+          }),
+      }),
+    );
+    expect(htmlWithoutQuote).not.toContain('data-testid="ws-git-detail-quote-commit"');
+  });
 });

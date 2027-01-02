@@ -710,7 +710,7 @@
                             :key="refItem.fullName"
                             class="ws-gg-ref-badge"
                             :class="refBadgeClass(refItem)"
-                            :title="refItem.fullName"
+                            :title="formatRefBadgeTitle(refItem)"
                             :data-ref-full-name="refItem.fullName"
                             data-testid="ws-gg-ref-badge"
                           >
@@ -721,7 +721,16 @@
                               aria-hidden="true"
                             />
                             <GitBranch v-else :size="10" aria-hidden="true" />
-                            <span>{{ refItem.name }}</span>
+                            <span class="ws-gg-ref-name">{{ refItem.name }}</span>
+                            <span
+                              v-if="hasOtherWorktreeCheckout(refItem)"
+                              class="ws-gg-worktree-badge"
+                              :title="formatWorktreeTooltip(refItem.checkedOutWorktree!)"
+                              data-testid="ws-gg-worktree-badge"
+                            >
+                              <FolderGit2 :size="10" aria-hidden="true" />
+                              <span>{{ formatWorktreeLabel(refItem.checkedOutWorktree!) }}</span>
+                            </span>
                           </span>
                           <span
                             class="ws-gg-subject"
@@ -905,6 +914,15 @@
                     }}
                   </ContextMenuLabel>
                   <ContextMenuItem
+                    v-if="canCreateWorktreeChannel"
+                    class="room-menu-action"
+                    data-testid="ws-gg-menu-create-worktree-head-branch"
+                    @select="onContextCreateWorktreeChannel(contextHeadBranch.name)"
+                  >
+                    <FolderGit2 :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuCreateWorktreeFromBranch") }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
                     class="room-menu-action"
                     :disabled="isActionBusy"
                     data-testid="ws-gg-menu-rename-head-branch"
@@ -941,6 +959,39 @@
                   <ContextMenuLabel class="ws-gg-menu-label">
                     {{ t("workspace.gitGraph.menuGroupBranch", { branch: branch.name }) }}
                   </ContextMenuLabel>
+                  <ContextMenuItem
+                    v-if="hasOtherWorktreeCheckout(branch) && branch.checkedOutWorktree?.channelId"
+                    class="room-menu-action"
+                    data-testid="ws-gg-menu-switch-worktree-channel"
+                    @select="onContextSwitchWorktreeChannel(branch.checkedOutWorktree!.channelId!)"
+                  >
+                    <ArrowUpRight :size="14" aria-hidden="true" />
+                    <span>
+                      {{
+                        t("workspace.gitGraph.menuSwitchWorktreeChannel", {
+                          channel: formatWorktreeLabel(branch.checkedOutWorktree!),
+                        })
+                      }}
+                    </span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    v-if="hasOtherWorktreeCheckout(branch) && branch.checkedOutWorktree?.rootId"
+                    class="room-menu-action"
+                    data-testid="ws-gg-menu-view-worktree-in-graph"
+                    @select="onContextViewWorktreeInGraph(branch.checkedOutWorktree!.rootId!)"
+                  >
+                    <FolderGit2 :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuViewWorktreeInGraph") }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    v-if="canCreateWorktreeChannel"
+                    class="room-menu-action"
+                    data-testid="ws-gg-menu-create-worktree-branch"
+                    @select="onContextCreateWorktreeChannel(branch.name)"
+                  >
+                    <FolderGit2 :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuCreateWorktreeFromBranch") }}</span>
+                  </ContextMenuItem>
                   <ContextMenuItem
                     class="room-menu-action"
                     :disabled="isActionBusy"
@@ -1045,6 +1096,15 @@
                   <ContextMenuLabel class="ws-gg-menu-label">
                     {{ t("workspace.gitGraph.menuGroupBranch", { branch: branch.name }) }}
                   </ContextMenuLabel>
+                  <ContextMenuItem
+                    v-if="canCreateWorktreeChannel"
+                    class="room-menu-action"
+                    data-testid="ws-gg-menu-create-worktree-remote-branch"
+                    @select="onContextCreateWorktreeChannel(branch.name)"
+                  >
+                    <FolderGit2 :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuCreateWorktreeFromBranch") }}</span>
+                  </ContextMenuItem>
                   <ContextMenuItem
                     class="room-menu-action"
                     :disabled="isActionBusy"
@@ -1166,6 +1226,19 @@
                   <span>{{ t("workspace.gitGraph.menuCreateBranchHere") }}</span>
                 </ContextMenuItem>
                 <ContextMenuItem
+                  v-if="canCreateWorktreeChannel"
+                  class="room-menu-action"
+                  data-testid="ws-gg-menu-create-worktree-commit"
+                  @select="
+                    onContextCreateWorktreeChannel(
+                      contextTarget.commit.shortSha || contextTarget.commit.sha.slice(0, 8),
+                    )
+                  "
+                >
+                  <FolderGit2 :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuCreateWorktreeFromCommit") }}</span>
+                </ContextMenuItem>
+                <ContextMenuItem
                   class="room-menu-action"
                   :disabled="isActionBusy"
                   data-testid="ws-gg-menu-add-tag"
@@ -1240,6 +1313,15 @@
                   <span>{{ t("workspace.gitGraph.menuResetToCommit") }}</span>
                 </ContextMenuItem>
                 <ContextMenuSeparator class="ws-gg-menu-separator" />
+                <ContextMenuItem
+                  v-if="canQuoteToChat"
+                  class="room-menu-action"
+                  data-testid="ws-gg-menu-quote-commit"
+                  @select="onContextQuoteCommit(contextTarget.commit)"
+                >
+                  <MessageSquareQuote :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuQuoteCommit") }}</span>
+                </ContextMenuItem>
                 <ContextMenuItem
                   class="room-menu-action"
                   data-testid="ws-gg-menu-copy-sha"
@@ -1332,6 +1414,7 @@
             :selected-parent-index="gitGraph.selectedParentIndex.value"
             :parent-out-of-view-hint="parentOutOfViewHint"
             :layout="effectiveDetailLayout"
+            :can-quote-to-chat="canQuoteToChat"
             @close="onCloseDetail"
             @retry="onRetryDetail"
             @toggle-layout="toggleDetailLayout"
@@ -1341,6 +1424,7 @@
             @open-commit-file="onOpenCommitFile"
             @open-working-file="onOpenWorkingFile"
             @view-file-history="onViewFileHistory"
+            @quote-commit="emit('quote-commit', $event)"
           />
 
           <aside
@@ -1872,6 +1956,7 @@
     ArrowLeftRight,
     ArrowRight,
     ArrowUp,
+    ArrowUpRight,
     Check,
     Columns2,
     Copy,
@@ -1879,6 +1964,7 @@
     FileDiff,
     FileText,
     FileWarning,
+    FolderGit2,
     GitBranch,
     GitBranchPlus,
     GitCommitHorizontal,
@@ -1888,6 +1974,7 @@
     Info,
     LoaderCircle,
     LocateFixed,
+    MessageSquareQuote,
     Pencil,
     Play,
     RefreshCw,
@@ -1943,6 +2030,7 @@
   import type {
     WorkspaceBusyAgent,
     WorkspaceChangedFile,
+    WorkspaceGitCheckedOutWorktree,
     WorkspaceGitCommit,
     WorkspaceGitCommitFile,
     WorkspaceGitCommitRef,
@@ -1985,6 +2073,7 @@
   import WorkspaceGitResetDialog from "./WorkspaceGitResetDialog.vue";
   import WorkspaceGitStashDialog from "./WorkspaceGitStashDialog.vue";
   import WorkspaceGitTagDialog from "./WorkspaceGitTagDialog.vue";
+  import { formatWorkspaceCommitReference } from "./workspaceContextMenu";
   import { useWorkspaceText } from "./workspaceI18n";
   import { normalizeRelativePath } from "./workspacePaths";
 
@@ -2046,16 +2135,23 @@
     defineProps<{
       workspace: WorkspaceMultiRootStore;
       showExternalIdeButton?: boolean;
+      canQuoteToChat?: boolean;
+      canCreateWorktreeChannel?: boolean;
       externalIdeLabel?: string;
     }>(),
     {
       showExternalIdeButton: false,
+      canQuoteToChat: false,
+      canCreateWorktreeChannel: false,
       externalIdeLabel: "",
     },
   );
 
   const emit = defineEmits<{
     (e: "open-external", payload: WorkspaceExternalOpenPayload): void;
+    (e: "quote-commit", text: string): void;
+    (e: "switch-channel", channelId: string): void;
+    (e: "create-worktree-channel", payload: { baseBranch: string }): void;
   }>();
 
   const t = useWorkspaceText();
@@ -2727,13 +2823,87 @@
     return root.branch ? `${base} (${root.branch})` : base;
   }
 
+  function hasOtherWorktreeCheckout(item: WorkspaceGitCommitRef): boolean {
+    return Boolean(
+      item.kind === "local" && item.checkedOutWorktree && !item.checkedOutWorktree.isCurrentRoot,
+    );
+  }
+
+  function formatWorktreeLabel(wt: WorkspaceGitCheckedOutWorktree): string {
+    if (wt.isMain) {
+      return t("workspace.gitGraph.worktreeMainShort");
+    }
+    return wt.channelName?.trim() || wt.label;
+  }
+
+  function formatWorktreeTooltip(wt: WorkspaceGitCheckedOutWorktree): string {
+    if (wt.isMain) {
+      return t("workspace.gitGraph.worktreeTooltipMain", { label: wt.label });
+    }
+    if (wt.channelName?.trim()) {
+      return t("workspace.gitGraph.worktreeTooltipChannel", { channel: wt.channelName.trim() });
+    }
+    return t("workspace.gitGraph.worktreeTooltipExternal", { label: wt.label });
+  }
+
+  function formatRefBadgeTitle(item: WorkspaceGitCommitRef): string {
+    if (hasOtherWorktreeCheckout(item)) {
+      return `${item.fullName} · ${formatWorktreeTooltip(item.checkedOutWorktree!)}`;
+    }
+    return item.fullName;
+  }
+
   function refBadgeClass(item: WorkspaceGitCommitRef): Record<string, boolean> {
     return {
       "is-local": item.kind === "local",
       "is-remote": item.kind === "remote",
       "is-tag": item.kind === "tag",
       "is-head": item.isHead,
+      "has-worktree": hasOtherWorktreeCheckout(item),
     };
+  }
+
+  function onContextSwitchWorktreeChannel(channelId: string): void {
+    const trimmed = channelId.trim();
+    if (!trimmed) {
+      return;
+    }
+    emit("switch-channel", trimmed);
+  }
+
+  async function onContextViewWorktreeInGraph(rootId: string): Promise<void> {
+    const trimmed = rootId.trim();
+    if (!trimmed) {
+      return;
+    }
+    if (!props.workspace.rootById.value.has(trimmed)) {
+      await props.workspace.loadRoots(true);
+    }
+    await gitGraph.selectRoot(trimmed);
+  }
+
+  function onContextCreateWorktreeChannel(baseBranch: string): void {
+    if (!props.canCreateWorktreeChannel) {
+      return;
+    }
+    const trimmed = baseBranch.trim();
+    if (!trimmed) {
+      return;
+    }
+    emit("create-worktree-channel", { baseBranch: trimmed });
+  }
+
+  function onContextQuoteCommit(commit: WorkspaceGitCommit): void {
+    if (!props.canQuoteToChat) {
+      return;
+    }
+    const text = formatWorkspaceCommitReference({
+      shortSha: commit.shortSha || commit.sha.slice(0, 8),
+      subject: commit.subject,
+    });
+    if (text) {
+      emit("quote-commit", text);
+    }
   }
 
   function formatShortCommitDate(iso: string): string {
@@ -4932,6 +5102,10 @@
     onContextDeleteTag,
     onContextSelectForCompare,
     onContextCompareWithAnchor,
+    onContextSwitchWorktreeChannel,
+    onContextViewWorktreeInGraph,
+    onContextCreateWorktreeChannel,
+    onContextQuoteCommit,
     onOpenConflictFile,
     onOpenConflictExternal,
     onCommitRowClick,
@@ -5782,10 +5956,35 @@
     font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
+  }
+
+  .ws-gg-ref-badge.has-worktree {
+    max-width: 268px;
+  }
+
+  .ws-gg-ref-name {
+    overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .ws-gg-ref-badge > span {
+  .ws-gg-worktree-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+    max-width: 96px;
+    height: 14px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: hsl(var(--background) / 0.78);
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-micro);
+    line-height: 1;
+    font-weight: 500;
+    overflow: hidden;
+  }
+
+  .ws-gg-worktree-badge > span {
     overflow: hidden;
     text-overflow: ellipsis;
   }

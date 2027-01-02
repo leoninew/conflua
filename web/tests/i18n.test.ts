@@ -167,6 +167,20 @@ describe("translations", () => {
     expect(i18n.global.t("workspace.gitGraph.pushForceWithLeaseConfirm")).toContain(
       "--force-with-lease",
     );
+    expect(i18n.global.t("workspace.gitGraph.worktreeTooltipChannel", { channel: "wt-a" })).toBe(
+      "已检出于 Worktree 频道：wt-a",
+    );
+    expect(i18n.global.t("workspace.gitGraph.menuQuoteCommit")).toBe("引用提交到聊天");
+    expect(i18n.global.t("workspace.mobile.toggleHistory")).toBe("查看提交历史");
+    expect(
+      i18n.global.t("workspace.mobile.commitDiffSubtitle", {
+        parent: "bbbb2222",
+        commit: "aaaa1111",
+      }),
+    ).toBe("bbbb2222 → aaaa1111");
+    expect(i18n.global.t("workspace.mobile.commitDiffRootSubtitle", { commit: "aaaa1111" })).toBe(
+      "初始提交 · aaaa1111",
+    );
     expect(i18n.global.t("workspace.changes.amendLabel")).toContain("Amend");
     expect(i18n.global.t("settings.autoReadHint")).not.toContain("朗读按钮");
     expect(i18n.global.t("details.deleteMessageTitle", { seq: 7 })).toBe("删除消息 #7");
@@ -199,6 +213,20 @@ describe("translations", () => {
     ).toBe("app.ts (stash@{0})");
     expect(i18n.global.t("workspace.gitGraph.pushForceWithLeaseConfirm")).toContain(
       "--force-with-lease",
+    );
+    expect(i18n.global.t("workspace.gitGraph.worktreeTooltipChannel", { channel: "wt-a" })).toBe(
+      "Checked out in worktree channel: wt-a",
+    );
+    expect(i18n.global.t("workspace.gitGraph.menuQuoteCommit")).toBe("Quote commit to chat");
+    expect(i18n.global.t("workspace.mobile.toggleHistory")).toBe("Show commit history");
+    expect(
+      i18n.global.t("workspace.mobile.commitDiffSubtitle", {
+        parent: "bbbb2222",
+        commit: "aaaa1111",
+      }),
+    ).toBe("bbbb2222 → aaaa1111");
+    expect(i18n.global.t("workspace.mobile.commitDiffRootSubtitle", { commit: "aaaa1111" })).toBe(
+      "Initial commit · aaaa1111",
     );
     expect(i18n.global.t("workspace.changes.amendLabel")).toBe("Amend previous commit");
     expect(i18n.global.t("settings.autoReadHint")).not.toContain("speaker action");

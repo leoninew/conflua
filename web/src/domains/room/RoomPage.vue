@@ -171,10 +171,14 @@
       :show-external-ide-button="canOpenLocalDesktopWorkspace"
       :can-open-local-actions="canOpenLocalDesktopWorkspace"
       :can-quote-to-chat="!isArchivedChannel"
+      :can-create-worktree-channel="!isDirectCurrentRoom"
       :external-ide-label="externalIdeButtonLabel"
       @open-external="handleOpenWorkspaceExternal"
       @open-explorer="handleOpenWorkspaceExplorer"
       @quote-path="handleQuoteWorkspacePath"
+      @quote-commit="handleQuoteWorkspaceCommit"
+      @switch-channel="handleSwitchChannelFromGitGraph"
+      @create-worktree-channel="handleCreateWorktreeChannelFromGitGraph"
       @preview-image="handlePreviewWorkspaceImage"
     />
 
@@ -585,6 +589,7 @@
             :active="active && mobile && activeMainTab === 'files' && !mobileViewerOpen"
             @open-file="handleMobileOpenFile"
             @open-diff="handleMobileOpenDiff"
+            @open-commit-diff="handleMobileOpenCommitDiff"
           />
         </TabsContent>
       </TabsRoot>
@@ -744,6 +749,7 @@
     isWorkspaceRequestCanceledError,
     resolveWorkspaceFileLink,
     useWorkspaceMultiRoot,
+    type MobileOpenCommitDiffPayload,
     type MobileViewerEntry,
     type WorkspaceExternalOpenPayload,
   } from "@/domains/workspace";
@@ -1457,6 +1463,7 @@
         desktopWorkspaceActivatedRoomId.value === currentRoomId.value
       ) {
         void workspaceStore.loadRoots(true);
+        workspaceStore.notifyGitGraphChanged();
       }
     },
   });
@@ -1856,6 +1863,20 @@
     });
   }
 
+  function handleMobileOpenCommitDiff(payload: MobileOpenCommitDiffPayload): void {
+    openMobileViewer({
+      rootId: payload.rootId,
+      path: payload.path,
+      viewKind: "commit-diff",
+      source: "browser",
+      commitSha: payload.commitSha,
+      commitShortSha: payload.commitShortSha,
+      parentSha: payload.parentSha,
+      parentIndex: payload.parentIndex,
+      oldPath: payload.oldPath,
+    });
+  }
+
   async function handleOpenWorkspaceFile(payload: {
     path: string;
     line?: number;
@@ -2163,6 +2184,38 @@
     }
     sidebarView.value = "channels";
     void composerFocus.focusInChat({ kind: "insertText", text: formatted });
+  }
+
+  function handleQuoteWorkspaceCommit(text: string): void {
+    if (isArchivedChannel.value) {
+      return;
+    }
+    const trimmed = text.trim();
+    if (!trimmed) {
+      return;
+    }
+    sidebarView.value = "channels";
+    void composerFocus.focusInChat({ kind: "insertText", text: trimmed });
+  }
+
+  function handleSwitchChannelFromGitGraph(channelId: string): void {
+    const trimmed = channelId.trim();
+    if (!trimmed) {
+      return;
+    }
+    sidebarView.value = "channels";
+    void dataSync.selectChannel(trimmed);
+  }
+
+  function handleCreateWorktreeChannelFromGitGraph(payload: { baseBranch: string }): void {
+    if (isDirectCurrentRoom.value) {
+      return;
+    }
+    const baseBranch = payload.baseBranch.trim();
+    mutations.openChannelCreate({
+      useWorktree: true,
+      ...(baseBranch ? { baseBranch } : {}),
+    });
   }
 
   async function handleOpenGitGraphFromHeader(): Promise<void> {

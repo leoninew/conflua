@@ -147,6 +147,15 @@ export type WorkspaceGitDiffResponse = {
 
 export type WorkspaceGitRefKind = "local" | "remote" | "tag";
 
+export interface WorkspaceGitCheckedOutWorktree {
+  rootId: string | null;
+  channelId: string | null;
+  channelName: string | null;
+  label: string;
+  isMain: boolean;
+  isCurrentRoot: boolean;
+}
+
 export type WorkspaceGitRef = {
   name: string;
   fullName: string;
@@ -155,7 +164,10 @@ export type WorkspaceGitRef = {
   isHead: boolean;
   upstream: string | null;
   remote: string | null;
+  checkedOutWorktree?: WorkspaceGitCheckedOutWorktree | null;
 };
+
+export type WorkspaceGitRefItem = WorkspaceGitRef;
 
 export type WorkspaceGitRefsResponse = {
   rootId: string;
@@ -176,6 +188,7 @@ export type WorkspaceGitCommitRef = {
   kind: WorkspaceGitRefKind;
   isHead: boolean;
   remote: string | null;
+  checkedOutWorktree?: WorkspaceGitCheckedOutWorktree | null;
 };
 
 export type WorkspaceGitCommit = {
@@ -914,6 +927,26 @@ function isWorkspaceGitDiffResponse(value: unknown): value is WorkspaceGitDiffRe
   );
 }
 
+function isWorkspaceGitCheckedOutWorktree(value: unknown): value is WorkspaceGitCheckedOutWorktree {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNullableString(value.rootId) &&
+    isNullableString(value.channelId) &&
+    isNullableString(value.channelName) &&
+    isNonEmptyString(value.label) &&
+    typeof value.isMain === "boolean" &&
+    typeof value.isCurrentRoot === "boolean"
+  );
+}
+
+function isOptionalNullableCheckedOutWorktree(
+  value: unknown,
+): value is WorkspaceGitCheckedOutWorktree | null | undefined {
+  return value === undefined || value === null || isWorkspaceGitCheckedOutWorktree(value);
+}
+
 function isWorkspaceGitRef(value: unknown): value is WorkspaceGitRef {
   if (!isRecord(value)) {
     return false;
@@ -925,7 +958,8 @@ function isWorkspaceGitRef(value: unknown): value is WorkspaceGitRef {
     isNonEmptyString(value.commitSha) &&
     typeof value.isHead === "boolean" &&
     isNullableString(value.upstream) &&
-    isNullableString(value.remote)
+    isNullableString(value.remote) &&
+    isOptionalNullableCheckedOutWorktree(value.checkedOutWorktree)
   );
 }
 
@@ -957,7 +991,8 @@ function isWorkspaceGitCommitRef(value: unknown): value is WorkspaceGitCommitRef
     isNonEmptyString(value.fullName) &&
     isGitRefKind(value.kind) &&
     typeof value.isHead === "boolean" &&
-    isNullableString(value.remote)
+    isNullableString(value.remote) &&
+    isOptionalNullableCheckedOutWorktree(value.checkedOutWorktree)
   );
 }
 

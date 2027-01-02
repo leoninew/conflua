@@ -23,7 +23,7 @@
         <div class="ws-mv-title-row">
           <span class="ws-mv-title" :title="currentEntry.path">{{ entryName }}</span>
           <span
-            v-if="currentEntry.viewKind === 'diff'"
+            v-if="isDiffEntry"
             class="status-badge status-badge-sm ws-mv-mode-pill"
             data-tone="info"
             >Diff</span
@@ -122,12 +122,27 @@
     </div>
 
     <div
+      v-if="isCommitDiffEntry && !loading && !error && activeDiffData && activeDiffData.oldPath"
+      class="ws-mv-rename-banner"
+      data-testid="ws-mobile-viewer-rename-banner"
+    >
+      <span>
+        {{
+          t("workspace.gitGraph.commitDiffRenameLabel", {
+            oldPath: activeDiffData.oldPath,
+            path: activeDiffData.path,
+          })
+        }}
+      </span>
+    </div>
+
+    <div
       v-if="
-        currentEntry.viewKind === 'diff' &&
+        isDiffEntry &&
         !loading &&
         !error &&
-        diffData &&
-        !diffData.isBinary &&
+        activeDiffData &&
+        !activeDiffData.isBinary &&
         !isDiffBodyTruncatedEmpty
       "
       class="ws-mv-diff-bar"
@@ -180,9 +195,10 @@
         </div>
 
         <button
+          v-if="!isCommitDiffEntry"
           type="button"
           class="ws-mv-nav-btn is-source"
-          :disabled="diffData.modifiedExists === false"
+          :disabled="activeDiffData.modifiedExists === false"
           :aria-label="t('workspace.stage.viewSourceFile')"
           :title="t('workspace.stage.viewSourceFile')"
           data-testid="ws-mobile-viewer-diff-source"
@@ -197,11 +213,7 @@
       <div v-if="loading" class="ws-mv-state" data-testid="ws-mobile-viewer-loading">
         <LoaderCircle class="ws-spin" :size="20" aria-hidden="true" />
         <span>
-          {{
-            currentEntry.viewKind === "diff"
-              ? t("workspace.stage.loadingDiff")
-              : t("workspace.stage.loadingFile")
-          }}
+          {{ isDiffEntry ? t("workspace.stage.loadingDiff") : t("workspace.stage.loadingFile") }}
         </span>
       </div>
 
@@ -209,7 +221,7 @@
         <AlertCircle :size="22" aria-hidden="true" />
         <span>
           {{
-            currentEntry.viewKind === "diff"
+            isDiffEntry
               ? t("workspace.stage.loadDiffError")
               : isFileNotFoundError
                 ? t("workspace.stage.fileNotFoundError")
@@ -239,9 +251,9 @@
         </div>
       </div>
 
-      <template v-else-if="currentEntry.viewKind === 'diff' && diffData">
+      <template v-else-if="isDiffEntry && activeDiffData">
         <div
-          v-if="diffData.isBinary"
+          v-if="activeDiffData.isBinary"
           class="ws-mv-guard-card"
           data-testid="ws-mobile-viewer-diff-binary"
         >
@@ -261,17 +273,18 @@
         </div>
 
         <template v-else>
-          <div v-if="diffData.truncated" class="ws-mv-truncated-banner">
+          <div v-if="activeDiffData.truncated" class="ws-mv-truncated-banner">
             <AlertCircle :size="13" aria-hidden="true" />
             <span>{{ t("workspace.stage.diffTruncatedHint") }}</span>
           </div>
           <WorkspaceDiffView
             ref="diffViewRef"
-            :original-content="diffData.originalContent"
-            :modified-content="diffData.modifiedContent"
-            :language="inferLanguageFromPath(currentEntry.path, diffData.languageHint)"
+            :cache-key="entryKey"
+            :original-content="activeDiffData.originalContent"
+            :modified-content="activeDiffData.modifiedContent"
+            :language="inferLanguageFromPath(currentEntry.path, activeDiffData.languageHint)"
             :path="currentEntry.path"
-            :head-sha="activeHeadSha"
+            :head-sha="isCommitDiffEntry ? (currentEntry.commitSha ?? null) : activeHeadSha"
             :root-label="rootBadgeLabel"
             :render-side-by-side="false"
             :mobile="true"
@@ -434,10 +447,12 @@
   import {
     buildWorkspaceRawUrl,
     fetchWorkspaceFile,
+    fetchWorkspaceGitCommitDiff,
     fetchWorkspaceGitDiff,
   } from "@/services/workspaceFilesApi";
   import type {
     WorkspaceFileResponse,
+    WorkspaceGitCommitDiffResponse,
     WorkspaceGitDiffResponse,
   } from "@/services/workspaceFilesApi";
   import { copyText } from "@/utils/clipboard";
@@ -469,6 +484,11 @@
     column?: number;
     source?: "chat" | "browser" | "link";
     initialFileData?: WorkspaceFileResponse;
+    commitSha?: string;
+    commitShortSha?: string;
+    parentSha?: string | null;
+    parentIndex?: number;
+    oldPath?: string | null;
   };
 
   const props = defineProps<{
@@ -488,6 +508,7 @@
   const error = ref<unknown>(null);
   const fileData = ref<WorkspaceFileResponse | null>(null);
   const diffData = ref<WorkspaceGitDiffResponse | null>(null);
+  const commitDiffData = ref<WorkspaceGitCommitDiffResponse | null>(null);
   const requestSeq = ref(0);
   const wordWrap = ref(false);
   const copied = ref(false);
@@ -543,10 +564,21 @@
 
   const currentEntry = computed<MobileViewerEntry | null>(() => stack.value.at(-1) ?? null);
 
+  const isCommitDiffEntry = computed(() => currentEntry.value?.viewKind === "commit-diff");
+  const isDiffEntry = computed(
+    () => currentEntry.value?.viewKind === "diff" || isCommitDiffEntry.value,
+  );
+  const activeDiffData = computed<WorkspaceGitDiffResponse | WorkspaceGitCommitDiffResponse | null>(
+    () => (isCommitDiffEntry.value ? commitDiffData.value : diffData.value),
+  );
+
   const entryKey = computed(() => {
     const entry = currentEntry.value;
     if (!entry) {
       return "";
+    }
+    if (entry.viewKind === "commit-diff") {
+      return `${entry.rootId}\0${entry.path}\0${entry.viewKind}\0${entry.commitSha ?? ""}\0${entry.parentIndex ?? 0}\0${entry.oldPath ?? ""}`;
     }
     return `${entry.rootId}\0${entry.path}\0${entry.viewKind}`;
   });
@@ -577,6 +609,19 @@
     if (!entry) {
       return "";
     }
+    if (entry.viewKind === "commit-diff") {
+      const commitShort = entry.commitShortSha || entry.commitSha?.slice(0, 8) || "";
+      const resolvedParent = commitDiffData.value?.parentSha ?? entry.parentSha ?? null;
+      if (resolvedParent) {
+        return t("workspace.mobile.commitDiffSubtitle", {
+          parent: resolvedParent.slice(0, 8),
+          commit: commitShort,
+        });
+      }
+      return t("workspace.mobile.commitDiffRootSubtitle", {
+        commit: commitShort,
+      });
+    }
     if (entry.viewKind === "diff") {
       return activeHeadSha.value
         ? t("workspace.mobile.diffHeaderSubtitle", { sha: activeHeadSha.value.slice(0, 8) })
@@ -587,7 +632,7 @@
 
   const isInlineImagePreview = computed(() => {
     const entry = currentEntry.value;
-    if (!entry || entry.viewKind === "diff" || !isImagePath(entry.path)) {
+    if (!entry || isDiffEntry.value || !isImagePath(entry.path)) {
       return false;
     }
     return !(isSvgPath(entry.path) && entry.viewKind === "source");
@@ -640,7 +685,7 @@
   });
 
   const isDiffBodyTruncatedEmpty = computed(() => {
-    const data = diffData.value;
+    const data = activeDiffData.value;
     return Boolean(
       data &&
       data.truncated &&
@@ -671,8 +716,10 @@
     if (!entry || loading.value || error.value) {
       return false;
     }
-    if (entry.viewKind === "diff") {
-      return Boolean(diffData.value && !diffData.value.isBinary && !isDiffBodyTruncatedEmpty.value);
+    if (isDiffEntry.value) {
+      return Boolean(
+        activeDiffData.value && !activeDiffData.value.isBinary && !isDiffBodyTruncatedEmpty.value,
+      );
     }
     if (entry.viewKind === "source") {
       return Boolean(
@@ -690,11 +737,15 @@
     if (!entry || loading.value || error.value) {
       return "";
     }
-    if (entry.viewKind === "diff") {
-      if (!diffData.value || diffData.value.isBinary || isDiffBodyTruncatedEmpty.value) {
+    if (isDiffEntry.value) {
+      if (
+        !activeDiffData.value ||
+        activeDiffData.value.isBinary ||
+        isDiffBodyTruncatedEmpty.value
+      ) {
         return "";
       }
-      return diffData.value.unifiedDiff || diffData.value.modifiedContent;
+      return activeDiffData.value.unifiedDiff || activeDiffData.value.modifiedContent;
     }
     if (
       !fileData.value ||
@@ -714,15 +765,16 @@
     if (!entry) {
       return "";
     }
-    const hint =
-      entry.viewKind === "diff" ? diffData.value?.languageHint : fileData.value?.languageHint;
+    const hint = isDiffEntry.value
+      ? activeDiffData.value?.languageHint
+      : fileData.value?.languageHint;
     return formatLanguageLabel(entry.path, hint);
   });
 
   const isFileNotFoundError = computed(
     () =>
       currentEntry.value !== null &&
-      currentEntry.value.viewKind !== "diff" &&
+      !isDiffEntry.value &&
       isWorkspaceFileNotFoundError(error.value),
   );
 
@@ -751,8 +803,8 @@
     );
 
     if (!loading.value && !error.value) {
-      if (entry.viewKind === "diff" && diffData.value) {
-        if (!diffData.value.isBinary && !isDiffBodyTruncatedEmpty.value) {
+      if (isDiffEntry.value && activeDiffData.value) {
+        if (!activeDiffData.value.isBinary && !isDiffBodyTruncatedEmpty.value) {
           items.push(
             t("workspace.stage.statusChanges", {
               current: hunkCurrent.value,
@@ -807,6 +859,7 @@
     error.value = null;
     fileData.value = null;
     diffData.value = null;
+    commitDiffData.value = null;
     hunkCurrent.value = 0;
     hunkTotal.value = 0;
     imageNaturalSize.value = null;
@@ -834,9 +887,11 @@
     imageLoadError.value = false;
     clearCopyFeedback();
 
+    const entryIsDiff = entry.viewKind === "diff" || entry.viewKind === "commit-diff";
+
     if (
       !force &&
-      entry.viewKind !== "diff" &&
+      !entryIsDiff &&
       fileData.value &&
       fileData.value.rootId === entry.rootId &&
       normalizeRelativePath(fileData.value.path) === entry.path
@@ -848,12 +903,13 @@
 
     if (
       !force &&
-      entry.viewKind !== "diff" &&
+      !entryIsDiff &&
       entry.initialFileData &&
       entry.initialFileData.rootId === entry.rootId &&
       normalizeRelativePath(entry.initialFileData.path) === entry.path
     ) {
       diffData.value = null;
+      commitDiffData.value = null;
       fileData.value = entry.initialFileData;
       delete entry.initialFileData;
       error.value = null;
@@ -873,6 +929,20 @@
       return;
     }
 
+    if (
+      !force &&
+      entry.viewKind === "commit-diff" &&
+      commitDiffData.value &&
+      commitDiffData.value.rootId === entry.rootId &&
+      commitDiffData.value.sha === (entry.commitSha ?? "") &&
+      (commitDiffData.value.parentIndex ?? 0) === (entry.parentIndex ?? 0) &&
+      normalizeRelativePath(commitDiffData.value.path) === entry.path
+    ) {
+      error.value = null;
+      loading.value = false;
+      return;
+    }
+
     const controller = new AbortController();
     activeController = controller;
     const seq = requestSeq.value;
@@ -880,8 +950,24 @@
     error.value = null;
 
     try {
-      if (entry.viewKind === "diff") {
+      if (entry.viewKind === "commit-diff") {
         fileData.value = null;
+        diffData.value = null;
+        const data = await fetchWorkspaceGitCommitDiff(roomId, {
+          rootId: entry.rootId,
+          sha: entry.commitSha ?? "",
+          path: entry.path,
+          ...(entry.oldPath ? { oldPath: entry.oldPath } : {}),
+          ...(entry.parentIndex !== undefined ? { parentIndex: entry.parentIndex } : {}),
+          signal: controller.signal,
+        });
+        if (disposed || seq !== requestSeq.value || controller.signal.aborted) {
+          return;
+        }
+        commitDiffData.value = data;
+      } else if (entry.viewKind === "diff") {
+        fileData.value = null;
+        commitDiffData.value = null;
         const data = await fetchWorkspaceGitDiff(roomId, {
           rootId: entry.rootId,
           path: entry.path,
@@ -893,6 +979,7 @@
         diffData.value = data;
       } else {
         diffData.value = null;
+        commitDiffData.value = null;
         const data = await fetchWorkspaceFile(roomId, {
           rootId: entry.rootId,
           path: entry.path,
@@ -1221,6 +1308,22 @@
     font-size: var(--font-size-micro);
     line-height: 1.4;
     font-weight: 500;
+  }
+
+  .ws-mv-rename-banner {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 5px 12px;
+    border-bottom: 1px solid hsl(var(--border));
+    background: hsl(var(--muted) / 0.45);
+    color: hsl(var(--muted-foreground));
+    font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+    font-size: var(--font-size-micro);
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .ws-mv-diff-bar {

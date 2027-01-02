@@ -3,6 +3,7 @@ import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import type { ChannelArchiveConfirm } from "@/domains/channel/ChannelArchiveDialog.vue";
 import { nextChannelName } from "@/domains/channel/channelName";
 import { useChannelArchive } from "@/domains/channel/useChannelArchive";
+import type { ChannelCreatePrefill } from "@/domains/channel/useChannelCreation";
 import type { useMessageQueue } from "@/domains/room/useMessageQueue";
 import type { useRoomDataSync } from "@/domains/room/useRoomDataSync";
 import {
@@ -69,6 +70,7 @@ export function useChannelMutations(options: ChannelMutationsOptions) {
   } = options;
 
   const channelCreateOpen = ref(false);
+  const channelCreatePrefill = ref<ChannelCreatePrefill | undefined>();
   const creatingChannel = ref(false);
   const inlineRenamingChannelId = ref<string | undefined>();
   const inlineRenameSavingChannelId = ref<string | undefined>();
@@ -102,17 +104,40 @@ export function useChannelMutations(options: ChannelMutationsOptions) {
     restoreTarget.value = undefined;
   });
 
+  function sanitizeChannelCreatePrefill(prefill: unknown): ChannelCreatePrefill | undefined {
+    if (!prefill || typeof prefill !== "object") {
+      return undefined;
+    }
+    const raw = prefill as Record<string, unknown>;
+    const normalized: ChannelCreatePrefill = {};
+    let hasField = false;
+    if (typeof raw.useWorktree === "boolean") {
+      normalized.useWorktree = raw.useWorktree;
+      hasField = true;
+    }
+    if (typeof raw.baseBranch === "string" && raw.baseBranch.trim()) {
+      normalized.baseBranch = raw.baseBranch.trim();
+      hasField = true;
+    }
+    if (typeof raw.worktreeName === "string" && raw.worktreeName.trim()) {
+      normalized.worktreeName = raw.worktreeName.trim();
+      hasField = true;
+    }
+    return hasField ? normalized : undefined;
+  }
+
   function cancelInlineRename(channelId?: string): void {
     if (!channelId || inlineRenamingChannelId.value === channelId) {
       inlineRenamingChannelId.value = undefined;
     }
   }
 
-  function openChannelCreate(): void {
+  function openChannelCreate(prefill?: ChannelCreatePrefill): void {
     if (!currentChannelId.value) {
       return;
     }
     cancelInlineRename();
+    channelCreatePrefill.value = sanitizeChannelCreatePrefill(prefill);
     channelCreateOpen.value = true;
   }
 
@@ -213,6 +238,7 @@ export function useChannelMutations(options: ChannelMutationsOptions) {
 
   function closeChannelCreate(): void {
     channelCreateOpen.value = false;
+    channelCreatePrefill.value = undefined;
   }
 
   function closeChannelEdit(): void {
@@ -233,7 +259,9 @@ export function useChannelMutations(options: ChannelMutationsOptions) {
 
   async function openCreatedChannel(channelId: string): Promise<void> {
     channelCreateOpen.value = false;
+    channelCreatePrefill.value = undefined;
     toasts.success({ key: "notice.channelCreated" });
+    options.onChannelCreated?.(channelId);
     if (!currentRoomId.value) {
       return;
     }
@@ -368,6 +396,7 @@ export function useChannelMutations(options: ChannelMutationsOptions) {
 
   return {
     channelCreateOpen,
+    channelCreatePrefill,
     creatingChannel,
     inlineRenamingChannelId,
     inlineRenameSaving,

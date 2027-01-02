@@ -244,6 +244,7 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
 
   return {
     channelCreateOpen: channelMutations.channelCreateOpen,
+    channelCreatePrefill: channelMutations.channelCreatePrefill,
     creatingChannel: channelMutations.creatingChannel,
     inlineRenamingChannelId: channelMutations.inlineRenamingChannelId,
     inlineRenameSaving: channelMutations.inlineRenameSaving,

@@ -2059,4 +2059,99 @@ describe("workspaceFilesApi", () => {
       requestId: "req_tag_409",
     });
   });
+
+  it("validates optional checkedOutWorktree metadata on git refs, log, and commit detail responses", async () => {
+    const channelWorktree = {
+      rootId: "channel:ch-wt",
+      channelId: "ch-wt",
+      channelName: "feat-collab",
+      label: "conflua-feat-collab",
+      isMain: false,
+      isCurrentRoot: false,
+    };
+    const externalWorktree = {
+      rootId: null,
+      channelId: null,
+      channelName: null,
+      label: "external-wt",
+      isMain: false,
+      isCurrentRoot: false,
+    };
+
+    const refsWithWorktree: WorkspaceGitRefsResponse = {
+      ...GIT_REFS_FIXTURE,
+      refs: [
+        { ...GIT_REFS_FIXTURE.refs[0]!, checkedOutWorktree: channelWorktree },
+        { ...GIT_REFS_FIXTURE.refs[1]!, checkedOutWorktree: null },
+      ],
+    };
+    respond(refsWithWorktree);
+    await expect(fetchWorkspaceGitRefs("room-1", { rootId: "main" })).resolves.toEqual(
+      refsWithWorktree,
+    );
+
+    const logWithWorktree: WorkspaceGitLogResponse = {
+      ...GIT_LOG_FIXTURE,
+      commits: [
+        {
+          ...GIT_LOG_FIXTURE.commits[0]!,
+          refs: [{ ...GIT_LOG_FIXTURE.commits[0]!.refs[0]!, checkedOutWorktree: externalWorktree }],
+        },
+      ],
+    };
+    respond(logWithWorktree);
+    await expect(fetchWorkspaceGitLog("room-1", { rootId: "main" })).resolves.toEqual(
+      logWithWorktree,
+    );
+
+    const detailWithWorktree: WorkspaceGitCommitDetailResponse = {
+      ...GIT_COMMIT_DETAIL_FIXTURE,
+      refs: [
+        {
+          name: "feat/collab",
+          fullName: "refs/heads/feat/collab",
+          kind: "local",
+          isHead: false,
+          remote: null,
+          checkedOutWorktree: channelWorktree,
+        },
+      ],
+    };
+    respond(detailWithWorktree);
+    await expect(
+      fetchWorkspaceGitCommitDetail("room-1", { rootId: "main", sha: "d571d62c" }),
+    ).resolves.toEqual(detailWithWorktree);
+
+    // Rejects malformed checkedOutWorktree payloads
+    respond({
+      ...GIT_REFS_FIXTURE,
+      refs: [
+        {
+          ...GIT_REFS_FIXTURE.refs[0]!,
+          checkedOutWorktree: { ...channelWorktree, label: "" },
+        },
+      ],
+    });
+    await expect(fetchWorkspaceGitRefs("room-1", { rootId: "main" })).rejects.toMatchObject({
+      kind: "contract_mismatch",
+    });
+
+    respond({
+      ...GIT_LOG_FIXTURE,
+      commits: [
+        {
+          ...GIT_LOG_FIXTURE.commits[0]!,
+          refs: [
+            {
+              ...GIT_LOG_FIXTURE.commits[0]!.refs[0]!,
+              checkedOutWorktree: { ...channelWorktree, isCurrentRoot: "no" },
+            },
+          ],
+        },
+      ],
+    });
+    await expect(fetchWorkspaceGitLog("room-1", { rootId: "main" })).rejects.toMatchObject({
+      kind: "contract_mismatch",
+    });
+  });
 });

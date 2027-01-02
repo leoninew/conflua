@@ -179,6 +179,17 @@ pub enum WorkspaceGitRefKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitCheckedOutWorktree {
+    pub root_id: Option<String>,
+    pub channel_id: Option<String>,
+    pub channel_name: Option<String>,
+    pub label: String,
+    pub is_main: bool,
+    pub is_current_root: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkspaceGitRefItem {
     pub name: String,
     pub full_name: String,
@@ -187,6 +198,8 @@ pub struct WorkspaceGitRefItem {
     pub is_head: bool,
     pub upstream: Option<String>,
     pub remote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_out_worktree: Option<WorkspaceGitCheckedOutWorktree>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +226,8 @@ pub struct WorkspaceGitCommitRef {
     pub kind: WorkspaceGitRefKind,
     pub is_head: bool,
     pub remote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_out_worktree: Option<WorkspaceGitCheckedOutWorktree>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

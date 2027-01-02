@@ -1,26 +1,29 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::dto::{
-    WorkspaceGitCommitDetailResponse, WorkspaceGitCommitDiffResponse, WorkspaceGitCommitFileChange,
-    WorkspaceGitCommitFileResponse, WorkspaceGitCommitRef, WorkspaceGitCommitStats,
-    WorkspaceGitCommitSummary, WorkspaceGitCompareDiffResponse, WorkspaceGitCompareResponse,
-    WorkspaceGitLogOptions, WorkspaceGitLogResponse, WorkspaceGitRefItem, WorkspaceGitRefKind,
-    WorkspaceGitRefsResponse, WorkspaceGitRemoteItem, WorkspaceGitRemotesResponse,
-    WorkspaceGitStashDetailResponse, WorkspaceGitStashDiffResponse, WorkspaceGitStashItem,
-    WorkspaceGitStashesResponse, WorkspaceGitTagDetailResponse,
+    WorkspaceGitCheckedOutWorktree, WorkspaceGitCommitDetailResponse,
+    WorkspaceGitCommitDiffResponse, WorkspaceGitCommitFileChange, WorkspaceGitCommitFileResponse,
+    WorkspaceGitCommitRef, WorkspaceGitCommitStats, WorkspaceGitCommitSummary,
+    WorkspaceGitCompareDiffResponse, WorkspaceGitCompareResponse, WorkspaceGitLogOptions,
+    WorkspaceGitLogResponse, WorkspaceGitRefItem, WorkspaceGitRefKind, WorkspaceGitRefsResponse,
+    WorkspaceGitRemoteItem, WorkspaceGitRemotesResponse, WorkspaceGitStashDetailResponse,
+    WorkspaceGitStashDiffResponse, WorkspaceGitStashItem, WorkspaceGitStashesResponse,
+    WorkspaceGitTagDetailResponse,
 };
 use crate::errors::WorkspaceFilesError;
 use crate::local_git::{
     build_unified_diff, count_text_lines, is_git_internal_path, normalize_git_path,
-    parse_numstat_z, parse_porcelain_v2_z, LocalWorkspaceGitReader,
+    parse_numstat_z, parse_porcelain_v2_z, parse_worktree_list_porcelain, LocalWorkspaceGitReader,
 };
-use crate::models::{WorkspaceGitFileStatus, WorkspaceLineEnding, WorkspaceRoot};
+use crate::models::{
+    WorkspaceGitFileStatus, WorkspaceLineEnding, WorkspaceRoot, WorkspaceRootKind,
+};
 use crate::path_policy::{
     detect_binary, detect_line_ending, infer_language_hint, normalize_relative_path,
     resolve_sandboxed_path, MAX_GIT_AUTHOR_LEN, MAX_GIT_BRANCH_LEN, MAX_GIT_LOG_BRANCHES,
     MAX_GIT_LOG_LIMIT, MAX_GIT_LOG_SKIP, MAX_GIT_PATH_LEN, MAX_GIT_SEARCH_LEN, MAX_GIT_STASH_INDEX,
 };
-use crate::worktree::normalize_git_ref_name;
+use crate::worktree::{normalize_git_ref_name, normalize_workspace_identity};
 
 const FOR_EACH_REF_FORMAT: &str = concat!(
     "--format=",
@@ -249,6 +252,43 @@ fn to_commit_ref(item: &WorkspaceGitRefItem) -> WorkspaceGitCommitRef {
         kind: item.kind,
         is_head: item.is_head,
         remote: item.remote.clone(),
+        checked_out_worktree: item.checked_out_worktree.clone(),
+    }
+}
+
+fn worktree_basename(raw_path: &str) -> String {
+    let normalized = raw_path.replace('\\', "/");
+    normalized
+        .trim_end_matches('/')
+        .rsplit('/')
+        .find(|segment| !segment.is_empty() && !segment.ends_with(':'))
+        .unwrap_or("worktree")
+        .to_string()
+}
+
+pub(crate) fn apply_checked_out_worktrees_to_ref_items(
+    refs: &mut [WorkspaceGitRefItem],
+    by_branch: &HashMap<String, WorkspaceGitCheckedOutWorktree>,
+) {
+    for item in refs {
+        if item.kind == WorkspaceGitRefKind::Local {
+            item.checked_out_worktree = by_branch.get(&item.name).cloned();
+        } else {
+            item.checked_out_worktree = None;
+        }
+    }
+}
+
+pub(crate) fn apply_checked_out_worktrees_to_commit_refs(
+    refs: &mut [WorkspaceGitCommitRef],
+    by_branch: &HashMap<String, WorkspaceGitCheckedOutWorktree>,
+) {
+    for item in refs {
+        if item.kind == WorkspaceGitRefKind::Local {
+            item.checked_out_worktree = by_branch.get(&item.name).cloned();
+        } else {
+            item.checked_out_worktree = None;
+        }
     }
 }
 
@@ -630,6 +670,7 @@ impl LocalWorkspaceGitReader {
                     is_head,
                     upstream,
                     remote,
+                    checked_out_worktree: None,
                 },
                 committed_unix,
             });
@@ -796,6 +837,76 @@ impl LocalWorkspaceGitReader {
         }
 
         Ok(false)
+    }
+
+    pub(crate) fn checked_out_worktrees_by_branch(
+        &self,
+        current_root: &WorkspaceRoot,
+        roots: &[WorkspaceRoot],
+    ) -> HashMap<String, WorkspaceGitCheckedOutWorktree> {
+        let Ok(out) = self.run_git(&current_root.path, &["worktree", "list", "--porcelain"]) else {
+            return HashMap::new();
+        };
+        if out.status_code != Some(0) {
+            return HashMap::new();
+        }
+
+        let mut root_by_identity: HashMap<String, &WorkspaceRoot> = HashMap::new();
+        for root in roots {
+            let lexical = normalize_workspace_identity(&root.path);
+            if !lexical.is_empty() {
+                root_by_identity.entry(lexical).or_insert(root);
+            }
+            if let Ok(canon) = std::fs::canonicalize(&root.path) {
+                let canon_id = normalize_workspace_identity(&canon.to_string_lossy());
+                if !canon_id.is_empty() {
+                    root_by_identity.entry(canon_id).or_insert(root);
+                }
+            }
+        }
+
+        let mut by_branch: HashMap<String, WorkspaceGitCheckedOutWorktree> = HashMap::new();
+        for wt in parse_worktree_list_porcelain(&out.stdout) {
+            let Some(raw_branch) = wt.branch else {
+                continue;
+            };
+            let branch = raw_branch
+                .strip_prefix("refs/heads/")
+                .unwrap_or(&raw_branch)
+                .trim();
+            if branch.is_empty() {
+                continue;
+            }
+            let lexical = normalize_workspace_identity(&wt.path);
+            let matched_root = root_by_identity.get(&lexical).copied().or_else(|| {
+                std::fs::canonicalize(&wt.path).ok().and_then(|canon| {
+                    let canon_id = normalize_workspace_identity(&canon.to_string_lossy());
+                    root_by_identity.get(&canon_id).copied()
+                })
+            });
+
+            let info = if let Some(root) = matched_root {
+                WorkspaceGitCheckedOutWorktree {
+                    root_id: Some(root.root_id.clone()),
+                    channel_id: root.channel_id.clone(),
+                    channel_name: root.channel_name.clone(),
+                    label: root.label.clone(),
+                    is_main: root.kind == WorkspaceRootKind::Main,
+                    is_current_root: root.root_id == current_root.root_id,
+                }
+            } else {
+                WorkspaceGitCheckedOutWorktree {
+                    root_id: None,
+                    channel_id: None,
+                    channel_name: None,
+                    label: worktree_basename(&wt.path),
+                    is_main: false,
+                    is_current_root: false,
+                }
+            };
+            by_branch.entry(branch.to_string()).or_insert(info);
+        }
+        by_branch
     }
 
     pub fn git_refs(
@@ -3424,5 +3535,223 @@ mod tests {
             assert_eq!(err_sym.code, "workspace_path_forbidden");
             assert_eq!(err_sym.status_code, 403);
         }
+    }
+
+    #[test]
+    fn checked_out_worktree_metadata_covers_main_channel_external_and_omits_others() {
+        let outer = tempdir().unwrap();
+        let bare = outer.path().join("origin.git");
+        let repo = outer.path().join("my-repo");
+        let ch_wt = outer.path().join("my-repo-feat-ch");
+        let ext_wt = outer.path().join("ext-manual-wt");
+        let detached_wt = outer.path().join("detached-wt");
+        fs::create_dir_all(&repo).unwrap();
+
+        git_out(
+            outer.path(),
+            &["init", "--bare", "-b", "main", "origin.git"],
+        );
+        init_repo_base(&repo);
+        fs::write(repo.join("readme.md"), "hello\n").unwrap();
+        git_out(&repo, &["add", "."]);
+        git_out(&repo, &["commit", "-m", "initial"]);
+        let head_sha = git_out(&repo, &["rev-parse", "HEAD"]);
+        git_out(&repo, &["remote", "add", "origin", &bare.to_string_lossy()]);
+        git_out(&repo, &["push", "-u", "origin", "main"]);
+        git_out(&repo, &["tag", "v1.0", &head_sha]);
+        git_out(&repo, &["branch", "idle-local", &head_sha]);
+
+        // Linked worktree mapped to a Conflua channel, an unregistered external worktree, and a detached worktree.
+        git_out(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "conflua/feat-ch",
+                &ch_wt.to_string_lossy(),
+            ],
+        );
+        git_out(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "ext-branch",
+                &ext_wt.to_string_lossy(),
+            ],
+        );
+        git_out(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                &detached_wt.to_string_lossy(),
+                &head_sha,
+            ],
+        );
+
+        let service = WorkspaceFilesService::default();
+        let ch_ref = crate::models::WorkspaceChannelRef {
+            id: "ch-wt-1".into(),
+            name: "Feature Channel".into(),
+            status: "active".into(),
+            working_path: ch_wt.to_string_lossy().into_owned(),
+            branch: Some("conflua/feat-ch".into()),
+        };
+        // Intentionally omit `ext_wt` from `roots` to verify external unregistered linked worktree fallback.
+        let roots = build_workspace_roots(&repo.to_string_lossy(), &[ch_ref], &[]);
+
+        // 1. Main root perspective across git_refs, git_log, git_commit_detail.
+        let main_refs = service.git_refs(&roots, "main").unwrap();
+        let ref_main = main_refs.refs.iter().find(|r| r.name == "main").unwrap();
+        assert_eq!(
+            ref_main.checked_out_worktree,
+            Some(WorkspaceGitCheckedOutWorktree {
+                root_id: Some("main".into()),
+                channel_id: None,
+                channel_name: None,
+                label: "my-repo".into(),
+                is_main: true,
+                is_current_root: true,
+            })
+        );
+
+        let ref_ch = main_refs
+            .refs
+            .iter()
+            .find(|r| r.name == "conflua/feat-ch")
+            .unwrap();
+        assert_eq!(
+            ref_ch.checked_out_worktree,
+            Some(WorkspaceGitCheckedOutWorktree {
+                root_id: Some("channel:ch-wt-1".into()),
+                channel_id: Some("ch-wt-1".into()),
+                channel_name: Some("Feature Channel".into()),
+                label: "Feature Channel".into(),
+                is_main: false,
+                is_current_root: false,
+            })
+        );
+
+        let ref_ext = main_refs
+            .refs
+            .iter()
+            .find(|r| r.name == "ext-branch")
+            .unwrap();
+        assert_eq!(
+            ref_ext.checked_out_worktree,
+            Some(WorkspaceGitCheckedOutWorktree {
+                root_id: None,
+                channel_id: None,
+                channel_name: None,
+                label: "ext-manual-wt".into(),
+                is_main: false,
+                is_current_root: false,
+            })
+        );
+        let ext_json = serde_json::to_value(ref_ext).unwrap();
+        let ext_label = ext_json["checkedOutWorktree"]["label"].as_str().unwrap();
+        assert_eq!(ext_label, "ext-manual-wt");
+        assert!(!ext_label.contains('/') && !ext_label.contains('\\'));
+
+        // Unchecked-out local branch, remote branch, and tag omit checkedOutWorktree in JSON.
+        for (name, kind) in [
+            ("idle-local", WorkspaceGitRefKind::Local),
+            ("origin/main", WorkspaceGitRefKind::Remote),
+            ("v1.0", WorkspaceGitRefKind::Tag),
+        ] {
+            let item = main_refs
+                .refs
+                .iter()
+                .find(|r| r.name == name && r.kind == kind)
+                .unwrap();
+            assert_eq!(item.checked_out_worktree, None, "ref={name}");
+            let serialized = serde_json::to_value(item).unwrap();
+            assert!(
+                serialized.get("checkedOutWorktree").is_none(),
+                "ref={name} must omit checkedOutWorktree key"
+            );
+        }
+
+        // Verify git_log and git_commit_detail also carry checkedOutWorktree consistently.
+        let main_log = service
+            .git_log(&roots, "main", &WorkspaceGitLogOptions::default())
+            .unwrap();
+        let log_commit = &main_log.commits[0];
+        assert_eq!(
+            log_commit
+                .refs
+                .iter()
+                .find(|r| r.name == "conflua/feat-ch")
+                .unwrap()
+                .checked_out_worktree
+                .as_ref()
+                .and_then(|w| w.channel_id.as_deref()),
+            Some("ch-wt-1")
+        );
+        assert!(log_commit
+            .refs
+            .iter()
+            .find(|r| r.name == "idle-local")
+            .unwrap()
+            .checked_out_worktree
+            .is_none());
+        assert!(log_commit
+            .refs
+            .iter()
+            .find(|r| r.name == "origin/main")
+            .unwrap()
+            .checked_out_worktree
+            .is_none());
+        assert!(log_commit
+            .refs
+            .iter()
+            .find(|r| r.name == "v1.0")
+            .unwrap()
+            .checked_out_worktree
+            .is_none());
+
+        let detail = service
+            .git_commit_detail(&roots, "main", &head_sha, 0)
+            .unwrap();
+        assert_eq!(
+            detail
+                .refs
+                .iter()
+                .find(|r| r.name == "ext-branch")
+                .unwrap()
+                .checked_out_worktree
+                .as_ref()
+                .map(|w| (w.root_id.is_none(), w.label.as_str())),
+            Some((true, "ext-manual-wt"))
+        );
+
+        // 2. Worktree channel root perspective flips is_current_root cleanly.
+        let wt_refs = service.git_refs(&roots, "channel:ch-wt-1").unwrap();
+        let wt_self = wt_refs
+            .refs
+            .iter()
+            .find(|r| r.name == "conflua/feat-ch")
+            .unwrap()
+            .checked_out_worktree
+            .as_ref()
+            .unwrap();
+        assert!(wt_self.is_current_root && !wt_self.is_main);
+        assert_eq!(wt_self.root_id.as_deref(), Some("channel:ch-wt-1"));
+        assert_eq!(wt_self.channel_id.as_deref(), Some("ch-wt-1"));
+
+        let wt_main = wt_refs
+            .refs
+            .iter()
+            .find(|r| r.name == "main")
+            .unwrap()
+            .checked_out_worktree
+            .as_ref()
+            .unwrap();
+        assert!(wt_main.is_main && !wt_main.is_current_root);
+        assert_eq!(wt_main.root_id.as_deref(), Some("main"));
     }
 }

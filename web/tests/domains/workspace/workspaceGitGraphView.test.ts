@@ -1254,4 +1254,71 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
       injectedGitGraphStore = null;
     }
   });
+
+  it("renders worktree occupancy badges on local branch refs checked out in other worktrees only", async () => {
+    const workspace = createWorkspaceStore(SAMPLE_ROOTS, "ch-gg");
+    const gitGraph = await createRealGitGraphStore(workspace);
+    mockedLog.mockResolvedValueOnce({
+      ...SAMPLE_LOG,
+      commits: [
+        {
+          ...SAMPLE_COMMITS[0]!,
+          refs: [
+            {
+              name: "conflua/git-graph",
+              fullName: "refs/heads/conflua/git-graph",
+              kind: "local",
+              isHead: true,
+              remote: null,
+              checkedOutWorktree: {
+                rootId: "channel:ch-gg",
+                channelId: "ch-gg",
+                channelName: "git-graph",
+                label: "conflua-git-graph",
+                isMain: false,
+                isCurrentRoot: true,
+              },
+            },
+            {
+              name: "develop",
+              fullName: "refs/heads/develop",
+              kind: "local",
+              isHead: false,
+              remote: null,
+              checkedOutWorktree: {
+                rootId: "main",
+                channelId: null,
+                channelName: null,
+                label: "Conflua",
+                isMain: true,
+                isCurrentRoot: false,
+              },
+            },
+            {
+              name: "feat/review",
+              fullName: "refs/heads/feat/review",
+              kind: "local",
+              isHead: false,
+              remote: null,
+              checkedOutWorktree: {
+                rootId: "channel:ch-rev",
+                channelId: "ch-rev",
+                channelName: "review-ch",
+                label: "conflua-review",
+                isMain: false,
+                isCurrentRoot: false,
+              },
+            },
+          ],
+        },
+      ],
+    });
+    await Promise.all([gitGraph.loadRefs(), gitGraph.loadLog()]);
+
+    const html = await renderView(workspace, gitGraph);
+    expect(html.match(/data-testid="ws-gg-worktree-badge"/g)).toHaveLength(2);
+    expect(html).toContain("Checked out in main workspace (Conflua)");
+    expect(html).toContain("Checked out in worktree channel: review-ch");
+    expect(html).toContain("review-ch");
+  });
 });

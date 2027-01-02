@@ -86,6 +86,7 @@
     :open="mutations.channelCreateOpen.value"
     :room-id="currentRoomId"
     :source-channel-id="currentChannelId"
+    :prefill="mutations.channelCreatePrefill.value"
     @close="mutations.closeChannelCreate"
     @created="mutations.openCreatedChannel"
   />

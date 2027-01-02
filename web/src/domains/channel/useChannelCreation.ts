@@ -10,6 +10,12 @@ import { useChannelsStore } from "@/stores/channels";
 
 export type ChannelCreationStep = "form" | "creating" | "unknown";
 
+export type ChannelCreatePrefill = {
+  useWorktree?: boolean;
+  baseBranch?: string;
+  worktreeName?: string;
+};
+
 const UNCERTAIN_CREATION_CODES = new Set([
   "worktree_operation_uncertain",
   "worktree_identity_mismatch",
