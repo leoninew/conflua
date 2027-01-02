@@ -243,6 +243,15 @@ pub trait RuntimeAdapterPort: Send + Sync {
         session_id: &'a str,
     ) -> BoxFuture<'a, Result<Value, DomainError>>;
 
+    /// Fast-path close used when removing members, groups, channels, or rooms.
+    /// Defaults to [`Self::close_session`] so existing mocks remain compatible.
+    fn close_session_on_removal<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        self.close_session(session_id)
+    }
+
     fn rename_session<'a>(
         &'a self,
         _session_id: &'a str,

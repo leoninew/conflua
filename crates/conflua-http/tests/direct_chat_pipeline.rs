@@ -38,6 +38,7 @@ struct MockRuntimeState {
     fail_resume: bool,
     fail_close: bool,
     fail_deliver_once: bool,
+    fail_model_update: Option<DomainError>,
     next_id: u64,
 }
 
@@ -177,11 +178,15 @@ impl RuntimeAdapterPort for MockDirectRuntime {
         model: Option<&'a str>,
         reasoning_effort: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Value, DomainError>> {
-        self.state.lock().unwrap().model_updates.push((
+        let mut guard = self.state.lock().unwrap();
+        guard.model_updates.push((
             session_id.to_string(),
             model.map(ToOwned::to_owned),
             reasoning_effort.map(ToOwned::to_owned),
         ));
+        if let Some(err) = guard.fail_model_update.clone() {
+            return Box::pin(async move { Err(err) });
+        }
         let sid = session_id.to_string();
         let m = model.map(ToOwned::to_owned);
         let e = reasoning_effort.map(ToOwned::to_owned);
@@ -1185,6 +1190,331 @@ async fn direct_chat_security_selection_replay_and_delivery_retry_guards() {
         .filter(|m| m.message_kind == conflua_domain::models::MessageKind::SystemNotice)
         .count();
     assert_eq!(notice_count, 1);
+
+    storage.pool().close().await;
+}
+
+#[tokio::test]
+async fn direct_chat_same_agent_model_update_fallback_and_validation_guard() {
+    let (_dir, storage, state, app, mock_rt, direct_room, direct_ch, _proj_room, _proj_ch) =
+        setup_direct_app().await;
+    let dch = direct_ch.id.clone();
+    let mut wire_rx = state.direct_streams.subscribe();
+
+    // Seed an active codex session and complete turn 1.
+    let (st, send1) = send_json(
+        &app,
+        "POST",
+        &format!("/api/channel/{dch}/direct/message"),
+        Some(json!({
+            "publicationId": "t36-pub-1",
+            "content": "Initial message",
+            "runtime": "codex",
+            "model": "gpt-5.4",
+            "reasoningEffort": "high"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "resp={send1}");
+    let sid1 = send1["state"]["sessionId"].as_str().unwrap().to_string();
+    mock_rt.hub.append_event(
+        &sid1,
+        TerminalActivityEvent::AssistantDelta {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "t36-turn-1".into(),
+            item_id: "t36-seg-1".into(),
+            delta: "First reply".into(),
+        },
+    );
+    mock_rt.hub.append_event(
+        &sid1,
+        TerminalActivityEvent::TurnFinished {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "t36-turn-1".into(),
+            status: TerminalTurnStatus::Completed,
+            error: None,
+            duration_ms: Some(10),
+        },
+    );
+    let mut finished_1 = false;
+    for _ in 0..30 {
+        if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), wire_rx.recv()).await {
+            if ev.event_type == "direct_stream_finished" && ev.payload["status"] == "completed" {
+                finished_1 = true;
+                break;
+            }
+        }
+    }
+    assert!(finished_1, "expected turn 1 to finish");
+
+    // Scenario 1: PATCH /direct/selection falls back on non-422 update_member_model failure (503).
+    mock_rt.state.lock().unwrap().fail_model_update = Some(DomainError::unavailable(
+        "session_model_unavailable",
+        "stale session disconnected",
+    ));
+    let (st, patch_fb) = send_json(
+        &app,
+        "PATCH",
+        &format!("/api/channel/{dch}/direct/selection"),
+        Some(json!({
+            "runtime": "codex",
+            "model": "gpt-5.4-mini",
+            "reasoningEffort": "medium"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "patch_fb={patch_fb}");
+    assert_eq!(patch_fb["runtime"], "codex");
+    assert_eq!(patch_fb["model"], "gpt-5.4-mini");
+    assert_eq!(patch_fb["reasoningEffort"], "medium");
+    assert!(patch_fb["sessionId"].is_null());
+    assert!(patch_fb["memberId"].is_null());
+    assert!(patch_fb["presence"].is_null());
+    assert!(patch_fb.get("noticeMessage").is_none());
+
+    // Old stale session is closed in the background.
+    for _ in 0..30 {
+        if mock_rt.state.lock().unwrap().closed.contains(&sid1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(mock_rt.state.lock().unwrap().closed.contains(&sid1));
+    assert_eq!(mock_rt.state.lock().unwrap().model_updates.len(), 1);
+    assert_eq!(mock_rt.state.lock().unwrap().model_updates[0].0, sid1);
+
+    // Subsequent POST /direct/message lazily creates a fresh session and streams reply with no system_notice.
+    mock_rt.state.lock().unwrap().fail_model_update = None;
+    let (st, send2) = send_json(
+        &app,
+        "POST",
+        &format!("/api/channel/{dch}/direct/message"),
+        Some(json!({
+            "publicationId": "t36-pub-2",
+            "content": "After PATCH fallback",
+            "runtime": "codex",
+            "model": "gpt-5.4-mini",
+            "reasoningEffort": "medium"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "send2={send2}");
+    assert!(send2["noticeMessage"].is_null());
+    let sid2 = send2["state"]["sessionId"].as_str().unwrap().to_string();
+    assert_ne!(sid2, sid1);
+    assert_eq!(send2["state"]["model"], "gpt-5.4-mini");
+    assert_eq!(mock_rt.state.lock().unwrap().created_direct.len(), 2);
+
+    mock_rt.hub.append_event(
+        &sid2,
+        TerminalActivityEvent::AssistantDelta {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "t36-turn-2".into(),
+            item_id: "t36-seg-2".into(),
+            delta: "Rebuilt after PATCH".into(),
+        },
+    );
+    mock_rt.hub.append_event(
+        &sid2,
+        TerminalActivityEvent::TurnFinished {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "t36-turn-2".into(),
+            status: TerminalTurnStatus::Completed,
+            error: None,
+            duration_ms: Some(12),
+        },
+    );
+    let mut reply2_id = None;
+    for _ in 0..30 {
+        if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), wire_rx.recv()).await {
+            if ev.event_type == "direct_stream_finished" && ev.payload["status"] == "completed" {
+                reply2_id = ev.payload["messageId"].as_str().map(ToOwned::to_owned);
+                break;
+            }
+        }
+    }
+    let reply2 = storage
+        .find_message(&direct_room.id, &dch, &reply2_id.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply2.content, "Rebuilt after PATCH");
+
+    // 422 validation error on PATCH /direct/selection still rejects and keeps active session untouched.
+    mock_rt.state.lock().unwrap().fail_model_update = Some(DomainError::invalid_input(
+        "validation_error",
+        "invalid model parameter",
+    ));
+    let (st, patch_422) = send_json(
+        &app,
+        "PATCH",
+        &format!("/api/channel/{dch}/direct/selection"),
+        Some(json!({
+            "runtime": "codex",
+            "model": "bad-model",
+            "reasoningEffort": "medium"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "resp={patch_422}");
+    assert_eq!(patch_422["code"], "validation_error");
+    let (st, state_after_patch_422) = send_json(
+        &app,
+        "GET",
+        &format!("/api/channel/{dch}/direct/state"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(state_after_patch_422["sessionId"], sid2);
+    assert_eq!(state_after_patch_422["model"], "gpt-5.4-mini");
+    assert!(!mock_rt.state.lock().unwrap().closed.contains(&sid2));
+
+    // Scenario 2: POST /direct/message falls back on non-422 update_member_model failure (409 rejected),
+    // immediately creates a replacement session, closes the stale session, delivers, and completes with no system_notice.
+    mock_rt.state.lock().unwrap().fail_model_update = Some(DomainError::conflict(
+        "session_model_update_rejected",
+        "stale session rejected model switch",
+    ));
+    let (st, send3) = send_json(
+        &app,
+        "POST",
+        &format!("/api/channel/{dch}/direct/message"),
+        Some(json!({
+            "publicationId": "t36-pub-3",
+            "content": "Switch model on send",
+            "runtime": "codex",
+            "model": "gpt-5.5",
+            "reasoningEffort": "high"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "send3={send3}");
+    assert!(send3["noticeMessage"].is_null());
+    let sid3 = send3["state"]["sessionId"].as_str().unwrap().to_string();
+    assert_ne!(sid3, sid2);
+    assert_eq!(send3["state"]["runtime"], "codex");
+    assert_eq!(send3["state"]["model"], "gpt-5.5");
+    assert_eq!(send3["state"]["reasoningEffort"], "high");
+    {
+        let g = mock_rt.state.lock().unwrap();
+        assert_eq!(g.created_direct.len(), 3);
+        assert_eq!(g.delivered.last().unwrap().target_session_id, sid3);
+        assert_eq!(g.model_updates.last().unwrap().0, sid2);
+    }
+    for _ in 0..30 {
+        if mock_rt.state.lock().unwrap().closed.contains(&sid2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(mock_rt.state.lock().unwrap().closed.contains(&sid2));
+
+    mock_rt.hub.append_event(
+        &sid3,
+        TerminalActivityEvent::AssistantDelta {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "t36-turn-3".into(),
+            item_id: "t36-seg-3".into(),
+            delta: "Rebuilt during POST".into(),
+        },
+    );
+    mock_rt.hub.append_event(
+        &sid3,
+        TerminalActivityEvent::TurnFinished {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "t36-turn-3".into(),
+            status: TerminalTurnStatus::Completed,
+            error: None,
+            duration_ms: Some(12),
+        },
+    );
+    let mut reply3_id = None;
+    for _ in 0..30 {
+        if let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), wire_rx.recv()).await {
+            if ev.event_type == "direct_stream_finished" && ev.payload["status"] == "completed" {
+                reply3_id = ev.payload["messageId"].as_str().map(ToOwned::to_owned);
+                break;
+            }
+        }
+    }
+    let reply3 = storage
+        .find_message(&direct_room.id, &dch, &reply3_id.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply3.content, "Rebuilt during POST");
+
+    // 422 validation error on POST /direct/message still rejects without creating a replacement session or closing sid3.
+    mock_rt.state.lock().unwrap().fail_model_update = Some(DomainError::invalid_input(
+        "validation_error",
+        "invalid model parameter",
+    ));
+    let (st, send_422) = send_json(
+        &app,
+        "POST",
+        &format!("/api/channel/{dch}/direct/message"),
+        Some(json!({
+            "publicationId": "t36-pub-422",
+            "content": "Should fail with 422",
+            "runtime": "codex",
+            "model": "bad-model-2",
+            "reasoningEffort": "low"
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "resp={send_422}");
+    assert_eq!(send_422["code"], "validation_error");
+    let (st, state_after_send_422) = send_json(
+        &app,
+        "GET",
+        &format!("/api/channel/{dch}/direct/state"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(state_after_send_422["sessionId"], sid3);
+    assert_eq!(state_after_send_422["model"], "gpt-5.5");
+    {
+        let g = mock_rt.state.lock().unwrap();
+        assert_eq!(g.created_direct.len(), 3);
+        assert!(!g.closed.contains(&sid3));
+    }
+
+    // All 6 chat messages preserved (user1/reply1, user2/reply2, user3/reply3) with zero system_notice rows.
+    let all_msgs = storage
+        .select_message_window(
+            &direct_room.id,
+            &dch,
+            &conflua_storage::MessageFilter {
+                limit: 50,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(all_msgs.len(), 6);
+    assert_eq!(
+        all_msgs
+            .iter()
+            .filter(|m| m.message_kind == conflua_domain::models::MessageKind::SystemNotice)
+            .count(),
+        0
+    );
 
     storage.pool().close().await;
 }

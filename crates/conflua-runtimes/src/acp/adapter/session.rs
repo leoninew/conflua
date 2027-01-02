@@ -613,6 +613,31 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
         })
     }
 
+    fn close_session_on_removal<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, RuntimeResult<()>> {
+        Box::pin(async move {
+            let removed = {
+                let mut map = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+                map.remove(session_id).or_else(|| {
+                    let key = map
+                        .keys()
+                        .find(|k| k.eq_ignore_ascii_case(session_id))
+                        .cloned()?;
+                    map.remove(&key)
+                })
+            };
+            let Some(worker) = removed else {
+                return Ok(());
+            };
+            worker.close(true, self.close_timeout()).await;
+            self.invalidate_session_list_cache();
+            self.notify_activity(session_id);
+            Ok(())
+        })
+    }
+
     fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.invalidate_session_list_cache();

@@ -2690,8 +2690,31 @@ async fn direct_room_guards_protect_delete_workspace_path_worktree_and_repo_key(
     assert_eq!(bad_upd.status(), StatusCode::CONFLICT);
     assert_eq!(read_json(bad_upd).await["code"], "system_room_protected");
 
-    // 4. update_room keeping workspacePath (or omitting it) succeeds and keeps repositoryKey null
-    let ok_upd = app
+    // 4. update_room on direct room is rejected outright (even name-only or same workspacePath)
+    let name_only_upd = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/room/{direct_id}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "name": "Chats Updated",
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(name_only_upd.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        read_json(name_only_upd).await["code"],
+        "system_room_protected"
+    );
+
+    let same_path_upd = app
         .clone()
         .oneshot(
             Request::builder()
@@ -2709,11 +2732,11 @@ async fn direct_room_guards_protect_delete_workspace_path_worktree_and_repo_key(
         )
         .await
         .unwrap();
-    assert_eq!(ok_upd.status(), StatusCode::OK);
-    let updated_json = read_json(ok_upd).await;
-    assert_eq!(updated_json["name"], "Chats Updated");
-    assert_eq!(updated_json["roomKind"], "direct");
-    assert!(updated_json["repositoryKey"].is_null());
+    assert_eq!(same_path_upd.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        read_json(same_path_upd).await["code"],
+        "system_room_protected"
+    );
 
     // 5. create_channel with useWorktree = true is rejected with 409 worktree_not_supported
     let wt_ch_resp = app
@@ -2881,7 +2904,7 @@ async fn direct_room_inside_git_repo_never_leaks_repository_key() {
         .await;
     assert!(d_fresh.repository_key.is_none());
 
-    // 2. HTTP list_rooms, update_room, and channel snapshot all keep repositoryKey == null on direct.
+    // 2. HTTP list_rooms and channel snapshot keep repositoryKey == null on direct, and PATCH rejects edits.
     let list_resp = app
         .clone()
         .oneshot(
@@ -2915,8 +2938,8 @@ async fn direct_room_inside_git_repo_never_leaks_repository_key() {
         )
         .await
         .unwrap();
-    assert_eq!(upd_resp.status(), StatusCode::OK);
-    assert!(read_json(upd_resp).await["repositoryKey"].is_null());
+    assert_eq!(upd_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(read_json(upd_resp).await["code"], "system_room_protected");
 
     let snap_resp = app
         .clone()
@@ -2932,6 +2955,356 @@ async fn direct_room_inside_git_repo_never_leaks_repository_key() {
     assert_eq!(snap_resp.status(), StatusCode::OK);
     let snap_json = read_json(snap_resp).await;
     assert!(snap_json["room"]["repositoryKey"].is_null());
+
+    storage.pool().close().await;
+}
+
+#[derive(Default)]
+struct RemovalTrackingRoomAdapter {
+    removal_closed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    explicit_closed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    fail_sessions: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, DomainError>>>,
+    delay: std::sync::Arc<std::sync::Mutex<Option<std::time::Duration>>>,
+    barrier: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<tokio::sync::Barrier>>>>,
+    in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    max_in_flight: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl crate::ports::RuntimeAdapterPort for RemovalTrackingRoomAdapter {
+    fn list_models<'a>(
+        &'a self,
+        runtime: &'a str,
+        session_id: Option<&'a str>,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.list_models(runtime, session_id)
+    }
+
+    fn list_sessions<'a>(
+        &'a self,
+        runtime: &'a str,
+        cwd: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.list_sessions(runtime, cwd)
+    }
+
+    fn create_session<'a>(
+        &'a self,
+        runtime: &'a str,
+        cwd: &'a str,
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.create_session(runtime, cwd, model, effort)
+    }
+
+    fn resume_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        cwd: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.resume_session(session_id, cwd)
+    }
+
+    fn interrupt_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.interrupt_session(session_id)
+    }
+
+    fn close_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        let sid = session_id.to_string();
+        let explicit = self.explicit_closed.clone();
+        Box::pin(async move {
+            explicit.lock().unwrap().push(sid.clone());
+            Ok(json!({ "sessionId": sid, "status": "closed" }))
+        })
+    }
+
+    fn close_session_on_removal<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        let sid = session_id.to_string();
+        let removal = self.removal_closed.clone();
+        let fails = self.fail_sessions.clone();
+        let delay = *self.delay.lock().unwrap();
+        let barrier = self.barrier.lock().unwrap().clone();
+        let in_flight = self.in_flight.clone();
+        let max_in_flight = self.max_in_flight.clone();
+        Box::pin(async move {
+            let cur = in_flight.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            max_in_flight.fetch_max(cur, std::sync::atomic::Ordering::SeqCst);
+            if let Some(b) = barrier {
+                b.wait().await;
+            }
+            if let Some(d) = delay {
+                tokio::time::sleep(d).await;
+            }
+            in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            removal.lock().unwrap().push(sid.clone());
+            if let Some(err) = fails.lock().unwrap().get(&sid).cloned() {
+                return Err(err);
+            }
+            Ok(json!({ "sessionId": sid, "status": "closed" }))
+        })
+    }
+
+    fn update_session_model<'a>(
+        &'a self,
+        session_id: &'a str,
+        model: Option<&'a str>,
+        reasoning_effort: Option<&'a str>,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.update_session_model(
+            session_id,
+            model,
+            reasoning_effort,
+        )
+    }
+
+    fn list_member_mcp<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.list_member_mcp(session_id)
+    }
+
+    fn list_channel_skills<'a>(
+        &'a self,
+        cwd: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.list_channel_skills(cwd)
+    }
+
+    fn apply_codex_proxy<'a>(&'a self) -> crate::ports::BoxFuture<'a, Result<(), DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.apply_codex_proxy()
+    }
+}
+
+#[tokio::test]
+async fn close_unreferenced_sessions_uses_removal_fast_path_and_bounded_concurrency() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("http-rooms-fast-close.db");
+    let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+    migrate_sqlite(&pool).await.unwrap();
+    let storage = Storage::new(DbPool::Sqlite(pool));
+    let adapter = std::sync::Arc::new(RemovalTrackingRoomAdapter::default());
+    let cfg = AppConfig::new(dir.path().to_path_buf(), dir.path().join("static"));
+    let state = AppState::new(cfg, storage.clone())
+        .unwrap()
+        .with_runtime_adapter(adapter.clone());
+    let app = build_app(state.clone());
+
+    let now = Utc::now();
+    let room_id = "r_fast_close".to_string();
+    storage
+        .insert_room(&Room {
+            id: room_id.clone(),
+            name: "Fast Close Room".into(),
+            workspace_path: dir.path().to_string_lossy().to_string(),
+            raw_workspace_path: dir.path().to_string_lossy().to_string(),
+            description: String::new(),
+            created_at: Some(now),
+            archived_at: None,
+            repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
+        })
+        .await
+        .unwrap();
+    for (cid, name, is_default) in [
+        ("c_arch", "ArchiveMe", false),
+        ("c_del", "DeleteMe", false),
+        ("c_keep", "KeepMe", true),
+    ] {
+        storage
+            .insert_channel(&Channel {
+                id: cid.into(),
+                room_id: room_id.clone(),
+                name: name.into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    let add_bound = |cid: &'static str, mid: &'static str, sid: &'static str| {
+        let storage = storage.clone();
+        let room_id = room_id.clone();
+        async move {
+            storage
+                .upsert_session(
+                    &room_id,
+                    &Session {
+                        id: sid.into(),
+                        name: sid.into(),
+                        provider: "antigravity".into(),
+                        runtime: "antigravity".into(),
+                        model: None,
+                        reasoning_effort: None,
+                        presence: Presence::Offline,
+                        observed_at: Some(now),
+                        can_rename: false,
+                    },
+                )
+                .await
+                .unwrap();
+            storage
+                .insert_member(
+                    &room_id,
+                    cid,
+                    &Member {
+                        id: mid.into(),
+                        kind: MemberKind::Agent,
+                        session_id: Some(sid.into()),
+                        group_id: None,
+                        name: mid.into(),
+                        initials: "A".into(),
+                        presence: Presence::Offline,
+                        activity: String::new(),
+                        activity_source: "antigravity".into(),
+                        observed_at: Some(now),
+                        deleted_at: None,
+                        hosting_mode: conflua_domain::models::HostingMode::Managed,
+                        last_external_seen_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    };
+
+    // 1. Barrier proof: 4 unreferenced sessions must run concurrently (deadlocks if serial).
+    *adapter.barrier.lock().unwrap() = Some(std::sync::Arc::new(tokio::sync::Barrier::new(4)));
+    let barrier_ids: Vec<String> = (1..=4).map(|i| format!("b-{i}")).collect();
+    let (closed_b, failures_b) = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        super::close_unreferenced_sessions(&state, &barrier_ids),
+    )
+    .await
+    .expect("close_unreferenced_sessions must execute concurrently");
+    assert!(failures_b.is_empty());
+    assert_eq!(closed_b, barrier_ids);
+    *adapter.barrier.lock().unwrap() = None;
+
+    // 2. Bounded concurrency proof: 10 sessions capped at <= 8 in flight, preserves order & outcomes.
+    add_bound("c_keep", "m_bound", "s-bound").await;
+    adapter.removal_closed.lock().unwrap().clear();
+    adapter
+        .max_in_flight
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    *adapter.delay.lock().unwrap() = Some(std::time::Duration::from_millis(30));
+    {
+        let mut fails = adapter.fail_sessions.lock().unwrap();
+        fails.insert(
+            "u-2".into(),
+            DomainError::conflict("session_not_found", "not found"),
+        );
+        fails.insert(
+            "u-5".into(),
+            DomainError::conflict("session_close_rejected", "rejected"),
+        );
+    }
+    let mut batch: Vec<String> = (0..10).map(|i| format!("u-{i}")).collect();
+    batch.push("s-bound".into());
+    let (closed_batch, failures_batch) = super::close_unreferenced_sessions(&state, &batch).await;
+    let peak = adapter
+        .max_in_flight
+        .load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        (2..=8).contains(&peak),
+        "expected peak concurrency in 2..=8, got {peak}"
+    );
+    assert_eq!(closed_batch.len(), 9);
+    assert_eq!(closed_batch[0], "u-0");
+    assert_eq!(closed_batch[2], "u-2");
+    assert_eq!(closed_batch[8], "u-9");
+    assert_eq!(failures_batch.len(), 1);
+    assert_eq!(failures_batch[0].session_id, "u-5");
+    assert_eq!(failures_batch[0].code, "session_close_rejected");
+    assert!(!adapter
+        .removal_closed
+        .lock()
+        .unwrap()
+        .contains(&"s-bound".to_string()));
+    assert!(adapter.explicit_closed.lock().unwrap().is_empty());
+    *adapter.delay.lock().unwrap() = None;
+    adapter.fail_sessions.lock().unwrap().clear();
+
+    // 3. archive_channel, delete_channel, and delete_room all call close_session_on_removal.
+    add_bound("c_arch", "m_arch", "s-arch").await;
+    add_bound("c_del", "m_del", "s-del").await;
+    adapter.removal_closed.lock().unwrap().clear();
+
+    let arch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/channel/c_arch/archive")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"closeSession": true}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(arch.status(), StatusCode::OK);
+    assert_eq!(
+        adapter.removal_closed.lock().unwrap().as_slice(),
+        &["s-arch".to_string()]
+    );
+
+    let del_ch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/channel/c_del?close_session=true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_ch.status(), StatusCode::NO_CONTENT);
+    assert!(adapter
+        .removal_closed
+        .lock()
+        .unwrap()
+        .contains(&"s-del".to_string()));
+
+    let del_room = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/room/{room_id}?close_session=true"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_room.status(), StatusCode::NO_CONTENT);
+    assert!(adapter
+        .removal_closed
+        .lock()
+        .unwrap()
+        .contains(&"s-bound".to_string()));
+    assert!(
+        adapter.explicit_closed.lock().unwrap().is_empty(),
+        "removal endpoints must not invoke explicit close_session"
+    );
 
     storage.pool().close().await;
 }

@@ -68,6 +68,8 @@
             busy,
             directMode,
             showDirectFilterAction,
+            showDetailsAction,
+            showDeleteAction,
             membersById,
             sessionsById,
             skillDescriptions,
@@ -104,6 +106,8 @@
           :busy="busy"
           :direct-mode="directMode"
           :show-direct-filter-action="showDirectFilterAction"
+          :show-details-action="showDetailsAction"
+          :show-delete-action="showDeleteAction"
           :speech-supported="speechSupported"
           :interrupting-member-ids="interruptingMemberIds"
           :resuming-member-ids="resumingMemberIds"
@@ -221,6 +225,8 @@
       readonly?: boolean;
       directMode?: boolean;
       showDirectFilterAction?: boolean;
+      showDetailsAction?: boolean;
+      showDeleteAction?: boolean;
       hasAfterMessages?: boolean;
       channelId?: string;
       channels?: Channel[];
@@ -252,6 +258,8 @@
     {
       directMode: false,
       showDirectFilterAction: true,
+      showDetailsAction: true,
+      showDeleteAction: true,
       hasAfterMessages: false,
       channelId: "",
       channels: () => [],
@@ -812,6 +820,8 @@
       readonly: Boolean(props.readonly),
       directMode: Boolean(props.directMode),
       showDirectFilterAction: Boolean(props.showDirectFilterAction),
+      showDetailsAction: props.showDetailsAction,
+      showDeleteAction: props.showDeleteAction,
       busy: Boolean(props.busy),
       speechSupported: speechSupported.value,
       isSpeaking: row.isSpeaking,

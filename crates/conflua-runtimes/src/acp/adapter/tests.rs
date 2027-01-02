@@ -1773,3 +1773,106 @@ for raw in sys.stdin:
         .unwrap()
         .contains("channelId:c1 messageSeq:3"));
 }
+
+#[tokio::test]
+async fn close_session_on_removal_skips_offline_spawn_and_closes_live_worker() {
+    let dir = tempdir().unwrap();
+    let calls_path = dir.path().join("removal_calls.jsonl");
+    let script = dir.path().join("stub_removal_acp.py");
+    let body = format!(
+        r#"import json, sys
+from pathlib import Path
+CALLS = Path({calls:?})
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {{}}
+    with CALLS.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({{"method": method, "params": params}}) + "\n")
+    if method == "initialize":
+        result = {{"protocolVersion": 1}}
+    elif method == "session/list":
+        result = {{"sessions": [{{"sessionId": "s-1", "title": "Live", "cwd": "/tmp"}}]}}
+    elif method == "session/resume":
+        result = {{"configOptions": []}}
+    else:
+        result = {{}}
+    if req_id is not None:
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": req_id, "result": result}}) + "\n")
+        sys.stdout.flush()
+"#,
+        calls = calls_path.to_string_lossy(),
+    );
+    fs::write(&script, body).unwrap();
+
+    let activity_hits = Arc::new(AtomicUsize::new(0));
+    let hits_cb = Arc::clone(&activity_hits);
+    let agy = AcpRuntimeAdapter::new(
+        AntigravityDialect,
+        AcpLaunchConfig::new(
+            vec!["python3".into(), script.display().to_string()],
+            "http://127.0.0.1:9081",
+        ),
+    )
+    .with_activity_callback(Arc::new(move |_| {
+        hits_cb.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    // Warm summary cache so we can verify offline removal preserves it.
+    let cache_key = Some("/tmp".to_string());
+    let listed = agy.list_sessions(Some("/tmp")).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(agy.cached_session_list(&cache_key).is_some());
+    let calls_after_list = read_logged_calls(&calls_path).len();
+
+    // 1. Offline session removal must not spawn a subprocess, invalidate cache, or notify activity.
+    agy.close_session_on_removal("offline-missing")
+        .await
+        .unwrap();
+    assert_eq!(read_logged_calls(&calls_path).len(), calls_after_list);
+    assert!(agy.cached_session_list(&cache_key).is_some());
+    assert_eq!(activity_hits.load(Ordering::SeqCst), 0);
+
+    // 2. Explicit close_session keeps existence check and returns SessionUnavailable.
+    let explicit_err = agy.close_session("offline-missing").await.unwrap_err();
+    assert!(matches!(
+        explicit_err,
+        RuntimeError::SessionUnavailable { .. }
+    ));
+    assert!(agy.cached_session_list(&cache_key).is_some());
+
+    // 3. Live worker removal closes remotely (case-insensitively), invalidates cache, and notifies.
+    agy.open_session("s-1", "/tmp").await.unwrap();
+    let _ = agy.list_sessions(Some("/tmp")).await.unwrap();
+    assert!(agy.cached_session_list(&cache_key).is_some());
+    activity_hits.store(0, Ordering::SeqCst);
+
+    agy.close_session_on_removal("S-1").await.unwrap();
+    assert_eq!(agy.session_presence("s-1").0, SessionStatus::Offline);
+    assert!(agy.cached_session_list(&cache_key).is_none());
+    assert!(activity_hits.load(Ordering::SeqCst) >= 1);
+    assert!(read_logged_calls(&calls_path).iter().any(|c| {
+        c.get("method").and_then(Value::as_str) == Some("session/close")
+            && c["params"]["sessionId"].as_str() == Some("s-1")
+    }));
+
+    // 4. Grok offline fast path also spawns zero subprocesses.
+    let calls_before_grok = read_logged_calls(&calls_path).len();
+    let grok = AcpRuntimeAdapter::new(
+        GrokDialect,
+        AcpLaunchConfig::new(
+            vec![
+                "python3".into(),
+                script.display().to_string(),
+                "agent".into(),
+            ],
+            "http://127.0.0.1:9081",
+        ),
+    );
+    grok.close_session_on_removal("grok-offline").await.unwrap();
+    assert_eq!(read_logged_calls(&calls_path).len(), calls_before_grok);
+}

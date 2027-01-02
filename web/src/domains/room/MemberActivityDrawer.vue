@@ -1,256 +1,279 @@
 <template>
-  <aside
+  <AppResizableDrawer
     v-if="open"
-    ref="drawerEl"
-    role="complementary"
-    tabindex="-1"
-    class="member-activity-drawer"
-    :class="{ 'is-fullscreen': isFullscreen }"
-    :aria-label="t('terminal.title', { name: member?.name ?? '' })"
-    @keydown.esc.stop="emit('close')"
+    :resizable="!isFullscreen && !isMobile"
+    storage-key="memberActivity"
+    :default-width="880"
+    :min-width="360"
+    :max-width="1400"
+    :min-backdrop-percent="0"
+    :resize-label="t('terminal.resize')"
+    left-inset="var(--member-activity-left-inset, 0px)"
+    position="absolute"
+    :z-index="20"
+    @dragging="handleDrawerDragging"
+    @resize="handleDrawerResize"
   >
-    <header class="member-activity-header">
-      <div class="member-activity-heading">
-        <h2 class="member-activity-title">
-          <MemberIdentity
-            v-if="member"
-            :member="member"
-            :session-name="sessionName"
-            :runtime="resolvedRuntime"
-          />
-          <span class="sr-only">
-            {{ t("terminal.title", { name: member?.name ?? "" }) }}
+    <aside
+      ref="drawerEl"
+      role="complementary"
+      tabindex="-1"
+      class="member-activity-drawer"
+      :class="{
+        'is-fullscreen': isFullscreen,
+        'is-in-resizable-host': !isFullscreen && !isMobile,
+        'is-resizing': isResizingDrawer,
+      }"
+      :aria-label="t('terminal.title', { name: member?.name ?? '' })"
+      @keydown.esc.stop="emit('close')"
+    >
+      <header class="member-activity-header">
+        <div class="member-activity-heading">
+          <h2 class="member-activity-title">
+            <MemberIdentity
+              v-if="member"
+              :member="member"
+              :session-name="sessionName"
+              :runtime="resolvedRuntime"
+            />
+            <span class="sr-only">
+              {{ t("terminal.title", { name: member?.name ?? "" }) }}
+            </span>
+          </h2>
+          <span
+            v-if="member?.kind === 'agent'"
+            class="status-badge detail-presence member-activity-presence"
+            :data-presence="member.presence"
+          >
+            {{ t(`sidebar.${member.presence}`) }}
           </span>
-        </h2>
-        <span
-          v-if="member?.kind === 'agent'"
-          class="status-badge detail-presence member-activity-presence"
-          :data-presence="member.presence"
-        >
-          {{ t(`sidebar.${member.presence}`) }}
-        </span>
-      </div>
-
-      <div v-if="protocol === 'events'" class="member-activity-activity-controls">
-        <div class="activity-segmented" role="group" :aria-label="t('terminal.activity.viewLabel')">
-          <button
-            type="button"
-            class="activity-segment-btn"
-            :class="{ 'is-active': viewMode === 'activity' }"
-            :aria-pressed="viewMode === 'activity'"
-            @click="setViewMode('activity')"
-          >
-            {{ t("terminal.activity.viewActivity") }}
-          </button>
-          <button
-            type="button"
-            class="activity-segment-btn"
-            :class="{ 'is-active': viewMode === 'raw' }"
-            :aria-pressed="viewMode === 'raw'"
-            @click="setViewMode('raw')"
-          >
-            {{ t("terminal.activity.viewRaw") }}
-          </button>
         </div>
 
-        <template v-if="viewMode === 'activity'">
+        <div v-if="protocol === 'events'" class="member-activity-activity-controls">
           <div
             class="activity-segmented"
             role="group"
-            :aria-label="t('terminal.activity.filterLabel')"
+            :aria-label="t('terminal.activity.viewLabel')"
           >
             <button
               type="button"
               class="activity-segment-btn"
-              :class="{ 'is-active': filterMode === 'all' }"
-              :aria-pressed="filterMode === 'all'"
-              @click="setFilterMode('all')"
+              :class="{ 'is-active': viewMode === 'activity' }"
+              :aria-pressed="viewMode === 'activity'"
+              @click="setViewMode('activity')"
             >
-              {{ t("terminal.activity.filterAll") }}
+              {{ t("terminal.activity.viewActivity") }}
             </button>
             <button
               type="button"
               class="activity-segment-btn"
-              :class="{ 'is-active': filterMode === 'concise' }"
-              :aria-pressed="filterMode === 'concise'"
-              @click="setFilterMode('concise')"
+              :class="{ 'is-active': viewMode === 'raw' }"
+              :aria-pressed="viewMode === 'raw'"
+              @click="setViewMode('raw')"
             >
-              {{ t("terminal.activity.filterConcise") }}
+              {{ t("terminal.activity.viewRaw") }}
             </button>
           </div>
 
-          <div class="member-activity-bulk-actions">
-            <button
-              type="button"
-              class="icon-button member-activity-action-button"
-              :class="{ 'is-active': bulkExpandState === 'expanded' }"
-              :aria-label="t('terminal.activity.expandAll')"
-              :title="t('terminal.activity.expandAll')"
-              @click="expandAll"
+          <template v-if="viewMode === 'activity'">
+            <div
+              class="activity-segmented"
+              role="group"
+              :aria-label="t('terminal.activity.filterLabel')"
             >
-              <AppIcon name="chevrons-up-down" />
-            </button>
-            <button
-              type="button"
-              class="icon-button member-activity-action-button"
-              :class="{ 'is-active': bulkExpandState === 'collapsed' }"
-              :aria-label="t('terminal.activity.collapseAll')"
-              :title="t('terminal.activity.collapseAll')"
-              @click="collapseAll"
-            >
-              <AppIcon name="chevrons-down-up" />
-            </button>
-          </div>
-        </template>
-      </div>
+              <button
+                type="button"
+                class="activity-segment-btn"
+                :class="{ 'is-active': filterMode === 'all' }"
+                :aria-pressed="filterMode === 'all'"
+                @click="setFilterMode('all')"
+              >
+                {{ t("terminal.activity.filterAll") }}
+              </button>
+              <button
+                type="button"
+                class="activity-segment-btn"
+                :class="{ 'is-active': filterMode === 'concise' }"
+                :aria-pressed="filterMode === 'concise'"
+                @click="setFilterMode('concise')"
+              >
+                {{ t("terminal.activity.filterConcise") }}
+              </button>
+            </div>
 
-      <span
-        v-if="protocol === 'events'"
-        class="member-activity-actions-divider"
-        aria-hidden="true"
-      />
-
-      <div class="member-activity-actions">
-        <button
-          v-if="member && member.kind === 'agent' && !member.deletedAt"
-          type="button"
-          class="icon-button member-activity-action-button"
-          :aria-label="t('terminal.message')"
-          :title="t('terminal.message')"
-          @click="handleMessageMember"
-        >
-          <AppIcon name="chat" />
-        </button>
-        <button
-          v-if="member && member.presence === 'busy'"
-          type="button"
-          class="icon-button member-activity-action-button member-activity-interrupt-button"
-          :disabled="interrupting"
-          :aria-label="t('sidebar.interruptMember', { name: member.name })"
-          :title="t('sidebar.interruptMember', { name: member.name })"
-          @click="$emit('interrupt', member)"
-        >
-          <AppIcon name="stop" />
-        </button>
-        <button
-          type="button"
-          class="icon-button member-activity-action-button"
-          :aria-label="t('terminal.clear')"
-          :title="t('terminal.clear')"
-          @click="handleClear"
-        >
-          <AppIcon name="eraser" />
-        </button>
-        <button
-          type="button"
-          class="icon-button member-activity-action-button member-activity-expand-button"
-          :aria-label="t(isFullscreen ? 'terminal.restore' : 'terminal.expand')"
-          :title="t(isFullscreen ? 'terminal.restore' : 'terminal.expand')"
-          @click="handleToggleFullscreen"
-        >
-          <AppIcon :name="isFullscreen ? 'minimize' : 'maximize'" />
-        </button>
-        <button
-          type="button"
-          class="icon-button member-activity-action-button"
-          :aria-label="t('terminal.close')"
-          :title="t('terminal.close')"
-          @click="$emit('close')"
-        >
-          <AppIcon name="close" />
-        </button>
-      </div>
-    </header>
-
-    <div v-if="showActiveBar" class="activity-active-bar" role="status" aria-live="polite">
-      <span class="activity-pulse-dot" aria-hidden="true" />
-      <span class="activity-active-text" :title="activeOperationLabel">
-        {{ activeOperationLabel }}
-      </span>
-      <span class="activity-active-elapsed">
-        {{ t("terminal.activity.elapsedSeconds", { seconds: elapsedSeconds }) }}
-      </span>
-    </div>
-
-    <div class="member-activity-body" :class="{ 'is-activity-mode': protocol === 'events' }">
-      <template v-if="protocol === 'events'">
-        <div
-          ref="scrollViewport"
-          class="activity-scroll-viewport"
-          @scroll="handleViewportScroll"
-          @contextmenu="handleActivityContextMenu"
-        >
-          <div v-if="viewMode === 'activity'" class="activity-stream-list">
-            <ActivityTurnBlock
-              v-for="turn in turns"
-              :key="turn.turnId"
-              :turn="turn"
-              :runtime="resolvedRuntime"
-              :filter-mode="filterMode"
-              :is-item-expanded="isItemExpanded"
-              @toggle-item="toggleItemExpanded"
-            />
-            <p v-if="showConciseEmptyHint" class="activity-empty-hint">
-              {{ t("terminal.activity.emptyConcise") }}
-            </p>
-          </div>
-          <ActivityRawLogView v-else :raw-log-text="rawLogText" />
+            <div class="member-activity-bulk-actions">
+              <button
+                type="button"
+                class="icon-button member-activity-action-button"
+                :class="{ 'is-active': bulkExpandState === 'expanded' }"
+                :aria-label="t('terminal.activity.expandAll')"
+                :title="t('terminal.activity.expandAll')"
+                @click="expandAll"
+              >
+                <AppIcon name="chevrons-up-down" />
+              </button>
+              <button
+                type="button"
+                class="icon-button member-activity-action-button"
+                :class="{ 'is-active': bulkExpandState === 'collapsed' }"
+                :aria-label="t('terminal.activity.collapseAll')"
+                :title="t('terminal.activity.collapseAll')"
+                @click="collapseAll"
+              >
+                <AppIcon name="chevrons-down-up" />
+              </button>
+            </div>
+          </template>
         </div>
 
-        <button
-          v-if="showScrollToBottomButton"
-          type="button"
-          class="activity-scroll-bottom-btn"
-          :class="{ 'has-new': hasUnreadOutput }"
-          @click="jumpToBottom"
+        <span
+          v-if="protocol === 'events'"
+          class="member-activity-actions-divider"
+          aria-hidden="true"
+        />
+
+        <div class="member-activity-actions">
+          <button
+            v-if="member && member.kind === 'agent' && !member.deletedAt"
+            type="button"
+            class="icon-button member-activity-action-button"
+            :aria-label="t('terminal.message')"
+            :title="t('terminal.message')"
+            @click="handleMessageMember"
+          >
+            <AppIcon name="chat" />
+          </button>
+          <button
+            v-if="member && member.presence === 'busy'"
+            type="button"
+            class="icon-button member-activity-action-button member-activity-interrupt-button"
+            :disabled="interrupting"
+            :aria-label="t('sidebar.interruptMember', { name: member.name })"
+            :title="t('sidebar.interruptMember', { name: member.name })"
+            @click="$emit('interrupt', member)"
+          >
+            <AppIcon name="stop" />
+          </button>
+          <button
+            type="button"
+            class="icon-button member-activity-action-button"
+            :aria-label="t('terminal.clear')"
+            :title="t('terminal.clear')"
+            @click="handleClear"
+          >
+            <AppIcon name="eraser" />
+          </button>
+          <button
+            type="button"
+            class="icon-button member-activity-action-button member-activity-expand-button"
+            :aria-label="t(isFullscreen ? 'terminal.restore' : 'terminal.expand')"
+            :title="t(isFullscreen ? 'terminal.restore' : 'terminal.expand')"
+            @click="handleToggleFullscreen"
+          >
+            <AppIcon :name="isFullscreen ? 'minimize' : 'maximize'" />
+          </button>
+          <button
+            type="button"
+            class="icon-button member-activity-action-button"
+            :aria-label="t('terminal.close')"
+            :title="t('terminal.close')"
+            @click="$emit('close')"
+          >
+            <AppIcon name="close" />
+          </button>
+        </div>
+      </header>
+
+      <div v-if="showActiveBar" class="activity-active-bar" role="status" aria-live="polite">
+        <span class="activity-pulse-dot" aria-hidden="true" />
+        <span class="activity-active-text" :title="activeOperationLabel">
+          {{ activeOperationLabel }}
+        </span>
+        <span class="activity-active-elapsed">
+          {{ t("terminal.activity.elapsedSeconds", { seconds: elapsedSeconds }) }}
+        </span>
+      </div>
+
+      <div class="member-activity-body" :class="{ 'is-activity-mode': protocol === 'events' }">
+        <template v-if="protocol === 'events'">
+          <div
+            ref="scrollViewport"
+            class="activity-scroll-viewport"
+            @scroll="handleViewportScroll"
+            @contextmenu="handleActivityContextMenu"
+          >
+            <div v-if="viewMode === 'activity'" class="activity-stream-list">
+              <ActivityTurnBlock
+                v-for="turn in turns"
+                :key="turn.turnId"
+                :turn="turn"
+                :runtime="resolvedRuntime"
+                :filter-mode="filterMode"
+                :is-item-expanded="isItemExpanded"
+                @toggle-item="toggleItemExpanded"
+              />
+              <p v-if="showConciseEmptyHint" class="activity-empty-hint">
+                {{ t("terminal.activity.emptyConcise") }}
+              </p>
+            </div>
+            <ActivityRawLogView v-else :raw-log-text="rawLogText" />
+          </div>
+
+          <button
+            v-if="showScrollToBottomButton"
+            type="button"
+            class="activity-scroll-bottom-btn"
+            :class="{ 'has-new': hasUnreadOutput }"
+            @click="jumpToBottom"
+          >
+            <span v-if="hasUnreadOutput" class="activity-scroll-bottom-dot" aria-hidden="true" />
+            <AppIcon name="arrow-down" />
+            <span>{{
+              hasUnreadOutput
+                ? t("terminal.activity.scrollToBottomNew")
+                : t("terminal.activity.scrollToBottom")
+            }}</span>
+          </button>
+        </template>
+
+        <div
+          v-else
+          ref="terminalHost"
+          class="member-activity-canvas"
+          @contextmenu="handleTerminalContextMenu"
+        />
+
+        <div
+          v-if="status === 'connecting'"
+          class="member-activity-status-overlay"
+          role="status"
+          aria-live="polite"
         >
-          <span v-if="hasUnreadOutput" class="activity-scroll-bottom-dot" aria-hidden="true" />
-          <AppIcon name="arrow-down" />
-          <span>{{
-            hasUnreadOutput
-              ? t("terminal.activity.scrollToBottomNew")
-              : t("terminal.activity.scrollToBottom")
-          }}</span>
-        </button>
-      </template>
-
-      <div
-        v-else
-        ref="terminalHost"
-        class="member-activity-canvas"
-        @contextmenu="handleTerminalContextMenu"
-      />
-
-      <div
-        v-if="status === 'connecting'"
-        class="member-activity-status-overlay"
-        role="status"
-        aria-live="polite"
-      >
-        <AppSpinner />
-        <span>{{ t("terminal.connecting") }}</span>
+          <AppSpinner />
+          <span>{{ t("terminal.connecting") }}</span>
+        </div>
+        <div
+          v-else-if="status === 'waiting'"
+          class="member-activity-waiting-banner"
+          role="status"
+          aria-live="polite"
+        >
+          <span>{{ t("terminal.waiting") }}</span>
+        </div>
+        <div
+          v-else-if="status === 'error' || status === 'disconnected'"
+          class="member-activity-notice"
+          :class="{ 'is-centered': !hasOutput, 'is-error': status === 'error' }"
+          :role="status === 'error' ? 'alert' : 'status'"
+        >
+          <span class="member-activity-notice-text">{{ t(errorKey) }}</span>
+          <button type="button" class="member-activity-retry-button" @click="reconnect">
+            {{ t("terminal.reconnect") }}
+          </button>
+        </div>
       </div>
-      <div
-        v-else-if="status === 'waiting'"
-        class="member-activity-waiting-banner"
-        role="status"
-        aria-live="polite"
-      >
-        <span>{{ t("terminal.waiting") }}</span>
-      </div>
-      <div
-        v-else-if="status === 'error' || status === 'disconnected'"
-        class="member-activity-notice"
-        :class="{ 'is-centered': !hasOutput, 'is-error': status === 'error' }"
-        :role="status === 'error' ? 'alert' : 'status'"
-      >
-        <span class="member-activity-notice-text">{{ t(errorKey) }}</span>
-        <button type="button" class="member-activity-retry-button" @click="reconnect">
-          {{ t("terminal.reconnect") }}
-        </button>
-      </div>
-    </div>
-  </aside>
+    </aside>
+  </AppResizableDrawer>
 </template>
 
 <script lang="ts">
@@ -260,7 +283,7 @@
     isContextMenuOpen,
   } from "@/services/contextMenu";
 
-  const OUTSIDE_DISMISS_IGNORE_SELECTOR = `.app-navigation, .sidebar-member-activity-button, [role="dialog"], [role="alertdialog"], ${CONTEXT_MENU_HOST_SELECTOR}`;
+  const OUTSIDE_DISMISS_IGNORE_SELECTOR = `.app-navigation, .sidebar-member-activity-button, [data-resize-handle], [data-drawer-resize-handle], [role="dialog"], [role="alertdialog"], ${CONTEXT_MENU_HOST_SELECTOR}`;
 
   export function shouldDismissActivityDrawerOnPointerDown(
     event: Pick<PointerEvent, "pointerType" | "button" | "target">,
@@ -297,6 +320,7 @@
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import AppResizableDrawer from "@/components/AppResizableDrawer.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
   import {
     buildActivityStreamContextMenuItems,
@@ -374,6 +398,33 @@
   const scrollViewport = ref<HTMLElement | null>(null);
   const isAtBottom = ref(true);
   const hasUnreadOutput = ref(false);
+  const isResizingDrawer = ref(false);
+  const mobileQuery =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 720px)")
+      : undefined;
+  const isMobile = ref(mobileQuery?.matches ?? false);
+
+  function syncMobileViewport(): void {
+    isMobile.value = mobileQuery?.matches ?? false;
+  }
+
+  function handleDrawerDragging(dragging: boolean): void {
+    isResizingDrawer.value = dragging;
+    if (protocol.value === "ansi") {
+      void nextTick(() => {
+        fit();
+      });
+    }
+  }
+
+  function handleDrawerResize(): void {
+    if (protocol.value === "ansi") {
+      void nextTick(() => {
+        fit();
+      });
+    }
+  }
 
   let previousFocus: HTMLElement | null = null;
   let skipRestoreFocus = false;
@@ -650,6 +701,8 @@
   }
 
   onMounted(() => {
+    syncMobileViewport();
+    mobileQuery?.addEventListener?.("change", syncMobileViewport);
     if (props.open) {
       skipRestoreFocus = false;
       capturePreviousFocus();
@@ -679,6 +732,7 @@
   );
 
   onBeforeUnmount(() => {
+    mobileQuery?.removeEventListener?.("change", syncMobileViewport);
     syncOutsidePointerListener(false);
     cancelPendingScroll();
     stickyBottom.disconnect();

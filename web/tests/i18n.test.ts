@@ -166,7 +166,7 @@ describe("translations", () => {
           "errors.remove",
         ),
       ),
-    ).toContain("built-in Chats");
+    ).toBe("The built-in default chat project cannot be edited or deleted.");
     expect(
       translateMessage(
         describeApiError(

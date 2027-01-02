@@ -275,6 +275,34 @@ describe("useMemberActivityStore", () => {
       ),
     ).toBe(false);
 
+    // Resize handles never close the drawer on pointerdown
+    const resizeHandleTarget = {
+      closest: (selector: string) => (selector.includes("[data-resize-handle]") ? {} : null),
+    };
+    const drawerResizeHandleTarget = {
+      closest: (selector: string) => (selector.includes("[data-drawer-resize-handle]") ? {} : null),
+    };
+    expect(
+      shouldDismissActivityDrawerOnPointerDown(
+        {
+          pointerType: "mouse",
+          button: 0,
+          target: resizeHandleTarget as unknown as EventTarget,
+        },
+        drawer,
+      ),
+    ).toBe(false);
+    expect(
+      shouldDismissActivityDrawerOnPointerDown(
+        {
+          pointerType: "mouse",
+          button: 0,
+          target: drawerResizeHandleTarget as unknown as EventTarget,
+        },
+        drawer,
+      ),
+    ).toBe(false);
+
     // Context menu host interaction and consumed dismiss events never close the drawer
     const contextMenuHostTarget = {
       closest: (selector: string) => (selector.includes("[data-context-menu-host]") ? {} : null),

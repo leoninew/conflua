@@ -9,7 +9,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::Utc;
-use conflua_domain::domain_error::DomainError;
+use conflua_domain::domain_error::{DomainError, DomainErrorKind};
 use conflua_domain::markdown::inline_skills;
 use conflua_domain::models::{
     validate_and_normalize_capabilities, validate_reference_id, CapabilityReference, Channel,
@@ -459,7 +459,7 @@ pub(super) async fn update_direct_selection(
                 state
                     .runtime_adapter
                     .remember_session_prompt_mode(&sid, PromptMode::Direct);
-                let _ = state
+                match state
                     .runtime_adapter
                     .update_member_model(
                         runtime.as_str(),
@@ -469,9 +469,27 @@ pub(super) async fn update_direct_selection(
                         effort.as_deref(),
                     )
                     .await
-                    .map_err(|e| AppError::new(e, rid.clone()))?;
+                {
+                    Ok(_) => (p.member_id.clone(), p.session_id.clone()),
+                    Err(err) if err.kind == DomainErrorKind::InvalidInput => {
+                        return Err(AppError::new(err, rid));
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            channel_id = %ch.id,
+                            runtime = %runtime.as_str(),
+                            session_id = %sid,
+                            error_code = %err.code,
+                            error = %err,
+                            "direct session model update failed; clearing stale session binding"
+                        );
+                        old_session_to_close = Some(sid);
+                        (None, None)
+                    }
+                }
+            } else {
+                (p.member_id.clone(), p.session_id.clone())
             }
-            (p.member_id.clone(), p.session_id.clone())
         }
         Some(ref p)
             if p.session_id
@@ -553,7 +571,7 @@ pub(super) async fn update_direct_selection(
     if let Some(old_sid) = old_session_to_close {
         let rt_adapter = state.runtime_adapter.clone();
         tokio::spawn(async move {
-            let _ = rt_adapter.close_session(&old_sid).await;
+            let _ = rt_adapter.close_session_on_removal(&old_sid).await;
         });
     }
 
@@ -785,7 +803,7 @@ pub(super) async fn send_direct_message(
             }
 
             if !recreated && (prev.model != eff_model || prev.reasoning_effort != eff_effort) {
-                state
+                if let Err(err) = state
                     .runtime_adapter
                     .update_member_model(
                         runtime.as_str(),
@@ -795,7 +813,36 @@ pub(super) async fn send_direct_message(
                         eff_effort.as_deref(),
                     )
                     .await
-                    .map_err(|e| AppError::new(e, rid.clone()))?;
+                {
+                    if err.kind == DomainErrorKind::InvalidInput {
+                        return Err(AppError::new(err, rid));
+                    }
+                    tracing::warn!(
+                        channel_id = %ch.id,
+                        runtime = %runtime.as_str(),
+                        session_id = %active_sid,
+                        error_code = %err.code,
+                        error = %err,
+                        "direct session model update failed; creating replacement session"
+                    );
+                    old_session_to_close = Some(active_sid.clone());
+                    let created = state
+                        .runtime_adapter
+                        .create_direct_session(
+                            runtime.as_str(),
+                            &working_path,
+                            eff_model.as_deref(),
+                            eff_effort.as_deref(),
+                        )
+                        .await
+                        .map_err(|e| AppError::new(e, rid.clone()))?;
+                    let (new_sid, cm, ce) = extract_created_session_info(&created)
+                        .map_err(|e| AppError::new(e, rid.clone()))?;
+                    active_sid = new_sid;
+                    eff_model = cm.or(eff_model);
+                    eff_effort = ce.or(eff_effort);
+                    recreated = true;
+                }
             }
 
             (active_sid, eff_model, eff_effort, recreated)
@@ -889,7 +936,7 @@ pub(super) async fn send_direct_message(
         if let Some(old_sid) = old_session_to_close.filter(|s| s != &session_id) {
             let rt_adapter = state.runtime_adapter.clone();
             tokio::spawn(async move {
-                let _ = rt_adapter.close_session(&old_sid).await;
+                let _ = rt_adapter.close_session_on_removal(&old_sid).await;
             });
         }
     }

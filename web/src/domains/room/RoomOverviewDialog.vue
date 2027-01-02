@@ -565,6 +565,9 @@
   function openEditFromOverview(room: Room): void {
     openMenuRoomId.value = undefined;
     sortMenuOpen.value = false;
+    if (isDirectRoom(room)) {
+      return;
+    }
     emit("update:open", false);
     emit("edit", room);
   }

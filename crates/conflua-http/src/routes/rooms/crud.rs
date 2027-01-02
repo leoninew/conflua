@@ -127,6 +127,12 @@ pub(super) async fn update_room(
         .get_room(&room_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    if room.is_direct() {
+        return Err(AppError::new(
+            DomainError::conflict("system_room_protected", "内置默认对话项目不可编辑"),
+            rid,
+        ));
+    }
     room.name = name_trimmed.to_string();
 
     let mut ws_identity: Option<String> = None;
@@ -139,22 +145,9 @@ pub(super) async fn update_room(
         }
         let ws_norm = normalize_workspace_path(&ws).map_err(|e| AppError::new(e, rid.clone()))?;
         let new_identity = normalize_workspace_identity(&ws_norm);
-        if room.is_direct() {
-            let locked_identity = normalize_workspace_identity(&room.workspace_path);
-            if new_identity != locked_identity {
-                return Err(AppError::new(
-                    DomainError::conflict(
-                        "system_room_protected",
-                        "内置默认对话项目的工作目录不可修改",
-                    ),
-                    rid,
-                ));
-            }
-        } else {
-            ws_identity = Some(new_identity);
-            room.raw_workspace_path = ws;
-            room.workspace_path = ws_norm;
-        }
+        ws_identity = Some(new_identity);
+        room.raw_workspace_path = ws;
+        room.workspace_path = ws_norm;
     }
 
     state

@@ -198,6 +198,10 @@ vi.mock("reka-ui", async (importOriginal) => {
           class: attrs.class,
           "data-disabled": props.disabled ? "true" : "false",
           tabindex: props.tabindex,
+          ...(attrs["data-drawer-resize-handle"] !== undefined
+            ? { "data-drawer-resize-handle": "" }
+            : {}),
+          ...(attrs["aria-label"] !== undefined ? { "aria-label": attrs["aria-label"] } : {}),
         });
     },
   };
@@ -884,6 +888,7 @@ describe("RoomConversationHeader, RoomComposer, RoomWorkbench & workbench shortc
     expect(expandedHtml).not.toContain("panel-right-close");
 
     compactMatches = true;
+    mobileMatches = false;
     const drawerSsrApp = createSSRApp({
       render: () =>
         h(
@@ -899,8 +904,30 @@ describe("RoomConversationHeader, RoomComposer, RoomWorkbench & workbench shortc
     drawerSsrApp.use(createAppI18n("zh-CN"));
     const drawerHtml = await renderToString(drawerSsrApp);
     expect(drawerHtml).toContain('data-slot-drawer="true"');
+    expect(drawerHtml).toContain('data-testid="app-resizable-drawer"');
+    expect(drawerHtml).toContain("data-drawer-resize-handle");
     expect(capturedDetailsDrawerHandlers.onInteractOutside).toBeTypeOf("function");
     expect(capturedDetailsDrawerHandlers.onEscapeKeyDown).toBeTypeOf("function");
+
+    mobileMatches = true;
+    const mobileDrawerSsrApp = createSSRApp({
+      render: () =>
+        h(
+          RoomWorkbench,
+          { detailsOpen: true },
+          {
+            details: ({ drawer }: { drawer: boolean }) =>
+              h("div", { "data-slot-drawer": String(drawer) }),
+          },
+        ),
+    });
+    mobileDrawerSsrApp.use(createPinia());
+    mobileDrawerSsrApp.use(createAppI18n("zh-CN"));
+    const mobileDrawerHtml = await renderToString(mobileDrawerSsrApp);
+    expect(mobileDrawerHtml).toContain('data-slot-drawer="true"');
+    expect(mobileDrawerHtml).not.toContain('data-testid="app-resizable-drawer"');
+    expect(mobileDrawerHtml).not.toContain("data-drawer-resize-handle");
+    mobileMatches = false;
 
     const onDrawerInteractOutside = capturedDetailsDrawerHandlers.onInteractOutside!;
     const onDrawerEscapeKeyDown = capturedDetailsDrawerHandlers.onEscapeKeyDown!;

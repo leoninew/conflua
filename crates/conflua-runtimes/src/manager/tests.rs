@@ -1205,3 +1205,109 @@ for raw in sys.stdin:
 fn which_python() -> &'static str {
     "python3"
 }
+
+#[tokio::test]
+async fn close_session_on_removal_claude_skips_disk_scan_and_preserves_explicit_close() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempdir().unwrap();
+    let claude_dir = dir.path().join("claude-home");
+    let proj_dir = claude_dir.join("projects").join("demo");
+    fs::create_dir_all(&proj_dir).unwrap();
+
+    let sid_on_disk = "01960000-0000-7000-8000-0000000000c1";
+    let sid_missing = "01960000-0000-7000-8000-0000000000c2";
+    let sid_agy_offline = "01960000-0000-7000-8000-0000000000a1";
+
+    let transcript = proj_dir.join(format!("{sid_on_disk}.jsonl"));
+    fs::write(
+        &transcript,
+        serde_json::json!({
+            "type": "user",
+            "sessionId": sid_on_disk,
+            "cwd": dir.path().to_string_lossy(),
+            "message": { "role": "user", "content": "hello claude" }
+        })
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+
+    let missing_bin = dir
+        .path()
+        .join("nonexistent-bin-for-fast-removal")
+        .to_string_lossy()
+        .to_string();
+    let prefs_fn: PreferencesSnapshotFn = Arc::new(move || StoredPreferences {
+        agents: Some(conflua_domain::preferences::StoredAgentsPreferences {
+            codex: Some(conflua_domain::preferences::AgentPreferences {
+                path: Some(missing_bin.clone()),
+                ..Default::default()
+            }),
+            antigravity: Some(conflua_domain::preferences::AgentPreferences {
+                path: Some(missing_bin.clone()),
+                ..Default::default()
+            }),
+            grok: Some(conflua_domain::preferences::AgentPreferences {
+                path: Some(missing_bin.clone()),
+                ..Default::default()
+            }),
+            claude: Some(conflua_domain::preferences::AgentPreferences {
+                path: Some(missing_bin.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+
+    let mgr = RuntimeManager::new(
+        RuntimeManagerConfig::new("http://127.0.0.1:9081", dir.path().to_path_buf()),
+        prefs_fn,
+    );
+    let activity_hits = Arc::new(AtomicUsize::new(0));
+    let hits_cb = Arc::clone(&activity_hits);
+    mgr.set_activity_callback(Arc::new(move |_| {
+        hits_cb.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    // Seed cached adapters and replace Claude adapter with one pointing at our temp config dir.
+    let _ = mgr.snapshot_adapters();
+    {
+        let mut guard = mgr.adapters.lock().unwrap();
+        let cached = guard.as_mut().unwrap();
+        let claude = Arc::new(crate::claude::ClaudeRuntimeAdapter::new(
+            "http://127.0.0.1:9081",
+            crate::claude::ClaudeRuntimeConfig::default(),
+            Some(claude_dir),
+        ));
+        claude.set_activity_callback(Some(mgr.forwarding_activity_callback()));
+        cached.claude = claude;
+    }
+
+    mgr.remember_session_runtime(sid_on_disk, RuntimeKind::Claude);
+    mgr.remember_session_runtime(sid_missing, RuntimeKind::Claude);
+    mgr.remember_session_runtime(sid_agy_offline, RuntimeKind::Antigravity);
+
+    // 1. Offline missing Claude session: fast removal returns Ok(()) without scanning/notifying.
+    mgr.close_session_on_removal(sid_missing).await.unwrap();
+    assert_eq!(activity_hits.load(Ordering::SeqCst), 0);
+
+    // Explicit close_session still scans and reports SessionUnavailable.
+    let err = mgr.close_session(sid_missing).await.unwrap_err();
+    assert!(matches!(err, RuntimeError::SessionUnavailable { .. }));
+    assert_eq!(activity_hits.load(Ordering::SeqCst), 0);
+
+    // 2. Offline on-disk Claude session: fast removal returns Ok(()) without find_session/notify.
+    mgr.close_session_on_removal(sid_on_disk).await.unwrap();
+    assert_eq!(activity_hits.load(Ordering::SeqCst), 0);
+
+    // Explicit close_session scans disk, finds transcript, returns Ok(()), and notifies once.
+    mgr.close_session(sid_on_disk).await.unwrap();
+    assert_eq!(activity_hits.load(Ordering::SeqCst), 1);
+
+    // 3. Offline Antigravity session with nonexistent binary: fast removal succeeds without spawning.
+    mgr.close_session_on_removal(sid_agy_offline).await.unwrap();
+
+    mgr.shutdown().await;
+}

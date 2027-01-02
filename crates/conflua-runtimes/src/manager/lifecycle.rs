@@ -666,6 +666,26 @@ impl RuntimeManager {
         Ok(())
     }
 
+    /// Fast-path close used when removing members, groups, channels, or rooms.
+    ///
+    /// Skips ACP subprocess cold starts, Claude transcript disk scans, and Codex
+    /// daemon cold starts or full archived-history pagination when offline.
+    pub async fn close_session_on_removal(&self, session_id: &str) -> RuntimeResult<()> {
+        let kind = self.runtime_for_session(session_id);
+        let cached = self.snapshot_adapters();
+        match kind {
+            RuntimeKind::Codex => cached.codex.close_session_on_removal(session_id).await?,
+            RuntimeKind::Antigravity => cached.agy.close_session_on_removal(session_id).await?,
+            RuntimeKind::Grok => cached.grok.close_session_on_removal(session_id).await?,
+            RuntimeKind::Claude => {
+                if cached.claude.close_session(session_id) {
+                    self.notify_activity(session_id);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn rename_session(&self, session_id: &str, name: &str) -> RuntimeResult<SessionInfo> {
         if let Some(kind) = self.known_runtime_for_session(session_id) {
             if kind != RuntimeKind::Codex {

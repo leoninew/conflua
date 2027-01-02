@@ -741,4 +741,131 @@ describe("direct room UI trimming and zero regression", () => {
     expect(html).toContain("M19.94 20.59c1.09.82");
     expect(html).not.toContain("lucide-bot");
   });
+
+  it("hides view-details and delete-message in drawer mode while keeping them in fullscreen direct and regular rooms", async () => {
+    const i18n = createAppI18n("zh-CN");
+    const t = i18n.global.t;
+    const rowBase = {
+      message: baseMessage,
+      isOptimistic: false,
+      showDateDivider: false,
+      dateLabel: "",
+      showMinuteDivider: false,
+      minuteLabel: "12:00",
+      isSelected: false,
+      isSpeaking: false,
+      isMenuOpen: true,
+      isCollapsed: false,
+      showCollapseToggle: false,
+      isJumpTarget: false,
+      isUser: false,
+      authorName: "Claude",
+      authorMember: baseMember,
+      recipients: [],
+      renderedContent: "<p>Hello</p>",
+      remainingCapabilities: [],
+      skillDescriptions: new Map<string, string>(),
+      referenceLabel: "#1",
+      readonly: false,
+      busy: false,
+      speechSupported: false,
+      interruptingMemberIds: [],
+      resumingMemberIds: [],
+      closingSessionMemberIds: [],
+    };
+
+    const drawerRowApp = createSSRApp({
+      render: () =>
+        h(MessageRow, {
+          ...rowBase,
+          directMode: true,
+          showDetailsAction: false,
+          showDeleteAction: false,
+        }),
+    });
+    drawerRowApp.use(i18n);
+    const drawerRowHtml = await renderToString(drawerRowApp);
+    expect(drawerRowHtml).not.toContain(t("timeline.view"));
+    expect(drawerRowHtml).not.toContain(t("common.delete"));
+    expect(drawerRowHtml).toContain(t("timeline.copyLink"));
+    expect(drawerRowHtml).toContain(t("channel.exportMarkdown"));
+
+    const fullscreenDirectRowApp = createSSRApp({
+      render: () => h(MessageRow, { ...rowBase, directMode: true }),
+    });
+    fullscreenDirectRowApp.use(i18n);
+    const fullscreenDirectRowHtml = await renderToString(fullscreenDirectRowApp);
+    expect(fullscreenDirectRowHtml).toContain(t("timeline.view"));
+    expect(fullscreenDirectRowHtml).toContain(t("common.delete"));
+
+    const regularRowApp = createSSRApp({
+      render: () => h(MessageRow, { ...rowBase, directMode: false }),
+    });
+    regularRowApp.use(i18n);
+    const regularRowHtml = await renderToString(regularRowApp);
+    expect(regularRowHtml).toContain(t("timeline.view"));
+    expect(regularRowHtml).toContain(t("common.delete"));
+
+    const callbacks = {
+      copySelection: vi.fn(),
+      copyCode: vi.fn(),
+      copyPath: vi.fn(),
+      copyUrl: vi.fn(),
+      copyImageUrl: vi.fn(),
+      openWorkspaceFile: vi.fn(),
+      openWorkspaceFileExternal: vi.fn(),
+      openExternalLink: vi.fn(),
+      viewFullImage: vi.fn(),
+      downloadImage: vi.fn(),
+      reply: vi.fn(),
+      copyMessage: vi.fn(),
+      toggleSpeak: vi.fn(),
+      viewDetails: vi.fn(),
+      copyLink: vi.fn(),
+      exportMessage: vi.fn(),
+      toggleCollapse: vi.fn(),
+      deleteMessage: vi.fn(),
+      onMemberAction: vi.fn(),
+    };
+    const drawerCtxBase = {
+      message: baseMessage,
+      isOptimistic: false,
+      readonly: false,
+      directMode: true,
+      showDirectFilterAction: false,
+      showDetailsAction: false,
+      showDeleteAction: false,
+      busy: false,
+      speechSupported: false,
+      isSpeaking: false,
+      showCollapseToggle: false,
+      isCollapsed: false,
+      canOpenLocalActions: false,
+      t,
+      callbacks,
+    };
+
+    const drawerMsgIds = buildMessageContextMenuItems({
+      ...drawerCtxBase,
+      hit: { kind: "message" },
+    }).map((item) => item.id ?? item.kind);
+    expect(drawerMsgIds).not.toContain("view-details");
+    expect(drawerMsgIds).not.toContain("delete-message");
+    expect(drawerMsgIds).toEqual(["reply", "copy", "separator", "copy-link", "export-message"]);
+
+    const drawerCodeIds = buildMessageContextMenuItems({
+      ...drawerCtxBase,
+      hit: { kind: "code", code: "const x = 1;" },
+    }).map((item) => item.id ?? item.kind);
+    expect(drawerCodeIds).toEqual(["copy-code", "separator", "reply", "copy-link"]);
+
+    const fullMsgIds = buildMessageContextMenuItems({
+      ...drawerCtxBase,
+      showDetailsAction: true,
+      showDeleteAction: true,
+      hit: { kind: "message" },
+    }).map((item) => item.id ?? item.kind);
+    expect(fullMsgIds).toContain("view-details");
+    expect(fullMsgIds).toContain("delete-message");
+  });
 });

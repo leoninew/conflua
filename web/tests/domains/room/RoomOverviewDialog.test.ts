@@ -1393,20 +1393,18 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     const onOpenEditor = vi.fn();
     const pinia = createPinia();
     setActivePinia(pinia);
-    const app = createApp({
-      render: () =>
-        h(ItemForMount, {
-          room: sampleRooms[1]!,
-          active: false,
-          hasActivity: false,
-          canOpenWorkspace: true,
-          onSelect,
-          onOpenEditor,
-          onVnodeMounted: (vnode: { component?: { setupState?: Record<string, unknown> } }) => {
-            setupState = vnode.component?.setupState;
-          },
-        }),
-    });
+    const itemProps = {
+      room: sampleRooms[1]!,
+      active: false,
+      hasActivity: false,
+      canOpenWorkspace: true,
+      onSelect,
+      onOpenEditor,
+      onVnodeMounted: (vnode: { component?: { setupState?: Record<string, unknown> } }) => {
+        setupState = vnode.component?.setupState;
+      },
+    };
+    const app = createApp(ItemForMount, itemProps);
     app.provide(ssrContextKey, { modules: new Set() });
     app.use(pinia);
     app.use(createAppI18n("zh-CN"));
@@ -1477,7 +1475,7 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     resetContextMenuForTest();
   });
 
-  it("pins direct room first with localized name/icon and hides collapse/delete/drag in desktop switcher and overview", async () => {
+  it("pins direct room first with localized name without chat icon, hides edit/collapse/delete/drag, and suppresses empty menus", async () => {
     const directRoom: Room = {
       id: "direct-1",
       name: "Chats",
@@ -1520,20 +1518,22 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     switcherApp.use(i18nZh);
     const switcherHtml = await renderToString(switcherApp);
 
-    // Direct room is pinned first, localized as "对话", carries direct class & icon
+    // Direct room is pinned first, localized as "对话", carries direct class, and has NO chat icon
     const directPos = switcherHtml.indexOf('data-room-id="direct-1"');
     const alphaPos = switcherHtml.indexOf('data-room-id="room-1"');
     expect(directPos).toBeGreaterThan(-1);
     expect(alphaPos).toBeGreaterThan(directPos);
     expect(switcherHtml).toContain("is-direct");
-    expect(switcherHtml).toContain("project-tab-direct-icon");
+    expect(switcherHtml).not.toContain("project-tab-direct-icon");
     expect(switcherHtml).toContain(">对话<");
 
+    // In browser mode with no unread, direct room has zero actions so its "..." trigger is hidden
     const directMenuLabel = i18nZh.global.t("navigation.manageRoom", { name: "对话" });
+    expect(switcherHtml).not.toContain(`aria-label="${directMenuLabel}"`);
     const directMenuItems = capturedDropdownItems.filter(
       (item) => item.menuLabel === directMenuLabel,
     );
-    expect(directMenuItems.map((item) => item.label)).toEqual(["编辑"]);
+    expect(directMenuItems).toEqual([]);
 
     const alphaMenuLabel = i18nZh.global.t("navigation.manageRoom", { name: "Alpha" });
     const alphaMenuItems = capturedDropdownItems.filter(
@@ -1541,7 +1541,24 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     );
     expect(alphaMenuItems.map((item) => item.label)).toEqual(["编辑", "折叠", "删除"]);
 
-    // Overview item hides grip, collapse, delete, and collapsed badge for direct rooms
+    // When direct room has unread activity, "..." menu shows only "标记已读" (no "编辑")
+    const activity = useNavigationActivity(pinia);
+    activity.unread.set("direct-1", new Set(["ch-direct"]));
+    capturedDropdownItems.length = 0;
+    const unreadSwitcherApp = createSSRApp({ render: () => h(RoomSwitcher) });
+    unreadSwitcherApp.use(pinia);
+    unreadSwitcherApp.use(router);
+    unreadSwitcherApp.use(i18nZh);
+    const unreadSwitcherHtml = await renderToString(unreadSwitcherApp);
+    expect(unreadSwitcherHtml).toContain(`aria-label="${directMenuLabel}"`);
+    expect(
+      capturedDropdownItems
+        .filter((item) => item.menuLabel === directMenuLabel)
+        .map((item) => item.label),
+    ).toEqual(["标记已读"]);
+    activity.unread.clear();
+
+    // Overview item hides icon, grip, edit, collapse, delete, collapsed badge, and empty "..." trigger
     capturedDropdownItems.length = 0;
     const enI18n = createAppI18n("en");
     const itemApp = createSSRApp({
@@ -1550,6 +1567,7 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
           room: directRoom,
           active: false,
           hasActivity: false,
+          canOpenWorkspace: false,
           draggable: true,
           collapsed: true,
           showCollapseAction: true,
@@ -1557,11 +1575,82 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     });
     itemApp.use(enI18n);
     const itemHtml = await renderToString(itemApp);
-    expect(itemHtml).toContain("project-overview-direct-icon");
+    expect(itemHtml).not.toContain("project-overview-direct-icon");
     expect(itemHtml).toContain(">Chats<");
     expect(itemHtml).not.toContain("project-overview-grip");
     expect(itemHtml).not.toContain("project-overview-collapsed-badge");
-    expect(capturedDropdownItems.map((item) => item.label)).toEqual(["Edit"]);
+    expect(itemHtml).not.toContain("project-overview-row-actions");
+    expect(itemHtml).not.toContain("project-overview-row-btn");
+    expect(capturedDropdownItems).toEqual([]);
+
+    // Overview item shows "..." menu without "Edit" when workspace actions are available
+    capturedDropdownItems.length = 0;
+    const itemOpenApp = createSSRApp({
+      render: () =>
+        h(RoomOverviewItem, {
+          room: directRoom,
+          active: false,
+          hasActivity: false,
+          canOpenWorkspace: true,
+          draggable: true,
+          collapsed: true,
+          showCollapseAction: true,
+        }),
+    });
+    itemOpenApp.use(enI18n);
+    const itemOpenHtml = await renderToString(itemOpenApp);
+    expect(itemOpenHtml).toContain("project-overview-row-actions");
+    expect(capturedDropdownItems.map((item) => item.label)).not.toContain("Edit");
+    expect(capturedDropdownItems.length).toBeGreaterThan(0);
+
+    // Right-click on direct room with zero remaining items does not open an empty context menu
+    resetContextMenuForTest();
+    let directItemState: Record<string, unknown> | undefined;
+    const DirectItemMount = {
+      ...RoomOverviewItem,
+      ssrRender: undefined,
+      render: () => h("li"),
+    } as unknown as Component;
+    const root = { type: "root", props: {}, children: [] as unknown[], parent: null };
+    const { createApp } = createRenderer<typeof root, typeof root>({
+      patchProp: () => undefined,
+      insert: (child, parent) => {
+        child.parent = parent as never;
+        parent.children.push(child);
+      },
+      remove: () => undefined,
+      createElement: (type) => ({ type, props: {}, children: [], parent: null }),
+      createText: (type) => ({ type, props: {}, children: [], parent: null }),
+      createComment: (type) => ({ type, props: {}, children: [], parent: null }),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      parentNode: (node) => node.parent,
+      nextSibling: () => null,
+    });
+    const directItemProps = {
+      room: directRoom,
+      active: false,
+      hasActivity: false,
+      canOpenWorkspace: false,
+      onVnodeMounted: (vnode: { component?: { setupState?: Record<string, unknown> } }) => {
+        directItemState = vnode.component?.setupState;
+      },
+    };
+    const ctxApp = createApp(DirectItemMount, directItemProps);
+    ctxApp.provide(ssrContextKey, { modules: new Set() });
+    ctxApp.use(pinia);
+    ctxApp.use(i18nZh);
+    ctxApp.mount(root);
+    const ctxPrevent = vi.fn();
+    (directItemState?.handleRowContextMenu as (event: MouseEvent) => void)({
+      clientX: 40,
+      clientY: 40,
+      preventDefault: ctxPrevent,
+      stopPropagation: vi.fn(),
+    } as unknown as MouseEvent);
+    expect(isContextMenuOpen()).toBe(false);
+    expect(ctxPrevent).not.toHaveBeenCalled();
+    ctxApp.unmount();
 
     // Overview dialog keeps direct room pinned first even under Z-A + unread-first sort
     const storageValues = new Map<string, string>([

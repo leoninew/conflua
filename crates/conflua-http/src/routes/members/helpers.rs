@@ -505,7 +505,11 @@ pub(super) async fn close_session_locked(
     session_id: &str,
 ) -> Result<&'static str, SessionCloseErr> {
     remember_runtime_from_storage(state, session_id).await;
-    match state.runtime_adapter.close_session(session_id).await {
+    match state
+        .runtime_adapter
+        .close_session_on_removal(session_id)
+        .await
+    {
         Ok(_) => Ok("closed"),
         Err(err) => {
             if is_session_not_found_error(&err) {

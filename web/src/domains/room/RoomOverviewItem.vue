@@ -38,7 +38,6 @@
       @keydown.alt.up="handleAltMove(-1, $event)"
       @keydown.alt.down="handleAltMove(1, $event)"
     >
-      <AppIcon v-if="directRoom" name="chat" class="project-overview-direct-icon" />
       <span class="project-overview-item-main">
         <span class="project-overview-item-name">{{ displayName }}</span>
         <span v-if="displayPath" class="project-overview-item-path">{{
@@ -64,7 +63,7 @@
         <span v-else-if="hasActivity" class="navigation-message-dot" />
       </span>
     </button>
-    <div class="project-overview-row-actions">
+    <div v-if="menuEntries.length > 0" class="project-overview-row-actions">
       <DropdownMenuRoot :open="menuOpen" @update:open="emit('update:menuOpen', $event)">
         <DropdownMenuTrigger as-child>
           <button
@@ -223,16 +222,20 @@
   }
 
   function handleRowContextMenu(event: MouseEvent): void {
+    const items = omitRoomMenuEntries(
+      buildRoomContextMenuItems({
+        ...actionParams.value,
+        t,
+        onAction: runAction,
+      }),
+      props.room,
+    );
+    if (!items.some((item) => item.kind !== "separator")) {
+      return;
+    }
     openContextMenuFromEvent(event, {
       ariaLabel: t("navigation.manageRoom", { name: displayName.value }),
-      items: omitRoomMenuEntries(
-        buildRoomContextMenuItems({
-          ...actionParams.value,
-          t,
-          onAction: runAction,
-        }),
-        props.room,
-      ),
+      items,
     });
   }
 
@@ -247,12 +250,6 @@
 </script>
 
 <style scoped>
-  .project-overview-direct-icon {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    color: hsl(var(--primary));
-  }
   .project-overview-item.is-collapsed .project-overview-item-name {
     color: hsl(var(--muted-foreground));
   }

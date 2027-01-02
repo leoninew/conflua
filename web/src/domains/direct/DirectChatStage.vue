@@ -8,6 +8,8 @@
       ref="timelineRef"
       direct-mode
       :show-direct-filter-action="!compact"
+      :show-details-action="effectiveShowDetailsAction"
+      :show-delete-action="effectiveShowDeleteAction"
       :has-after-messages="Boolean(activeTurn || showOutcome)"
       :readonly="readonly"
       :channel-id="channelId"
@@ -25,19 +27,19 @@
       :refreshing="refreshing"
       :searching="searching"
       :unavailable="unavailable"
-      :has-more="hasMore"
+      :has-more="effectiveHasMore"
       :has-newer="hasNewer"
-      :loading-older="loadingOlder"
+      :loading-older="effectiveLoadingOlder"
       :loading-newer="loadingNewer"
       :busy="busy || isSending"
       :workspace-links-enabled="workspaceLinksEnabled"
       :workspace-image-context="workspaceImageContext"
       :can-open-local-actions="canOpenLocalActions"
-      @load-older="emit('loadOlder')"
+      @load-older="handleLoadOlder"
       @load-newer="emit('loadNewer')"
       @latest="emit('latest')"
       @select="emit('select', $event)"
-      @reply="emit('replyMessage', $event)"
+      @reply="handleReplyMessage"
       @copy-link="emit('copyLink', $event)"
       @reference="emit('reference', $event)"
       @view-message-details="emit('openMessageDetails', $event)"
@@ -95,17 +97,17 @@
         </AppButton>
       </div>
 
-      <div v-if="replyTo" class="composer-reply">
+      <div v-if="effectiveReplyTo" class="composer-reply">
         <AppIcon name="reply" />
         <span>
           {{ t("composer.replyTo") }}
-          <strong>{{ replyTo.senderName }}</strong>
+          <strong>{{ effectiveReplyTo.senderName }}</strong>
         </span>
         <button
           type="button"
           class="icon-button"
           :aria-label="t('composer.cancelReply')"
-          @click="emit('cancelReply')"
+          @click="handleCancelReply"
         >
           <AppIcon name="close" />
         </button>
@@ -274,21 +276,25 @@
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import { draftScope } from "@/domains/channel/channelRoutes";
   import DirectModelPicker from "@/domains/direct/DirectModelPicker.vue";
   import { type DirectModelSelection } from "@/domains/direct/directModelSelection";
   import DirectStreamingRow from "@/domains/direct/DirectStreamingRow.vue";
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
   import ComposerAutocompletePopup from "@/domains/room/ComposerAutocompletePopup.vue";
+  import type { ComposerDraft } from "@/domains/room/composerMemberMention";
   import type { ComposerQuery } from "@/domains/room/composerQuery";
   import type { WorkspaceFileLinkPayload } from "@/domains/room/messageContextMenu";
   import type { WorkspaceImageContext } from "@/domains/room/messageMarkdown";
   import MessageTimeline from "@/domains/room/MessageTimeline.vue";
+  import { isOptimisticMessage } from "@/domains/room/optimisticMessage";
   import "@/domains/room/room-composer.css";
   import "@/domains/room/room-conversation.css";
   import type { HighlightKeywordInput } from "@/domains/room/roomSearchHighlight";
   import SkillMessageEditor from "@/domains/room/SkillMessageEditor.vue";
   import { messageMaxLength } from "@/domains/room/skillEditorModel";
   import type { ComposerCatalog } from "@/domains/room/useRoomCapabilities";
+  import { draftSnapshot, useRoomDraft } from "@/domains/room/useRoomDraft";
   import type { MessageDescriptor } from "@/i18n";
   import { describeApiError } from "@/services/api";
   import {
@@ -333,7 +339,11 @@
       messages?: readonly RoomMessage[];
       readonly?: boolean;
       compact?: boolean;
+      showDetailsAction?: boolean;
+      showDeleteAction?: boolean;
       externalStream?: boolean;
+      externalDraft?: boolean;
+      draft?: ComposerDraft;
       contextRef?: DirectContextRef | null;
       placeholder?: string;
       replyTo?: RoomMessage | null;
@@ -365,7 +375,11 @@
       messages: undefined,
       readonly: false,
       compact: false,
+      showDetailsAction: undefined,
+      showDeleteAction: undefined,
       externalStream: false,
+      externalDraft: false,
+      draft: undefined,
       contextRef: null,
       placeholder: undefined,
       replyTo: null,
@@ -401,6 +415,8 @@
     openMessageDetails: [message: RoomMessage];
     replyMessage: [message: RoomMessage];
     cancelReply: [];
+    "update:draft": [draft: ComposerDraft];
+    finishDraft: [scope: string, snapshot: string];
     navigateSettings: [];
     messageSent: [response: SendDirectMessageResponse];
     selectionChanged: [response: UpdateDirectSelectionResponse];
@@ -432,8 +448,91 @@
 
   const localMessages = ref<RoomMessage[]>([]);
   const loadingMessages = ref(false);
-  const content = ref("");
-  const draftSkills = ref<SkillReference[]>([]);
+  const localHasMore = ref(false);
+  const localLoadingOlder = ref(false);
+  const localDraft = useRoomDraft();
+  const emptyDraft = (): ComposerDraft => ({ content: "", mentionedMemberIds: [] });
+  const activeDraftScope = computed(() =>
+    props.roomId && props.channelId ? draftScope(props.roomId, props.channelId) : "",
+  );
+  const activeDraft = computed<ComposerDraft>(() => {
+    if (props.externalDraft) {
+      return props.draft ?? emptyDraft();
+    }
+    const scope = activeDraftScope.value;
+    if (!scope) {
+      return emptyDraft();
+    }
+    return localDraft.drafts.value[scope] ?? emptyDraft();
+  });
+
+  function updateActiveDraft(next: ComposerDraft): void {
+    if (props.externalDraft) {
+      emit("update:draft", next);
+      return;
+    }
+    const scope = activeDraftScope.value;
+    if (!scope) {
+      return;
+    }
+    localDraft.drafts.value[scope] = next;
+  }
+
+  function withDraftCapabilities(
+    base: ComposerDraft,
+    nextSkills: readonly SkillReference[],
+  ): ComposerDraft {
+    const nonSkill = (base.capabilities ?? []).filter((item) => item.type !== "skill");
+    const merged = [...nonSkill, ...nextSkills.map((skill) => ({ ...skill }))];
+    const next: ComposerDraft = {
+      ...base,
+      mentionedMemberIds: [...base.mentionedMemberIds],
+    };
+    if (merged.length) {
+      next.capabilities = merged;
+    } else {
+      delete next.capabilities;
+    }
+    return next;
+  }
+
+  const content = computed<string>({
+    get: () => activeDraft.value.content,
+    set: (nextContent) => {
+      updateActiveDraft({
+        ...activeDraft.value,
+        mentionedMemberIds: [...activeDraft.value.mentionedMemberIds],
+        content: nextContent,
+      });
+    },
+  });
+  const draftSkills = computed<SkillReference[]>({
+    get: () =>
+      (activeDraft.value.capabilities ?? []).filter(
+        (item): item is SkillReference => item.type === "skill",
+      ),
+    set: (nextSkills) => {
+      updateActiveDraft(withDraftCapabilities(activeDraft.value, nextSkills));
+    },
+  });
+  const effectiveShowDetailsAction = computed(() => props.showDetailsAction ?? !props.compact);
+  const effectiveShowDeleteAction = computed(() => props.showDeleteAction ?? !props.compact);
+  const effectiveHasMore = computed(() =>
+    props.messages !== undefined ? props.hasMore : localHasMore.value,
+  );
+  const effectiveLoadingOlder = computed(() =>
+    props.messages !== undefined ? props.loadingOlder : localLoadingOlder.value,
+  );
+  const effectiveReplyTo = computed<RoomMessage | null>(() => {
+    if (props.replyTo) {
+      return props.replyTo;
+    }
+    const draftReplyId = activeDraft.value.replyToMessageId;
+    if (!draftReplyId) {
+      return null;
+    }
+    return effectiveMessages.value.find((item) => item.id === draftReplyId) ?? null;
+  });
   const skillQuery = ref<ComposerQuery>();
   const composing = ref(false);
   const uploading = ref(false);
@@ -668,13 +767,18 @@
   }
 
   let fetchController: AbortController | undefined;
+  let olderFetchController: AbortController | undefined;
   let unsubscribeStream: (() => void) | undefined;
+  let previousDraftScope = "";
 
   async function refreshLocalMessages(): Promise<void> {
     if (props.messages !== undefined || !props.roomId || !props.channelId) {
       return;
     }
     fetchController?.abort();
+    olderFetchController?.abort();
+    olderFetchController = undefined;
+    localLoadingOlder.value = false;
     const controller = new AbortController();
     fetchController = controller;
     loadingMessages.value = true;
@@ -689,6 +793,7 @@
         return;
       }
       localMessages.value = page.messages;
+      localHasMore.value = page.hasMore;
       directChatStore.reconcileMessages(props.channelId, page.messages);
       emit("messagesUpdated", page.messages);
       await nextTick();
@@ -707,6 +812,80 @@
     }
   }
 
+  async function handleLoadOlder(): Promise<void> {
+    if (props.messages !== undefined) {
+      emit("loadOlder");
+      return;
+    }
+    const requestRoomId = props.roomId;
+    const requestChannelId = props.channelId;
+    if (
+      !requestRoomId ||
+      !requestChannelId ||
+      !localHasMore.value ||
+      localLoadingOlder.value ||
+      loadingMessages.value
+    ) {
+      return;
+    }
+    const earliestSeq = localMessages.value.reduce<number | undefined>((min, message) => {
+      if (isOptimisticMessage(message) || !Number.isFinite(message.seq) || message.seq <= 0) {
+        return min;
+      }
+      return min === undefined ? message.seq : Math.min(min, message.seq);
+    }, undefined);
+    if (earliestSeq === undefined) {
+      localHasMore.value = false;
+      return;
+    }
+    olderFetchController?.abort();
+    const controller = new AbortController();
+    olderFetchController = controller;
+    localLoadingOlder.value = true;
+    try {
+      const page = await fetchRoomMessages(
+        requestRoomId,
+        { limit: 100, beforeSeq: earliestSeq },
+        controller.signal,
+        requestChannelId,
+      );
+      if (
+        controller.signal.aborted ||
+        props.roomId !== requestRoomId ||
+        props.channelId !== requestChannelId ||
+        props.messages !== undefined
+      ) {
+        return;
+      }
+      const position = capturePosition();
+      const byId = new Map<string, RoomMessage>();
+      for (const message of page.messages) {
+        byId.set(message.id, message);
+      }
+      for (const message of localMessages.value) {
+        byId.set(message.id, message);
+      }
+      const merged = [...byId.values()].sort((left, right) => left.seq - right.seq);
+      localMessages.value = merged;
+      localHasMore.value = page.hasMore;
+      directChatStore.reconcileMessages(requestChannelId, merged);
+      emit("messagesUpdated", merged);
+      await nextTick();
+      if (!controller.signal.aborted && position) {
+        restorePosition(position);
+      }
+    } catch (caught) {
+      if (!controller.signal.aborted) {
+        toasts.error(describeApiError(caught, "errors.historyLoad"));
+      }
+    } finally {
+      if (olderFetchController === controller) {
+        olderFetchController = undefined;
+        localLoadingOlder.value = false;
+      }
+    }
+  }
+
   function appendLocalMessage(msg: RoomMessage | null | undefined): void {
     if (!msg || props.messages !== undefined) {
       return;
@@ -722,9 +901,32 @@
   watch(
     [() => props.roomId, () => props.channelId, () => props.externalStream],
     ([roomId, channelId, externalStream]) => {
+      const nextScope = roomId && channelId ? draftScope(roomId, channelId) : "";
+      const scopeChanged = nextScope !== previousDraftScope;
+      previousDraftScope = nextScope;
+      if (scopeChanged) {
+        if (!props.externalDraft) {
+          if (nextScope) {
+            localDraft.open(nextScope);
+          } else {
+            localDraft.flush();
+          }
+        }
+        skillQuery.value = undefined;
+        composing.value = false;
+        uploading.value = false;
+        tooLong.value = false;
+        lastFailedText.value = "";
+        localMessages.value = [];
+        localHasMore.value = false;
+        localLoadingOlder.value = false;
+      }
       unsubscribeStream?.();
       unsubscribeStream = undefined;
       fetchController?.abort();
+      olderFetchController?.abort();
+      olderFetchController = undefined;
+      localLoadingOlder.value = false;
       localSkillsController?.abort();
       localSkills.value = [];
       localSkillIssues.value = [];
@@ -811,9 +1013,14 @@
   );
 
   onBeforeUnmount(() => {
+    if (!props.externalDraft) {
+      localDraft.flush();
+    }
     unsubscribeStream?.();
     unsubscribeStream = undefined;
     fetchController?.abort();
+    olderFetchController?.abort();
+    olderFetchController = undefined;
     localSkillsController?.abort();
   });
 
@@ -860,9 +1067,38 @@
     }
   }
 
+  function handleReplyMessage(message: RoomMessage): void {
+    if (props.readonly || props.busy || isSending.value) {
+      return;
+    }
+    updateActiveDraft({
+      ...activeDraft.value,
+      mentionedMemberIds: [...activeDraft.value.mentionedMemberIds],
+      replyToMessageId: message.id,
+    });
+    emit("replyMessage", message);
+    void nextTick(() => {
+      editorRef.value?.focus();
+    });
+  }
+
+  function handleCancelReply(): void {
+    if (activeDraft.value.replyToMessageId !== undefined) {
+      const next: ComposerDraft = {
+        ...activeDraft.value,
+        mentionedMemberIds: [...activeDraft.value.mentionedMemberIds],
+      };
+      delete next.replyToMessageId;
+      updateActiveDraft(next);
+    }
+    emit("cancelReply");
+  }
+
   function handleEditorChange(nextContent: string, nextSkills: SkillReference[]): void {
-    content.value = nextContent;
-    draftSkills.value = nextSkills;
+    updateActiveDraft({
+      ...withDraftCapabilities(activeDraft.value, nextSkills),
+      content: nextContent,
+    });
     tooLong.value = false;
     const nextSignature = draftSignature(nextContent, nextSkills);
     if (lastAttemptedSignature.value !== null && nextSignature !== lastAttemptedSignature.value) {
@@ -938,11 +1174,22 @@
     }
   }
 
-  async function sendText(text: string, capabilities: SkillReference[]): Promise<boolean> {
+  async function sendText(
+    text: string,
+    capabilities: SkillReference[],
+    options?: {
+      clearDraft?: boolean;
+      draftSnapshot?: string;
+    },
+  ): Promise<boolean> {
     const trimmed = text.trim();
-    if (!trimmed || !props.channelId) {
+    const sentRoomId = props.roomId;
+    const sentChannelId = props.channelId;
+    if (!trimmed || !sentChannelId) {
       return false;
     }
+    const sentScope = sentRoomId ? draftScope(sentRoomId, sentChannelId) : "";
+    const sentReplyToId = effectiveReplyTo.value?.id;
     const signature = draftSignature(trimmed, capabilities);
     if (lastAttemptedSignature.value !== null && lastAttemptedSignature.value !== signature) {
       draftPublicationId.value = createPublicationId();
@@ -952,7 +1199,7 @@
     lastFailedText.value = trimmed;
     try {
       const response = await directChatStore.sendMessage(
-        props.channelId,
+        sentChannelId,
         {
           publicationId,
           content: trimmed,
@@ -960,22 +1207,50 @@
           model: selection.value.model || null,
           reasoningEffort: selection.value.reasoningEffort || null,
           ...(capabilities.length ? { capabilities } : {}),
-          ...(props.replyTo?.id ? { replyToMessageId: props.replyTo.id } : {}),
+          ...(sentReplyToId ? { replyToMessageId: sentReplyToId } : {}),
           ...(props.contextRef ? { contextRef: props.contextRef } : {}),
         },
         effectiveMessages.value,
       );
-      lastFailedText.value = "";
-      lastAttemptedSignature.value = null;
-      draftPublicationId.value = createPublicationId();
-      appendLocalMessage(response.noticeMessage);
-      appendLocalMessage(response.message);
+      const sameChannel = sentScope === activeDraftScope.value;
+      if (sameChannel) {
+        lastFailedText.value = "";
+        lastAttemptedSignature.value = null;
+        draftPublicationId.value = createPublicationId();
+      }
+      if (sentChannelId === props.channelId) {
+        appendLocalMessage(response.noticeMessage);
+        appendLocalMessage(response.message);
+      }
       emit("messageSent", response);
-      if (props.replyTo) {
+      if (options?.clearDraft && sentScope && options.draftSnapshot !== undefined) {
+        if (props.externalDraft) {
+          emit("finishDraft", sentScope, options.draftSnapshot);
+          await nextTick();
+          if (sameChannel && !content.value) {
+            editorRef.value?.clear();
+          }
+        } else {
+          const cleared = localDraft.finish(
+            sentScope,
+            { content: "", mentionedMemberIds: [] },
+            options.draftSnapshot,
+          );
+          if (cleared && sameChannel) {
+            if (props.replyTo) {
+              emit("cancelReply");
+            }
+            await nextTick();
+            editorRef.value?.clear();
+          }
+        }
+      } else if (sameChannel && props.replyTo) {
         emit("cancelReply");
       }
       await nextTick();
-      scrollToEnd();
+      if (sameChannel) {
+        scrollToEnd();
+      }
       return true;
     } catch (caught) {
       toasts.error(describeApiError(caught, "errors.publish"));
@@ -989,12 +1264,8 @@
     }
     const text = content.value;
     const caps = [...draftSkills.value];
-    const ok = await sendText(text, caps);
-    if (ok) {
-      content.value = "";
-      draftSkills.value = [];
-      editorRef.value?.clear();
-    }
+    const snapshot = draftSnapshot(activeDraft.value);
+    await sendText(text, caps, { clearDraft: true, draftSnapshot: snapshot });
   }
 
   async function handleRetryLast(): Promise<void> {
@@ -1026,10 +1297,18 @@
   defineExpose({
     selection,
     content,
+    draftSkills,
     draftPublicationId,
+    localMessages,
+    localHasMore,
+    localLoadingOlder,
     submit,
     handleInterrupt,
     handleSelectionChange,
+    handleLoadOlder,
+    handleReplyMessage,
+    handleCancelReply,
+    handleEditorChange,
     refreshLocalMessages,
     scrollToEnd,
     scrollToBottom: scrollToEnd,

@@ -10,6 +10,7 @@ use conflua_domain::domain_error::{DomainError, DomainErrorKind};
 use conflua_domain::models::{Channel, Member, MemberKind, Presence};
 use conflua_domain::tsid::new_tsid;
 use conflua_workspace::WorktreeRemovalState;
+use futures_util::stream::{self, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -177,49 +178,77 @@ pub(super) async fn fill_channel_working_path(state: &AppState, ch: &mut Channel
     }
 }
 
+const CLOSE_UNREFERENCED_CONCURRENCY: usize = 8;
+
+enum CloseUnreferencedOutcome {
+    Skipped,
+    Closed(String),
+    Failed(SessionCloseFailureInfo),
+}
+
 pub(super) async fn close_unreferenced_sessions(
     state: &AppState,
     session_ids: &[String],
 ) -> (Vec<String>, Vec<SessionCloseFailureInfo>) {
+    let mut outcomes: Vec<(usize, CloseUnreferencedOutcome)> =
+        stream::iter(session_ids.iter().cloned().enumerate())
+            .map(|(idx, sid)| async move {
+                match state.storage.has_active_session_bindings(&sid).await {
+                    Ok(true) => return (idx, CloseUnreferencedOutcome::Skipped),
+                    Ok(false) => {}
+                    Err(err) => {
+                        return (
+                            idx,
+                            CloseUnreferencedOutcome::Failed(SessionCloseFailureInfo {
+                                session_id: sid,
+                                code: err.code,
+                                is_unknown: true,
+                            }),
+                        );
+                    }
+                }
+                if let Ok(Some(runtime)) = state.storage.find_session_runtime(&sid).await {
+                    let trimmed = runtime.trim();
+                    if !trimmed.is_empty() {
+                        state
+                            .runtime_adapter
+                            .remember_session_runtime(&sid, trimmed);
+                    }
+                }
+                let outcome = match state.runtime_adapter.close_session_on_removal(&sid).await {
+                    Ok(_) => CloseUnreferencedOutcome::Closed(sid),
+                    Err(err)
+                        if err.code == "session_not_found"
+                            || err.kind == DomainErrorKind::NotFound =>
+                    {
+                        CloseUnreferencedOutcome::Closed(sid)
+                    }
+                    Err(err) => {
+                        let is_unknown = matches!(
+                            err.kind,
+                            DomainErrorKind::Unavailable | DomainErrorKind::Internal
+                        ) || err.code == "session_close_unknown";
+                        CloseUnreferencedOutcome::Failed(SessionCloseFailureInfo {
+                            session_id: sid,
+                            code: err.code,
+                            is_unknown,
+                        })
+                    }
+                };
+                (idx, outcome)
+            })
+            .buffer_unordered(CLOSE_UNREFERENCED_CONCURRENCY)
+            .collect()
+            .await;
+    outcomes.sort_by_key(|(idx, _)| *idx);
+
     let mut closed = Vec::new();
     let mut failures = Vec::new();
-    for sid in session_ids {
-        match state.storage.has_active_session_bindings(sid).await {
-            Ok(true) => continue,
-            Ok(false) => {}
-            Err(err) => {
-                failures.push(SessionCloseFailureInfo {
-                    session_id: sid.clone(),
-                    code: err.code,
-                    is_unknown: true,
-                });
-                continue;
-            }
-        }
-        if let Ok(Some(runtime)) = state.storage.find_session_runtime(sid).await {
-            let trimmed = runtime.trim();
-            if !trimmed.is_empty() {
-                state.runtime_adapter.remember_session_runtime(sid, trimmed);
-            }
-        }
-        match state.runtime_adapter.close_session(sid).await {
-            Ok(_) => closed.push(sid.clone()),
-            Err(err)
-                if err.code == "session_not_found" || err.kind == DomainErrorKind::NotFound =>
-            {
-                closed.push(sid.clone());
-            }
-            Err(err) => {
-                let is_unknown = matches!(
-                    err.kind,
-                    DomainErrorKind::Unavailable | DomainErrorKind::Internal
-                ) || err.code == "session_close_unknown";
-                failures.push(SessionCloseFailureInfo {
-                    session_id: sid.clone(),
-                    code: err.code,
-                    is_unknown,
-                });
-            }
+    for (_, outcome) in outcomes {
+        match outcome {
+            CloseUnreferencedOutcome::Skipped => {}
+            CloseUnreferencedOutcome::Closed(sid) => closed.push(sid),
+            CloseUnreferencedOutcome::Failed(info) => failures.push(info),
         }
     }
     (closed, failures)

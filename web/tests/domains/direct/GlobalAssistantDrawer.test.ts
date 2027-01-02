@@ -94,10 +94,31 @@ vi.mock("@/domains/direct/DirectChatStage.vue", () => ({
       roomId: { type: String, default: "" },
       channelId: { type: String, default: "" },
       compact: { type: Boolean, default: false },
+      showDetailsAction: { type: Boolean, default: undefined },
+      showDeleteAction: { type: Boolean, default: undefined },
+      replyTo: { type: Object, default: null },
+      busy: { type: Boolean, default: false },
       contextRef: { type: Object, default: null },
     },
-    emits: ["openActivity", "navigateSettings", "messagesUpdated"],
-    setup(props: Record<string, unknown>, { slots }: SetupContext) {
+    emits: [
+      "openActivity",
+      "navigateSettings",
+      "messagesUpdated",
+      "replyMessage",
+      "cancelReply",
+      "messageSent",
+      "reference",
+      "copyLink",
+      "exportMessage",
+      "openMessageDetails",
+      "deleteMessage",
+    ],
+    setup(props: Record<string, unknown>, { slots, expose }: SetupContext) {
+      const scrollToMessage = vi.fn();
+      const focus = vi.fn();
+      const refreshLocalMessages = vi.fn();
+      const handleCancelReply = vi.fn();
+      expose({ scrollToMessage, focus, refreshLocalMessages, handleCancelReply });
       return () =>
         h(
           "div",
@@ -106,6 +127,9 @@ vi.mock("@/domains/direct/DirectChatStage.vue", () => ({
             "data-room-id": String(props.roomId ?? ""),
             "data-channel-id": String(props.channelId ?? ""),
             "data-compact": String(Boolean(props.compact)),
+            "data-show-details-action": String(Boolean(props.showDetailsAction)),
+            "data-show-delete-action": String(Boolean(props.showDeleteAction)),
+            "data-reply-to": String((props.replyTo as { id?: string } | null)?.id ?? ""),
             "data-context-room": String(
               (props.contextRef as { roomId?: string } | null)?.roomId ?? "",
             ),
@@ -120,7 +144,8 @@ import GlobalAssistantDrawer from "@/domains/direct/GlobalAssistantDrawer.vue";
 import { createAppI18n } from "@/i18n";
 import { roomCacheKey } from "@/services/cacheKeys";
 import type { Channel } from "@/services/channelApi";
-import type { Room } from "@/services/roomApi";
+import { enableRemoteMode, resetRemoteContextForTest } from "@/services/remoteContext";
+import type { Room, RoomMessage } from "@/services/roomApi";
 import { useAssistantDrawerStore } from "@/stores/assistantDrawer";
 import { useChannelsStore } from "@/stores/channels";
 import { useMemberActivityStore } from "@/stores/memberActivity";
@@ -217,10 +242,15 @@ describe("GlobalAssistantDrawer", () => {
     apiMocks.issueChannelId.mockReset();
     apiMocks.createChannel.mockReset();
     apiMocks.fetchRoomMetadata.mockReset();
+    apiMocks.deleteRoomMessage.mockReset();
+    apiMocks.copyText.mockReset();
+    apiMocks.downloadMarkdownFile.mockReset();
   });
 
   afterEach(() => {
+    resetRemoteContextForTest();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("renders unobstructed desktop floating drawer with compact DirectChatStage and context chip, and adds backdrop on mobile", async () => {
@@ -236,9 +266,14 @@ describe("GlobalAssistantDrawer", () => {
     desktopApp.use(i18n);
     const desktopHtml = await renderToString(desktopApp);
     expect(desktopHtml).toContain('data-testid="global-assistant-drawer"');
+    expect(desktopHtml).toContain('data-testid="app-resizable-drawer"');
+    expect(desktopHtml).toContain("data-drawer-resize-handle");
+    expect(desktopHtml).toContain('aria-label="调整对话抽屉宽度"');
     expect(desktopHtml).not.toContain('data-testid="assistant-drawer-backdrop"');
     expect(desktopHtml).toContain('data-testid="mock-direct-chat-stage"');
     expect(desktopHtml).toContain('data-compact="true"');
+    expect(desktopHtml).toContain('data-show-details-action="true"');
+    expect(desktopHtml).toContain('data-show-delete-action="true"');
     expect(desktopHtml).toContain('data-context-room="r-code"');
     expect(desktopHtml).toContain('data-testid="assistant-context-chip"');
     expect(desktopHtml).toContain("关联：Conflua / 0101");
@@ -250,6 +285,8 @@ describe("GlobalAssistantDrawer", () => {
     mobileApp.use(i18n);
     const mobileHtml = await renderToString(mobileApp);
     expect(mobileHtml).toContain('data-testid="assistant-drawer-backdrop"');
+    expect(mobileHtml).not.toContain('data-testid="app-resizable-drawer"');
+    expect(mobileHtml).not.toContain("data-drawer-resize-handle");
     expect(mobileHtml).toContain("is-mobile");
   });
 
@@ -567,5 +604,131 @@ describe("GlobalAssistantDrawer", () => {
     expect(enHtml).toContain("Default");
     expect(enHtml).toContain("Context: Conflua / Default");
     expect(enHtml).not.toContain("默认");
+  });
+
+  it("wires reply lifecycle, reference jump, copy link (including GATE device query), and single-message markdown export", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const rooms = useRoomsStore(pinia);
+    const channels = useChannelsStore(pinia);
+    const assistant = useAssistantDrawerStore(pinia);
+    const toasts = useToastsStore(pinia);
+    const successToastSpy = vi.spyOn(toasts, "success");
+    const infoToastSpy = vi.spyOn(toasts, "info");
+
+    const secondDirectChannel: Channel = {
+      ...directDefaultChannel,
+      id: "ch-d-2",
+      name: "Second",
+      isDefault: false,
+    };
+    rooms.rooms = [directRoom, codeRoom];
+    channels.byRoom[roomCacheKey("r-direct", "channels")] = [
+      directDefaultChannel,
+      secondDirectChannel,
+    ];
+    channels.byRoom[roomCacheKey("r-code", "channels")] = [codeMainChannel];
+    channels.loadedRooms[roomCacheKey("r-direct", "channels")] = true;
+    channels.loadedRooms[roomCacheKey("r-code", "channels")] = true;
+    assistant.openDrawer("ch-d-default");
+
+    apiMocks.copyText.mockResolvedValue(undefined);
+    apiMocks.downloadMarkdownFile.mockReturnValue(true);
+    vi.stubGlobal("window", {
+      location: { origin: "https://conflua.example" },
+    });
+
+    const sampleMessage: RoomMessage = {
+      id: "m-10",
+      publicationId: "pub-10",
+      seq: 10,
+      senderId: "m-claude",
+      senderName: "Claude",
+      content: "Hello **drawer**",
+      mentionedMemberIds: [],
+      recipientIds: [],
+      replyToMessageId: null,
+      createdAt: "2027-01-02T00:00:00.000Z",
+      deliveries: [],
+      messageKind: "chat",
+    };
+
+    let exposed: InstanceType<typeof GlobalAssistantDrawer> | null = null;
+    const Mount = {
+      ...GlobalAssistantDrawer,
+      ssrRender: undefined,
+      render: () => null,
+    } as unknown as Component;
+    const renderer = makeRenderer();
+    const app = renderer.createApp({
+      render: () =>
+        h(Mount, {
+          mobile: false,
+          ref: (instance: unknown) => {
+            exposed = instance as InstanceType<typeof GlobalAssistantDrawer> | null;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(pinia);
+    app.use(createAppI18n("zh-CN"));
+    app.mount({ tag: "root", parent: null, children: [] });
+    await nextTick();
+
+    // Reply lifecycle: set -> cancel, set -> messageSent, set -> switch activeChannelId
+    exposed!.handleReplyMessage(sampleMessage);
+    expect(exposed!.replyTo?.id).toBe("m-10");
+    exposed!.handleCancelReply();
+    expect(exposed!.replyTo).toBeNull();
+
+    exposed!.handleReplyMessage(sampleMessage);
+    exposed!.handleMessageSent();
+    expect(exposed!.replyTo).toBeNull();
+
+    exposed!.handleReplyMessage(sampleMessage);
+    exposed!.selectChannel("ch-d-2");
+    await nextTick();
+    expect(exposed!.activeChannelId).toBe("ch-d-2");
+    expect(exposed!.replyTo).toBeNull();
+
+    // Reference locates message via DirectChatStage.scrollToMessage
+    const scrollSpy = vi.fn();
+    (exposed as unknown as { $: { setupState: { stageRef: unknown } } }).$.setupState.stageRef = {
+      scrollToMessage: scrollSpy,
+    };
+    exposed!.handleReference("m-10");
+    expect(scrollSpy).toHaveBeenCalledWith("m-10");
+
+    // Copy link copies deep link and preserves GATE device query when active
+    await exposed!.handleCopyMessageLink(sampleMessage);
+    expect(apiMocks.copyText).toHaveBeenCalledWith("https://conflua.example/channel/ch-d-2?seq=10");
+    expect(successToastSpy).toHaveBeenCalledWith({ key: "notice.linkCopied" });
+
+    // Export single message markdown uses localized room name and handles empty content
+    exposed!.handleExportMessage(sampleMessage);
+    expect(apiMocks.downloadMarkdownFile).toHaveBeenCalledWith(
+      expect.stringMatching(/^对话-Second-msg-10-\d{8}\.md$/),
+      expect.stringContaining("Hello **drawer**"),
+    );
+    expect(successToastSpy).toHaveBeenCalledWith({ key: "notice.exported" });
+
+    exposed!.handleExportMessage({ ...sampleMessage, content: "   ", capabilities: [] });
+    expect(infoToastSpy).toHaveBeenCalledWith({ key: "notice.exportEmpty" });
+
+    // Switch to remote GATE mode with channels seeded under GATE device cache prefix
+    apiMocks.copyText.mockClear();
+    enableRemoteMode("pc-gate-01");
+    channels.byRoom[roomCacheKey("r-direct", "channels")] = [
+      directDefaultChannel,
+      secondDirectChannel,
+    ];
+    channels.loadedRooms[roomCacheKey("r-direct", "channels")] = true;
+    await nextTick();
+    await exposed!.handleCopyMessageLink(sampleMessage);
+    expect(apiMocks.copyText).toHaveBeenCalledWith(
+      "https://conflua.example/channel/ch-d-2?seq=10&device=pc-gate-01",
+    );
+
+    app.unmount();
   });
 });

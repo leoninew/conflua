@@ -6,197 +6,214 @@
     aria-hidden="true"
     @click="emit('close')"
   />
-  <aside
-    ref="drawerRef"
-    class="global-assistant-drawer"
-    :class="{ 'is-mobile': mobile }"
-    data-testid="global-assistant-drawer"
-    role="complementary"
-    :aria-label="t('assistant.title')"
-    tabindex="-1"
+  <AppResizableDrawer
+    :resizable="!mobile"
+    storage-key="assistant"
+    :default-width="440"
+    :min-width="340"
+    :max-width="960"
+    :resize-label="t('assistant.resize')"
+    position="absolute"
+    :z-index="20"
   >
-    <header class="assistant-drawer-header">
-      <div class="assistant-drawer-header-left">
-        <DropdownMenuRoot v-if="directRoom && activeChannels.length > 0">
-          <DropdownMenuTrigger as-child>
+    <aside
+      ref="drawerRef"
+      class="global-assistant-drawer"
+      :class="{ 'is-mobile': mobile, 'is-in-resizable-host': !mobile }"
+      data-testid="global-assistant-drawer"
+      role="complementary"
+      :aria-label="t('assistant.title')"
+      tabindex="-1"
+    >
+      <header class="assistant-drawer-header">
+        <div class="assistant-drawer-header-left">
+          <DropdownMenuRoot v-if="directRoom && activeChannels.length > 0">
+            <DropdownMenuTrigger as-child>
+              <button
+                type="button"
+                class="assistant-channel-switcher"
+                data-testid="assistant-channel-switcher"
+                :aria-label="t('assistant.switchChat')"
+                :title="currentChannelDisplayName"
+              >
+                <AppIcon name="chat" class="assistant-channel-switcher-icon" />
+                <span class="assistant-channel-switcher-label">{{
+                  currentChannelDisplayName
+                }}</span>
+                <AppIcon name="chevron-down" class="assistant-channel-switcher-chevron" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuContent
+                class="assistant-channel-menu"
+                data-testid="assistant-channel-menu"
+                align="start"
+                :side-offset="6"
+                :collision-padding="12"
+              >
+                <DropdownMenuItem
+                  v-for="channel in activeChannels"
+                  :key="channel.id"
+                  class="assistant-channel-menu-item"
+                  :class="{ 'is-selected': channel.id === activeChannelId }"
+                  :data-channel-id="channel.id"
+                  @select="selectChannel(channel.id)"
+                >
+                  <span class="assistant-channel-menu-label">{{
+                    formatChannelLabel(channel)
+                  }}</span>
+                  <AppIcon
+                    v-if="channel.id === activeChannelId"
+                    name="check"
+                    class="assistant-channel-menu-check"
+                  />
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenuRoot>
+          <span v-else class="assistant-drawer-title">{{ t("assistant.title") }}</span>
+
+          <AppTooltip :text="t('assistant.newChat')">
             <button
               type="button"
-              class="assistant-channel-switcher"
-              data-testid="assistant-channel-switcher"
-              :aria-label="t('assistant.switchChat')"
-              :title="currentChannelDisplayName"
+              class="icon-button assistant-header-action"
+              data-testid="assistant-new-chat-button"
+              :aria-label="t('assistant.newChat')"
+              :disabled="!directRoom || creatingChat || loading"
+              @click="handleCreateChat"
             >
-              <AppIcon name="chat" class="assistant-channel-switcher-icon" />
-              <span class="assistant-channel-switcher-label">{{ currentChannelDisplayName }}</span>
-              <AppIcon name="chevron-down" class="assistant-channel-switcher-chevron" />
+              <AppSpinner v-if="creatingChat" />
+              <AppIcon v-else name="plus" />
             </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuPortal>
-            <DropdownMenuContent
-              class="assistant-channel-menu"
-              data-testid="assistant-channel-menu"
-              align="start"
-              :side-offset="6"
-              :collision-padding="12"
+          </AppTooltip>
+        </div>
+
+        <div class="assistant-drawer-header-right">
+          <AppTooltip :text="t('assistant.openFullscreen')">
+            <button
+              type="button"
+              class="icon-button assistant-header-action"
+              data-testid="assistant-fullscreen-button"
+              :aria-label="t('assistant.openFullscreen')"
+              :disabled="!activeChannelId"
+              @click="handleOpenFullscreen"
             >
-              <DropdownMenuItem
-                v-for="channel in activeChannels"
-                :key="channel.id"
-                class="assistant-channel-menu-item"
-                :class="{ 'is-selected': channel.id === activeChannelId }"
-                :data-channel-id="channel.id"
-                @select="selectChannel(channel.id)"
+              <AppIcon name="maximize" />
+            </button>
+          </AppTooltip>
+          <AppTooltip :text="t('assistant.close')">
+            <button
+              type="button"
+              class="icon-button assistant-header-action"
+              data-testid="assistant-close-button"
+              :aria-label="t('assistant.close')"
+              @click="emit('close')"
+            >
+              <AppIcon name="close" />
+            </button>
+          </AppTooltip>
+        </div>
+      </header>
+
+      <div class="assistant-drawer-body">
+        <div
+          v-if="loading"
+          class="assistant-drawer-status"
+          data-testid="assistant-drawer-loading"
+          role="status"
+        >
+          <AppSpinner />
+          <span>{{ t("assistant.loading") }}</span>
+        </div>
+
+        <div
+          v-else-if="loadError"
+          class="assistant-drawer-status is-error"
+          data-testid="assistant-drawer-error"
+          role="alert"
+        >
+          <AppIcon name="alert-circle" class="assistant-drawer-error-icon" />
+          <p class="assistant-drawer-error-text">{{ loadError }}</p>
+          <AppButton type="button" variant="secondary" @click="ensureLoaded(true)">
+            {{ t("common.retry") }}
+          </AppButton>
+        </div>
+
+        <DirectChatStage
+          v-else-if="directRoom && activeChannelId"
+          ref="stageRef"
+          :room-id="directRoom.id"
+          :channel-id="activeChannelId"
+          compact
+          show-details-action
+          show-delete-action
+          :reply-to="replyTo"
+          :busy="deletingMessage"
+          :context-ref="effectiveContextRef"
+          @open-activity="handleOpenActivity"
+          @navigate-settings="handleNavigateSettings"
+          @messages-updated="handleMessagesUpdated"
+          @reply-message="handleReplyMessage"
+          @cancel-reply="handleCancelReply"
+          @message-sent="handleMessageSent"
+          @copy-link="handleCopyMessageLink"
+          @export-message="handleExportMessage"
+          @reference="handleReference"
+          @open-message-details="handleOpenMessageDetails"
+          @delete-message="openDeleteMessage"
+        >
+          <template v-if="rawContextRef" #before-composer>
+            <div class="assistant-context-row">
+              <div
+                v-if="!contextDismissed"
+                class="assistant-context-chip"
+                data-testid="assistant-context-chip"
               >
-                <span class="assistant-channel-menu-label">{{ formatChannelLabel(channel) }}</span>
-                <AppIcon
-                  v-if="channel.id === activeChannelId"
-                  name="check"
-                  class="assistant-channel-menu-check"
-                />
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenuPortal>
-        </DropdownMenuRoot>
-        <span v-else class="assistant-drawer-title">{{ t("assistant.title") }}</span>
-
-        <AppTooltip :text="t('assistant.newChat')">
-          <button
-            type="button"
-            class="icon-button assistant-header-action"
-            data-testid="assistant-new-chat-button"
-            :aria-label="t('assistant.newChat')"
-            :disabled="!directRoom || creatingChat || loading"
-            @click="handleCreateChat"
-          >
-            <AppSpinner v-if="creatingChat" />
-            <AppIcon v-else name="plus" />
-          </button>
-        </AppTooltip>
-      </div>
-
-      <div class="assistant-drawer-header-right">
-        <AppTooltip :text="t('assistant.openFullscreen')">
-          <button
-            type="button"
-            class="icon-button assistant-header-action"
-            data-testid="assistant-fullscreen-button"
-            :aria-label="t('assistant.openFullscreen')"
-            :disabled="!activeChannelId"
-            @click="handleOpenFullscreen"
-          >
-            <AppIcon name="maximize" />
-          </button>
-        </AppTooltip>
-        <AppTooltip :text="t('assistant.close')">
-          <button
-            type="button"
-            class="icon-button assistant-header-action"
-            data-testid="assistant-close-button"
-            :aria-label="t('assistant.close')"
-            @click="emit('close')"
-          >
-            <AppIcon name="close" />
-          </button>
-        </AppTooltip>
-      </div>
-    </header>
-
-    <div class="assistant-drawer-body">
-      <div
-        v-if="loading"
-        class="assistant-drawer-status"
-        data-testid="assistant-drawer-loading"
-        role="status"
-      >
-        <AppSpinner />
-        <span>{{ t("assistant.loading") }}</span>
-      </div>
-
-      <div
-        v-else-if="loadError"
-        class="assistant-drawer-status is-error"
-        data-testid="assistant-drawer-error"
-        role="alert"
-      >
-        <AppIcon name="alert-circle" class="assistant-drawer-error-icon" />
-        <p class="assistant-drawer-error-text">{{ loadError }}</p>
-        <AppButton type="button" variant="secondary" @click="ensureLoaded(true)">
-          {{ t("common.retry") }}
-        </AppButton>
-      </div>
-
-      <DirectChatStage
-        v-else-if="directRoom && activeChannelId"
-        ref="stageRef"
-        :room-id="directRoom.id"
-        :channel-id="activeChannelId"
-        compact
-        :reply-to="replyTo"
-        :busy="deletingMessage"
-        :context-ref="effectiveContextRef"
-        @open-activity="handleOpenActivity"
-        @navigate-settings="handleNavigateSettings"
-        @messages-updated="handleMessagesUpdated"
-        @reply-message="handleReplyMessage"
-        @cancel-reply="replyTo = null"
-        @message-sent="replyTo = null"
-        @copy-link="handleCopyMessageLink"
-        @export-message="handleExportMessage"
-        @reference="handleReference"
-        @open-message-details="handleOpenMessageDetails"
-        @delete-message="openDeleteMessage"
-      >
-        <template v-if="rawContextRef" #before-composer>
-          <div class="assistant-context-row">
-            <div
-              v-if="!contextDismissed"
-              class="assistant-context-chip"
-              data-testid="assistant-context-chip"
-            >
-              <AppIcon name="link" class="assistant-context-icon" />
-              <span class="assistant-context-text">
-                {{
-                  t("assistant.contextChip", {
+                <AppIcon name="link" class="assistant-context-icon" />
+                <span class="assistant-context-text">
+                  {{
+                    t("assistant.contextChip", {
+                      room: rawContextRef.roomName,
+                      channel: contextChannelDisplayName,
+                    })
+                  }}
+                </span>
+                <button
+                  type="button"
+                  class="assistant-context-dismiss"
+                  data-testid="assistant-context-dismiss"
+                  :aria-label="t('assistant.dismissContext')"
+                  :title="t('assistant.dismissContext')"
+                  @click="handleDismissContext"
+                >
+                  <AppIcon name="close" />
+                </button>
+              </div>
+              <button
+                v-else
+                type="button"
+                class="assistant-context-restore"
+                data-testid="assistant-context-restore"
+                @click="assistantDrawerStore.restoreContextScope()"
+              >
+                <AppIcon name="link" class="assistant-context-icon" />
+                <span>{{
+                  t("assistant.restoreContext", {
                     room: rawContextRef.roomName,
                     channel: contextChannelDisplayName,
                   })
-                }}
-              </span>
-              <button
-                type="button"
-                class="assistant-context-dismiss"
-                data-testid="assistant-context-dismiss"
-                :aria-label="t('assistant.dismissContext')"
-                :title="t('assistant.dismissContext')"
-                @click="handleDismissContext"
-              >
-                <AppIcon name="close" />
+                }}</span>
               </button>
             </div>
-            <button
-              v-else
-              type="button"
-              class="assistant-context-restore"
-              data-testid="assistant-context-restore"
-              @click="assistantDrawerStore.restoreContextScope()"
-            >
-              <AppIcon name="link" class="assistant-context-icon" />
-              <span>{{
-                t("assistant.restoreContext", {
-                  room: rawContextRef.roomName,
-                  channel: contextChannelDisplayName,
-                })
-              }}</span>
-            </button>
-          </div>
-        </template>
-      </DirectChatStage>
+          </template>
+        </DirectChatStage>
 
-      <div v-else class="assistant-drawer-status" role="status">
-        <span>{{ t("assistant.unavailable") }}</span>
+        <div v-else class="assistant-drawer-status" role="status">
+          <span>{{ t("assistant.unavailable") }}</span>
+        </div>
       </div>
-    </div>
-  </aside>
+    </aside>
+  </AppResizableDrawer>
   <AppDialog
     v-if="deleteTarget"
     :open="true"
@@ -249,6 +266,7 @@
   import AppButton from "@/components/AppButton.vue";
   import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
+  import AppResizableDrawer from "@/components/AppResizableDrawer.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import { channelDisplayName } from "@/domains/channel/channelDisplay";
@@ -494,6 +512,14 @@
     stageRef.value?.focus();
   }
 
+  function handleCancelReply(): void {
+    replyTo.value = null;
+  }
+
+  function handleMessageSent(): void {
+    replyTo.value = null;
+  }
+
   function handleReference(messageId: string): void {
     stageRef.value?.scrollToMessage(messageId);
   }
@@ -584,6 +610,7 @@
       }
       if (replyTo.value?.id === message.id) {
         replyTo.value = null;
+        stageRef.value?.handleCancelReply();
       }
       if (isCurrent()) {
         deleteTarget.value = null;
@@ -691,6 +718,8 @@
     handleOpenFullscreen,
     handleOpenMessageDetails,
     handleReplyMessage,
+    handleCancelReply,
+    handleMessageSent,
     handleReference,
     handleCopyMessageLink,
     handleExportMessage,
@@ -725,6 +754,12 @@
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
     box-shadow: var(--shadow-drawer-left);
+  }
+  .global-assistant-drawer.is-in-resizable-host {
+    position: relative;
+    inset: auto;
+    width: 100%;
+    max-width: 100%;
   }
   .global-assistant-drawer.is-mobile {
     position: fixed;

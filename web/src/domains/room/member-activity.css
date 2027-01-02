@@ -20,6 +20,17 @@
     max-width 160ms ease;
 }
 
+.member-activity-drawer.is-in-resizable-host {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  max-width: 100%;
+}
+
+.member-activity-drawer.is-resizing {
+  transition: none;
+}
+
 .member-activity-drawer.is-fullscreen {
   width: 100%;
   max-width: 100%;

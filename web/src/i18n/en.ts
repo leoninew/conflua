@@ -375,6 +375,7 @@ export default {
   assistant: {
     open: "Open assistant",
     close: "Close assistant",
+    resize: "Resize chat drawer",
     title: "Assistant",
     unreadOrStreamingHint: "Assistant has unread replies or is generating",
     switchChat: "Switch chat",
@@ -944,8 +945,7 @@ export default {
       "Channel deleted, but some linked sessions or worktree resources could not be cleaned up.",
     room_delete_partial:
       "Room deleted. Some linked sessions were not closed or their status is unconfirmed.",
-    system_room_protected:
-      "The built-in Chats project is protected and cannot be deleted or have its workspace path changed.",
+    system_room_protected: "The built-in default chat project cannot be edited or deleted.",
     worktree_not_supported:
       "Git worktree channels are not supported in the built-in Chats project.",
     direct_room_required: "Direct chat endpoints are only supported for the built-in Chats room.",
@@ -1427,6 +1427,7 @@ export default {
     open: "View activity",
     openMember: "View live activity for {name}",
     message: "Send message",
+    resize: "Resize activity drawer",
     title: "{name} · Live activity",
     connecting: "Connecting to live activity…",
     waiting: "Connected. Waiting for live agent activity…",

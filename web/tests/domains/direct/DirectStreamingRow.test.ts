@@ -40,7 +40,7 @@ const activeTurn: DirectActiveTurnSnapshot = {
 };
 
 describe("DirectStreamingRow", () => {
-  it("renders left-aligned streaming markdown card with stop button, collapsible step summary, and activity link", async () => {
+  it("renders left-aligned streaming markdown card with merged status/stop control, collapsible step summary, and activity link", async () => {
     const app = createSSRApp({
       render: () =>
         h(DirectStreamingRow, {
@@ -55,12 +55,46 @@ describe("DirectStreamingRow", () => {
     expect(html).toContain("Claude Code");
     expect(html).toContain("claude-sonnet-4-6");
     expect(html).toContain("<strong>task</strong>");
+    expect(html).not.toContain("direct-streaming-status");
+    expect(html).toMatch(/<span class="sr-only" role="status"[^>]*>生成中…<\/span>/);
     expect(html).toContain('data-testid="direct-stop-button"');
+    expect(html).toContain('aria-label="生成中… · 停止生成"');
+    expect(html).toContain('title="生成中… · 停止生成"');
+    const stopButtonMatch = html.match(
+      /<button[^>]*data-testid="direct-stop-button"[\s\S]*?<\/button>/,
+    );
+    expect(stopButtonMatch).not.toBeNull();
+    const stopButtonHtml = stopButtonMatch![0];
+    expect(stopButtonHtml).not.toContain(" disabled");
+    expect(stopButtonHtml).toContain("app-spinner");
+    expect(stopButtonHtml).toContain("direct-stop-glyph");
+    expect(stopButtonHtml).toContain("停止生成");
     expect(html).toContain('data-testid="direct-steps-toggle"');
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain("已执行 2 个步骤");
     expect(html).toContain('data-testid="direct-open-activity"');
     expect(html).not.toContain('data-testid="direct-steps-list"');
+
+    const stoppingApp = createSSRApp({
+      render: () =>
+        h(DirectStreamingRow, {
+          activeTurn,
+          interrupting: true,
+        }),
+    });
+    stoppingApp.use(createAppI18n("zh-CN"));
+    const stoppingHtml = await renderToString(stoppingApp);
+    expect(stoppingHtml).not.toContain("direct-streaming-status");
+    expect(stoppingHtml).toMatch(/<span class="sr-only" role="status"[^>]*>正在停止…<\/span>/);
+    const stoppingButtonMatch = stoppingHtml.match(
+      /<button[^>]*data-testid="direct-stop-button"[\s\S]*?<\/button>/,
+    );
+    expect(stoppingButtonMatch).not.toBeNull();
+    const stoppingButtonHtml = stoppingButtonMatch![0];
+    expect(stoppingButtonHtml).toContain("disabled");
+    expect(stoppingButtonHtml).toContain("app-spinner");
+    expect(stoppingButtonHtml).not.toContain("direct-stop-glyph");
+    expect(stoppingButtonHtml).toContain("正在停止…");
   });
 
   it("toggles step list expansion cleanly and renders failed/cancelled outcome banner with retry/dismiss", async () => {

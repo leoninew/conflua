@@ -3060,3 +3060,307 @@ async fn wave2_members_groups_catalog_context_and_bind_contracts() {
     assert_eq!(empty_ctx["hasMore"], false);
     assert_eq!(empty_ctx["messages"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn member_and_group_removal_use_fast_path_while_explicit_close_keeps_contract() {
+    #[derive(Default)]
+    struct RemovalVsExplicitAdapter {
+        removal_closed: Mutex<Vec<String>>,
+        explicit_closed: Mutex<Vec<String>>,
+    }
+
+    impl RuntimeAdapterPort for RemovalVsExplicitAdapter {
+        fn list_models<'a>(
+            &'a self,
+            runtime: &'a str,
+            session_id: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            NoopRuntimeAdapterPort.list_models(runtime, session_id)
+        }
+
+        fn list_sessions<'a>(
+            &'a self,
+            runtime: &'a str,
+            cwd: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            NoopRuntimeAdapterPort.list_sessions(runtime, cwd)
+        }
+
+        fn create_session<'a>(
+            &'a self,
+            runtime: &'a str,
+            cwd: &'a str,
+            model: Option<&'a str>,
+            effort: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            NoopRuntimeAdapterPort.create_session(runtime, cwd, model, effort)
+        }
+
+        fn resume_session<'a>(
+            &'a self,
+            session_id: &'a str,
+            cwd: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            NoopRuntimeAdapterPort.resume_session(session_id, cwd)
+        }
+
+        fn interrupt_session<'a>(
+            &'a self,
+            session_id: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            NoopRuntimeAdapterPort.interrupt_session(session_id)
+        }
+
+        fn close_session<'a>(
+            &'a self,
+            session_id: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            let sid = session_id.to_string();
+            self.explicit_closed.lock().unwrap().push(sid.clone());
+            Box::pin(async move { Ok(json!({ "sessionId": sid, "status": "closed" })) })
+        }
+
+        fn close_session_on_removal<'a>(
+            &'a self,
+            session_id: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            let sid = session_id.to_string();
+            self.removal_closed.lock().unwrap().push(sid.clone());
+            Box::pin(async move { Ok(json!({ "sessionId": sid, "status": "closed" })) })
+        }
+
+        fn update_session_model<'a>(
+            &'a self,
+            session_id: &'a str,
+            model: Option<&'a str>,
+            reasoning_effort: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            NoopRuntimeAdapterPort.update_session_model(session_id, model, reasoning_effort)
+        }
+
+        fn list_member_mcp<'a>(
+            &'a self,
+            session_id: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            NoopRuntimeAdapterPort.list_member_mcp(session_id)
+        }
+
+        fn list_channel_skills<'a>(
+            &'a self,
+            cwd: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            NoopRuntimeAdapterPort.list_channel_skills(cwd)
+        }
+
+        fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>> {
+            NoopRuntimeAdapterPort.apply_codex_proxy()
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("members-fast-close.db");
+    let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+    migrate_sqlite(&pool).await.unwrap();
+    let storage = Storage::new(DbPool::Sqlite(pool));
+    let adapter = Arc::new(RemovalVsExplicitAdapter::default());
+    let state = AppState::new(
+        crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+        storage.clone(),
+    )
+    .unwrap()
+    .with_runtime_adapter(adapter.clone());
+    let app = crate::build_app(state);
+    let now = Utc::now();
+
+    let room_id = "r_mem_fast";
+    let ch_id = "c_mem_fast";
+    let grp_id = "g_mem_fast";
+    storage
+        .insert_room(&Room {
+            id: room_id.into(),
+            name: "Fast Member Room".into(),
+            workspace_path: dir.path().to_string_lossy().to_string(),
+            raw_workspace_path: dir.path().to_string_lossy().to_string(),
+            description: String::new(),
+            created_at: Some(now),
+            archived_at: None,
+            repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
+        })
+        .await
+        .unwrap();
+    storage
+        .insert_channel(&Channel {
+            id: ch_id.into(),
+            room_id: room_id.into(),
+            name: "general".into(),
+            description: String::new(),
+            working_path: dir.path().to_string_lossy().to_string(),
+            is_default: true,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(now),
+            archived_at: None,
+        })
+        .await
+        .unwrap();
+    storage
+        .insert_member_group(&MemberGroup {
+            id: grp_id.into(),
+            room_id: room_id.into(),
+            channel_id: ch_id.into(),
+            name: "Workers".into(),
+            parent_group_id: None,
+            deleted_at: None,
+        })
+        .await
+        .unwrap();
+
+    let sid_grp = "01960000-0000-7000-8000-0000000000e1";
+    let sid_rm = "01960000-0000-7000-8000-0000000000e2";
+    let sid_exp = "01960000-0000-7000-8000-0000000000e3";
+
+    for (mid, sid, gid) in [
+        ("m_grp", sid_grp, Some(grp_id)),
+        ("m_rm", sid_rm, None),
+        ("m_exp", sid_exp, None),
+    ] {
+        storage
+            .upsert_session(
+                room_id,
+                &Session {
+                    id: sid.into(),
+                    name: mid.into(),
+                    provider: "antigravity".into(),
+                    runtime: "antigravity".into(),
+                    model: None,
+                    reasoning_effort: None,
+                    presence: Presence::Offline,
+                    observed_at: Some(now),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                room_id,
+                ch_id,
+                &Member {
+                    id: mid.into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some(sid.into()),
+                    group_id: gid.map(ToOwned::to_owned),
+                    name: mid.into(),
+                    initials: "A".into(),
+                    presence: Presence::Offline,
+                    activity: String::new(),
+                    activity_source: "antigravity".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    // 1. Removing a member uses close_session_on_removal.
+    let rm_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/channel/{ch_id}/member/m_rm/remove"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "closeSession": true }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rm_resp.status(), StatusCode::OK);
+    assert_eq!(
+        adapter.removal_closed.lock().unwrap().as_slice(),
+        &[sid_rm.to_string()]
+    );
+    assert!(adapter.explicit_closed.lock().unwrap().is_empty());
+
+    // 2. Deleting a member group uses close_session_on_removal.
+    let grp_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!(
+                    "/api/channel/{ch_id}/member/group/{grp_id}?confirmContents=true&closeSession=true"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(grp_resp.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        adapter.removal_closed.lock().unwrap().as_slice(),
+        &[sid_rm.to_string(), sid_grp.to_string()]
+    );
+    assert!(adapter.explicit_closed.lock().unwrap().is_empty());
+
+    // 3. Explicit member close-session endpoint still calls close_session.
+    let member_close = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/channel/{ch_id}/member/m_exp/close-session"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(member_close.status(), StatusCode::OK);
+    assert_eq!(
+        adapter.explicit_closed.lock().unwrap().as_slice(),
+        &[sid_exp.to_string()]
+    );
+    assert_eq!(adapter.removal_closed.lock().unwrap().len(), 2);
+
+    // 4. Unbind/remove member without closing, then explicit POST /api/session/{id}/close calls close_session.
+    let rm_no_close = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/channel/{ch_id}/member/m_exp/remove"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "closeSession": false }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rm_no_close.status(), StatusCode::OK);
+
+    let explicit_session_close = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/session/{sid_exp}/close"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(explicit_session_close.status(), StatusCode::OK);
+    assert_eq!(
+        adapter.explicit_closed.lock().unwrap().as_slice(),
+        &[sid_exp.to_string(), sid_exp.to_string()]
+    );
+    assert_eq!(adapter.removal_closed.lock().unwrap().len(), 2);
+
+    storage.pool().close().await;
+}

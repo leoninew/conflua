@@ -352,6 +352,15 @@
   inset: 0;
   background: hsl(var(--shadow-color) / 0.32);
 }
+.room-details-drawer-host {
+  position: fixed;
+  z-index: 31;
+  inset: 0;
+  outline: none;
+  /* Override reka-ui DismissableLayer inline pointer-events: auto so left overlay clicks dismiss. */
+  pointer-events: none !important;
+  background: transparent;
+}
 .room-details-drawer {
   position: fixed;
   z-index: 31;
@@ -364,6 +373,13 @@
   outline: none;
   background: hsl(var(--card));
   box-shadow: var(--shadow-drawer-left);
+}
+.room-details-drawer.is-in-resizable-host {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  height: 100%;
+  border-left: 1px solid hsl(var(--border));
 }
 .room-details-drawer .message-details-heading {
   min-height: calc(56px + env(safe-area-inset-top));

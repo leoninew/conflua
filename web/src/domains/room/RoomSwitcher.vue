@@ -69,7 +69,6 @@
                   class="navigation-message-dot"
                   aria-hidden="true"
                 />
-                <AppIcon v-if="isDirectRoom(room)" name="chat" class="project-tab-direct-icon" />
                 <span class="project-tab-name">{{ roomLabel(room) }}</span>
                 <span
                   v-if="roomHasDraft(room.id)"
@@ -80,7 +79,11 @@
                   <AppIcon name="edit" />
                 </span>
               </button>
-              <DropdownMenuRoot :modal="false" @update:open="setMenuOpen(room.id, $event)">
+              <DropdownMenuRoot
+                v-if="tabMenuEntries(room).length > 0"
+                :modal="false"
+                @update:open="setMenuOpen(room.id, $event)"
+              >
                 <DropdownMenuTrigger as-child>
                   <button
                     type="button"
@@ -337,11 +340,18 @@
     selectRoom,
     startCreate,
     saveRoom,
-    startEdit,
+    startEdit: startEditRoom,
     renameRoom,
     closeRoomDialog,
     startDelete,
   } = useRoomCrud({ activeRoomId });
+
+  function startEdit(room: Room): void {
+    if (isDirectRoom(room)) {
+      return;
+    }
+    startEditRoom(room);
+  }
 
   const roomLabel = (room: Room) => displayRoomName(room, t);
   const canDragTabs = computed(
@@ -561,16 +571,20 @@
   }
 
   function handleTabContextMenu(event: MouseEvent, room: Room): void {
+    const items = omitRoomMenuEntries(
+      buildRoomContextMenuItems({
+        ...tabActionParams(room),
+        t,
+        onAction: (key) => runRoomAction(key, room),
+      }),
+      room,
+    );
+    if (!items.some((item) => item.kind !== "separator")) {
+      return;
+    }
     openContextMenuFromEvent(event, {
       ariaLabel: t("navigation.manageRoom", { name: roomLabel(room) }),
-      items: omitRoomMenuEntries(
-        buildRoomContextMenuItems({
-          ...tabActionParams(room),
-          t,
-          onAction: (key) => runRoomAction(key, room),
-        }),
-        room,
-      ),
+      items,
     });
   }
 
@@ -757,11 +771,6 @@
   }
   .project-tab-item:has(> .project-tab-select:focus-visible)::before {
     box-shadow: inset 0 0 0 1px hsl(var(--muted-foreground) / 0.7);
-  }
-  .project-tab-direct-icon {
-    flex: none;
-    width: 14px;
-    height: 14px;
   }
   .project-tab-name {
     min-width: 0;

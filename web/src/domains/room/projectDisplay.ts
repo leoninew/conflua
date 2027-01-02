@@ -33,7 +33,7 @@ export function pinDirectRoomsFirst<RoomItem extends Pick<Room, "roomKind">>(
   return direct.length > 0 ? [...direct, ...regular] : [...rooms];
 }
 
-const DIRECT_ROOM_HIDDEN_MENU_KEYS = new Set(["collapse", "uncollapse", "delete"]);
+const DIRECT_ROOM_HIDDEN_MENU_KEYS = new Set(["edit", "collapse", "uncollapse", "delete"]);
 
 export function omitRoomMenuEntries<T extends { kind?: string; key?: string; id?: string }>(
   entries: readonly T[],

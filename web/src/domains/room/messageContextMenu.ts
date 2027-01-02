@@ -279,6 +279,8 @@ export interface BuildMessageContextMenuItemsParams {
   readonly: boolean;
   directMode?: boolean;
   showDirectFilterAction?: boolean;
+  showDetailsAction?: boolean;
+  showDeleteAction?: boolean;
   busy: boolean;
   speechSupported: boolean;
   isSpeaking: boolean;
@@ -292,7 +294,10 @@ export interface BuildMessageContextMenuItemsParams {
 }
 
 function buildCoreMessageItems(
-  params: Pick<BuildMessageContextMenuItemsParams, "message" | "readonly" | "t" | "callbacks">,
+  params: Pick<
+    BuildMessageContextMenuItemsParams,
+    "message" | "readonly" | "showDetailsAction" | "t" | "callbacks"
+  >,
 ): ContextMenuItem[] {
   const items: ContextMenuItem[] = [];
   if (!params.readonly) {
@@ -303,20 +308,20 @@ function buildCoreMessageItems(
       onSelect: () => params.callbacks.reply(params.message),
     });
   }
-  items.push(
-    {
+  if (params.showDetailsAction !== false) {
+    items.push({
       id: "view-details",
       label: params.t("timeline.view"),
       icon: "info",
       onSelect: () => params.callbacks.viewDetails(params.message),
-    },
-    {
-      id: "copy-link",
-      label: params.t("timeline.copyLink"),
-      icon: "link",
-      onSelect: () => params.callbacks.copyLink(params.message),
-    },
-  );
+    });
+  }
+  items.push({
+    id: "copy-link",
+    label: params.t("timeline.copyLink"),
+    icon: "link",
+    onSelect: () => params.callbacks.copyLink(params.message),
+  });
   return items;
 }
 
@@ -508,14 +513,16 @@ export function buildMessageContextMenuItems(
       onSelect: () => callbacks.toggleSpeak(message),
     });
   }
-  items.push(
-    { kind: "separator" },
-    {
+  items.push({ kind: "separator" });
+  if (params.showDetailsAction !== false) {
+    items.push({
       id: "view-details",
       label: t("timeline.view"),
       icon: "info",
       onSelect: () => callbacks.viewDetails(message),
-    },
+    });
+  }
+  items.push(
     {
       id: "copy-link",
       label: t("timeline.copyLink"),
@@ -538,7 +545,7 @@ export function buildMessageContextMenuItems(
       onSelect: () => callbacks.toggleCollapse(message.id),
     });
   }
-  if (!readonly) {
+  if (!readonly && params.showDeleteAction !== false) {
     items.push(
       { kind: "separator" },
       {

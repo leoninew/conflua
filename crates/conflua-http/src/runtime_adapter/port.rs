@@ -673,6 +673,22 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
         })
     }
 
+    fn close_session_on_removal<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async move {
+            self.manager
+                .close_session_on_removal(session_id)
+                .await
+                .map_err(map_close_session_error)?;
+            Ok(json!({
+                "sessionId": session_id,
+                "status": "closed"
+            }))
+        })
+    }
+
     fn rename_session<'a>(
         &'a self,
         session_id: &'a str,

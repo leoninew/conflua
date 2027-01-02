@@ -7,11 +7,6 @@
     @click="open = true"
   >
     <span class="mobile-room-trigger-text">
-      <AppIcon
-        v-if="currentRoom && isDirectRoom(currentRoom)"
-        name="chat"
-        class="mobile-room-trigger-direct-icon"
-      />
       <span class="mobile-room-trigger-project">{{
         currentRoom ? roomLabel(currentRoom) : t("navigation.projects")
       }}</span>
@@ -75,7 +70,6 @@
           :aria-description="hasActivity(room.id) ? t('navigation.newMessages') : undefined"
           @click="selectRoom(room)"
         >
-          <AppIcon v-if="isDirectRoom(room)" name="chat" class="mobile-project-direct-icon" />
           <span class="mobile-project-info">
             <span class="mobile-project-name">{{ roomLabel(room) }}</span>
             <span
@@ -97,6 +91,7 @@
           </span>
         </button>
         <DropdownMenuRoot
+          v-if="hasRoomMenuEntries(room)"
           :open="openMenuRoomId === room.id"
           @update:open="setMenuOpen(room.id, $event)"
         >
@@ -127,10 +122,10 @@
               >
                 <AppIcon name="check-check" />{{ t("navigation.markRoomRead") }}
               </DropdownMenuItem>
-              <DropdownMenuItem class="room-menu-action" @select="triggerEdit(room)">
-                <AppIcon name="edit" />{{ t("navigation.edit") }}
-              </DropdownMenuItem>
               <template v-if="!isDirectRoom(room)">
+                <DropdownMenuItem class="room-menu-action" @select="triggerEdit(room)">
+                  <AppIcon name="edit" />{{ t("navigation.edit") }}
+                </DropdownMenuItem>
                 <DropdownMenuItem
                   v-if="isRoomCollapsed(room.id)"
                   class="room-menu-action"
@@ -301,6 +296,7 @@
   );
   const roomHasUnread = (roomId: string) =>
     props.hasUnread ? props.hasUnread(roomId) : props.hasActivity(roomId);
+  const hasRoomMenuEntries = (room: Room) => !isDirectRoom(room) || roomHasUnread(room.id);
   const showMarkAllRead = computed(
     () => props.hasAnyUnread ?? props.rooms.some((room) => roomHasUnread(room.id)),
   );
@@ -409,6 +405,9 @@
   function triggerEdit(room: Room): void {
     openMenuRoomId.value = undefined;
     sortMenuOpen.value = false;
+    if (isDirectRoom(room)) {
+      return;
+    }
     open.value = false;
     emit("edit", room);
   }
@@ -497,12 +496,6 @@
     min-width: 0;
     overflow: hidden;
   }
-  .mobile-room-trigger-direct-icon {
-    flex: none;
-    width: 15px;
-    height: 15px;
-    color: hsl(var(--primary));
-  }
   .mobile-room-trigger-project {
     flex: 1 1 auto;
     min-width: 0;
@@ -577,12 +570,6 @@
     background: transparent;
     color: hsl(var(--foreground));
     text-align: left;
-  }
-  .mobile-project-direct-icon {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    color: hsl(var(--primary));
   }
   .mobile-project-info {
     display: grid;

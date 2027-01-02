@@ -1507,3 +1507,198 @@ for raw in sys.stdin:
         "协作消息\n\nchannelId:ch-collab messageSeq:7 sender:u1 recipient:codex"
     );
 }
+
+#[tokio::test]
+async fn close_session_on_removal_skips_cold_start_and_history_pagination() {
+    let dir = tempdir().unwrap();
+
+    // Part A: daemon not started -> zero cold start and remembered metadata cleared.
+    let spawned_marker = dir.path().join("daemon_spawned");
+    let cold_script = write_stub_script(
+        dir.path(),
+        "stub_codex_no_start.py",
+        &format!(
+            "from pathlib import Path\nPath({:?}).write_text('started', encoding='utf-8')\n",
+            spawned_marker.to_string_lossy()
+        ),
+    );
+    let cold_adapter = CodexAdapter::new(CodexConfig {
+        command: vec!["python3".into(), cold_script],
+        timeout: Duration::from_secs(3),
+        ..Default::default()
+    });
+    cold_adapter.remember_session(&SessionInfo {
+        id: "offline-cold".into(),
+        runtime: RuntimeKind::Codex,
+        provider: "openai".into(),
+        name: "Offline".into(),
+        status: SessionStatus::Idle,
+        archived: false,
+        model: None,
+        reasoning_effort: None,
+        cwd: Some("/tmp/ws".into()),
+        updated_at: None,
+        extra: Value::Null,
+    });
+    cold_adapter.mark_subscribed("offline-cold");
+    cold_adapter
+        .close_session_on_removal("offline-cold")
+        .await
+        .unwrap();
+    assert!(!spawned_marker.exists());
+    assert!(cold_adapter
+        .get_remembered_session("offline-cold")
+        .is_none());
+    assert!(!cold_adapter.is_subscribed("offline-cold"));
+
+    // Part B: daemon already running -> skip archive for unloaded, skip thread/list scans always.
+    let calls_path = dir.path().join("codex_removal_calls.jsonl");
+    let script = write_stub_script(
+        dir.path(),
+        "stub_codex_removal.py",
+        &format!(
+            r#"import json
+from pathlib import Path
+
+CALLS = Path({calls:?})
+state = {{
+    "loaded": ["loaded-persisted", "loaded-empty", "loaded-stuck", "loaded-refused", "loaded-gone-on-reject"],
+}}
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":req_id,"result":{{}}}}) + "\n")
+        sys.stdout.flush()
+        continue
+    elif method == "initialized":
+        continue
+    with CALLS.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({{"method": method, "params": params}}) + "\n")
+    if method == "thread/loaded/list":
+        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":req_id,"result":{{"data":state["loaded"],"nextCursor":None}}}}) + "\n")
+    elif method == "thread/list":
+        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":req_id,"result":{{"data":[],"nextCursor":None}}}}) + "\n")
+    elif method == "thread/archive":
+        tid = params.get("threadId")
+        if tid == "loaded-persisted":
+            state["loaded"].remove(tid)
+            sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":req_id,"result":{{}}}}) + "\n")
+        elif tid == "loaded-empty":
+            sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":req_id,"error":{{"code":-32600,"message":f"no rollout found for thread id {{tid}}"}}}}) + "\n")
+        elif tid == "loaded-stuck":
+            sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":req_id,"result":{{}}}}) + "\n")
+        elif tid == "loaded-refused":
+            sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":req_id,"error":{{"code":-32600,"message":"cannot archive active thread"}}}}) + "\n")
+        elif tid == "loaded-gone-on-reject":
+            state["loaded"].remove(tid)
+            sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":req_id,"error":{{"code":-32600,"message":"cannot archive"}}}}) + "\n")
+        else:
+            sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":req_id,"error":{{"code":-32600,"message":f"no rollout found for thread id {{tid}}"}}}}) + "\n")
+    else:
+        sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":req_id,"result":{{}}}}) + "\n")
+    sys.stdout.flush()
+"#,
+            calls = calls_path.to_string_lossy(),
+        ),
+    );
+    let adapter = CodexAdapter::new(CodexConfig {
+        command: vec!["python3".into(), script],
+        timeout: Duration::from_secs(3),
+        ..Default::default()
+    });
+    let _ = adapter.ensure_client().await.unwrap();
+    let read_methods = |path: &std::path::Path| -> Vec<String> {
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| {
+                serde_json::from_str::<Value>(l).unwrap()["method"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    };
+
+    // 1. Unloaded thread: only thread/loaded/list, no archive, no thread/list.
+    fs::write(&calls_path, "").unwrap();
+    adapter
+        .close_session_on_removal("unloaded-hist")
+        .await
+        .unwrap();
+    assert_eq!(read_methods(&calls_path), vec!["thread/loaded/list"]);
+
+    // 2. Loaded persisted thread: loaded/list -> archive -> loaded/list (no thread/list).
+    fs::write(&calls_path, "").unwrap();
+    adapter
+        .close_session_on_removal("loaded-persisted")
+        .await
+        .unwrap();
+    assert_eq!(
+        read_methods(&calls_path),
+        vec!["thread/loaded/list", "thread/archive", "thread/loaded/list"]
+    );
+
+    // 3. Loaded unpersisted thread returning "no rollout found": Ok(()) with zero thread/list.
+    fs::write(&calls_path, "").unwrap();
+    adapter
+        .close_session_on_removal("loaded-empty")
+        .await
+        .unwrap();
+    assert_eq!(
+        read_methods(&calls_path),
+        vec!["thread/loaded/list", "thread/archive"]
+    );
+
+    // 4. Archive returns Ok but thread remains loaded: SubmissionUnknown with zero thread/list.
+    fs::write(&calls_path, "").unwrap();
+    let stuck_err = adapter
+        .close_session_on_removal("loaded-stuck")
+        .await
+        .unwrap_err();
+    assert!(matches!(stuck_err, RuntimeError::SubmissionUnknown { .. }));
+    assert_eq!(
+        read_methods(&calls_path),
+        vec!["thread/loaded/list", "thread/archive", "thread/loaded/list"]
+    );
+
+    // 5. Non-rollout refusal on loaded thread: RpcRejected with only loaded/list recheck (zero thread/list).
+    fs::write(&calls_path, "").unwrap();
+    let refused_err = adapter
+        .close_session_on_removal("loaded-refused")
+        .await
+        .unwrap_err();
+    assert!(matches!(refused_err, RuntimeError::RpcRejected { .. }));
+    assert_eq!(
+        read_methods(&calls_path),
+        vec!["thread/loaded/list", "thread/archive", "thread/loaded/list"]
+    );
+
+    // 6. Non-rollout refusal after thread already unloaded: Ok(()) with only loaded/list recheck (zero thread/list).
+    fs::write(&calls_path, "").unwrap();
+    adapter
+        .close_session_on_removal("loaded-gone-on-reject")
+        .await
+        .unwrap();
+    assert_eq!(
+        read_methods(&calls_path),
+        vec!["thread/loaded/list", "thread/archive", "thread/loaded/list"]
+    );
+
+    // 7. Explicit close_session on missing thread still returns SessionUnavailable.
+    let explicit_err = adapter.close_session("missing-id").await.unwrap_err();
+    assert!(matches!(
+        explicit_err,
+        RuntimeError::SessionUnavailable { .. }
+    ));
+
+    adapter.shutdown().await;
+}

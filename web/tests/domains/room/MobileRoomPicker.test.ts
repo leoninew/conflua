@@ -519,7 +519,7 @@ describe("MobileRoomPicker", () => {
     app.unmount();
   });
 
-  it("pins built-in direct room first with localized name/icon, hides collapse/delete actions, and supports localized search", async () => {
+  it("pins built-in direct room first with localized name without chat icon, hides edit/collapse/delete actions, hides empty menu button, and supports localized search", async () => {
     local.setItem(
       appCacheKey("mobile-projects-sort"),
       JSON.stringify({ mode: "name-desc", unreadFirst: false }),
@@ -543,26 +543,53 @@ describe("MobileRoomPicker", () => {
     app.use(i18n);
 
     const html = await renderToString(app);
-    expect(html).toContain("mobile-room-trigger-direct-icon");
-    expect(html).toContain("mobile-project-direct-icon");
+    expect(html).not.toContain("mobile-room-trigger-direct-icon");
+    expect(html).not.toContain("mobile-project-direct-icon");
     expect(extractRenderedProjectNames(html)).toEqual(["对话", "Zebra", "Alpha"]);
 
     const directMenuLabel = i18n.global.t("navigation.manageRoom", { name: "对话" });
+    expect(html).not.toContain(`aria-label="${directMenuLabel}"`);
     const directMenu = capturedMenuItems.filter((item) => item.menuLabel === directMenuLabel);
-    expect(directMenu.map((item) => item.label)).toEqual(["编辑"]);
+    expect(directMenu).toEqual([]);
 
     const zebraMenuLabel = i18n.global.t("navigation.manageRoom", { name: "Zebra" });
     const zebraMenu = capturedMenuItems.filter((item) => item.menuLabel === zebraMenuLabel);
     expect(zebraMenu.map((item) => item.label)).toEqual(["编辑", "折叠", "删除"]);
 
-    // Interactive search matches localized name "对话"
+    // When direct room has unread activity, "..." menu button renders with only "标记已读" (no "编辑")
+    capturedMenuItems.length = 0;
+    const unreadApp = createSSRApp({
+      render: () =>
+        h(MobileRoomPicker, {
+          rooms,
+          activeRoomId: "r1",
+          collapsedRoomIds: new Set(["direct-1"]),
+          hasActivity: (roomId) => roomId === "direct-1",
+          hasUnread: (roomId) => roomId === "direct-1",
+        }),
+    });
+    unreadApp.use(i18n);
+    const unreadHtml = await renderToString(unreadApp);
+    expect(unreadHtml).toContain(`aria-label="${directMenuLabel}"`);
+    expect(
+      capturedMenuItems
+        .filter((item) => item.menuLabel === directMenuLabel)
+        .map((item) => item.label),
+    ).toEqual(["标记已读"]);
+
+    // Interactive search matches localized name "对话" and triggerEdit ignores direct rooms
+    const onEdit = vi.fn();
     const mounted = mountMobileRoomPicker(() => ({
       rooms,
       activeRoomId: "r1",
       collapsedRoomIds: new Set(["direct-1"]),
       hasActivity: () => false,
+      onEdit,
     }));
     try {
+      (mounted.state.triggerEdit as (room: Room) => void)(directRoom);
+      expect(onEdit).not.toHaveBeenCalled();
+
       mounted.state.searchQuery = "对话";
       await nextTick();
       const filtered = mounted.state.displayedRooms as Room[];

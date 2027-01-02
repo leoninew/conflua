@@ -589,6 +589,18 @@ pub trait AgentRuntimeAdapter: Send + Sync {
 
     fn close_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, RuntimeResult<()>>;
 
+    /// Fast-path session close used during member, group, channel, or room removal.
+    ///
+    /// Implementations may skip cold-starting subprocesses, scanning disk history,
+    /// or paginating archived history when no live session is attached.
+    /// Defaults to [`Self::close_session`].
+    fn close_session_on_removal<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, RuntimeResult<()>> {
+        self.close_session(session_id)
+    }
+
     fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()>;
 }
 

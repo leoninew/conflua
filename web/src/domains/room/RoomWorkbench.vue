@@ -85,7 +85,7 @@
         :tabindex="detailsHandleHidden ? -1 : 0"
         :aria-label="t('sidebar.resizeRight')"
         @dragging="detailsDragging = $event"
-        @keydown.capture="guardCollapsedResize($event, detailsPanel?.isCollapsed)"
+        @keydown.capture="handleDetailsResizeKeydown"
       />
       <SplitterPanel
         v-if="!compact && !filesMode"
@@ -114,6 +114,31 @@
       <DialogPortal>
         <DialogOverlay class="room-drawer-overlay" />
         <DialogContent
+          v-if="!mobile"
+          class="room-details-drawer-host"
+          :aria-describedby="undefined"
+          @close-auto-focus="restoreDetailsFocus"
+          @escape-key-down="handleDetailsEscapeKeyDown"
+          @interact-outside="handleDetailsInteractOutside"
+        >
+          <DialogTitle class="sr-only">{{ t("sidebar.details") }}</DialogTitle>
+          <AppResizableDrawer
+            :resizable="true"
+            storage-key="detailsDrawer"
+            :default-width="360"
+            :min-width="260"
+            :max-width="640"
+            :resize-label="t('sidebar.resizeRight')"
+            position="fixed"
+            :z-index="31"
+          >
+            <div class="room-context-panel room-details-drawer is-in-resizable-host">
+              <slot name="details" :collapse="collapseDetails" :drawer="true" />
+            </div>
+          </AppResizableDrawer>
+        </DialogContent>
+        <DialogContent
+          v-else
           class="room-context-panel room-details-drawer"
           :aria-describedby="undefined"
           @close-auto-focus="restoreDetailsFocus"
@@ -143,6 +168,7 @@
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import AppResizableDrawer, { clampDrawerWidth } from "@/components/AppResizableDrawer.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
   import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
@@ -183,10 +209,17 @@
     detailsVisibilityChange: [visible: boolean];
   }>();
   const initialNavigationWidth = 280;
-  const initialDetailsWidth = 300;
   const minDetailsWidth = 220;
-  const maxDetailsWidth = 420;
+  const maxDetailsWidth = 640;
+  const defaultDetailsWidth = 300;
   const panelPreferences = usePanelPreferencesStore();
+  const initialDetailsWidth = computed(() =>
+    clampDrawerWidth(
+      panelPreferences.widths.detailsPanel ?? defaultDetailsWidth,
+      minDetailsWidth,
+      maxDetailsWidth,
+    ),
+  );
   const navigationPanel = ref<InstanceType<typeof SplitterPanel>>();
   const detailsPanel = ref<InstanceType<typeof SplitterPanel>>();
   const mobileQuery = window.matchMedia("(max-width: 720px)");
@@ -195,7 +228,8 @@
   const workbenchRoot = ref<HTMLElement | null>(null);
   const compact = ref(compactQuery.matches);
   const detailsDragging = ref(false);
-  let lastExpandedDetailsWidth = initialDetailsWidth;
+  let detailsKeyboardResizing = false;
+  let lastExpandedDetailsWidth = initialDetailsWidth.value;
   const showRemoteHostButton = computed(
     () => remote.accessMode.value !== "local" || isAndroidShell(),
   );
@@ -296,12 +330,26 @@
     }
   }
 
+  function handleDetailsResizeKeydown(event: KeyboardEvent): void {
+    guardCollapsedResize(event, detailsPanel.value?.isCollapsed);
+    if (
+      !event.defaultPrevented &&
+      ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)
+    ) {
+      detailsKeyboardResizing = true;
+      queueMicrotask(() => {
+        detailsKeyboardResizing = false;
+      });
+    }
+  }
+
   function recordDetailsSize(size: number): void {
     if (size >= minDetailsWidth) {
-      lastExpandedDetailsWidth = Math.min(
-        maxDetailsWidth,
-        Math.max(minDetailsWidth, Math.round(size)),
-      );
+      const clamped = clampDrawerWidth(size, minDetailsWidth, maxDetailsWidth);
+      lastExpandedDetailsWidth = clamped;
+      if (!changingViewport && (detailsDragging.value || detailsKeyboardResizing)) {
+        panelPreferences.setWidth("detailsPanel", clamped);
+      }
     }
   }
 

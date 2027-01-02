@@ -319,7 +319,9 @@
           <DirectChatStage
             v-if="isDirectCurrentRoom"
             ref="directStage"
+            v-model:draft="drafts[composerScope]"
             external-stream
+            external-draft
             :room-id="snapshot?.room.id ?? currentRoomId ?? ''"
             :channel-id="currentChannelId ?? ''"
             :channels="orderedActiveChannels"
@@ -391,6 +393,7 @@
             @cancel-reply="cancelReply"
             @select-channel="selectDetailChannel"
             @message-sent="handleDirectMessageSent"
+            @finish-draft="handleDirectFinishDraft"
             @selection-changed="handleDirectSelectionChanged"
             @navigate-settings="navigateToAgentSettings"
           />
@@ -1707,6 +1710,15 @@
     if (incoming.length) {
       roomsStore.applyMessages(roomId, incoming, search.filters(), channelId);
       directChatStore.reconcileMessages(channelId, incoming);
+    }
+  }
+
+  function handleDirectFinishDraft(scope: string, snapshotStr: string): void {
+    if (
+      finishDraft(scope, { content: "", mentionedMemberIds: [] }, snapshotStr) &&
+      scope === requestScope.value
+    ) {
+      replyTo.value = undefined;
     }
   }
 

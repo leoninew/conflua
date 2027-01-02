@@ -27,7 +27,19 @@ function hasPersistableDraftContent(draft: ComposerDraft): boolean {
   );
 }
 
-export function useRoomDraft(storage = createMessageDraftStorage()) {
+function defaultDraftStorage() {
+  if (typeof window !== "undefined" && window.sessionStorage) {
+    return createMessageDraftStorage(window.sessionStorage);
+  }
+  const fallback = new Map<string, string>();
+  return createMessageDraftStorage({
+    getItem: (key) => fallback.get(key) ?? null,
+    setItem: (key, value) => void fallback.set(key, value),
+    removeItem: (key) => void fallback.delete(key),
+  });
+}
+
+export function useRoomDraft(storage = defaultDraftStorage()) {
   const drafts = ref<Record<string, ComposerDraft>>({});
   const currentScope = ref<string>();
   let persistTimer: ReturnType<typeof setTimeout> | undefined;
@@ -115,7 +127,7 @@ export function useRoomDraft(storage = createMessageDraftStorage()) {
   function open(scope: string): void {
     flush();
     currentScope.value = undefined;
-    const saved = drafts.value[scope] ?? storage.load(scope);
+    const saved = storage.load(scope);
     drafts.value[scope] = saved
       ? {
           content: saved.content,

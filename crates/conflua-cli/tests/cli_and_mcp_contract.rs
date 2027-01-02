@@ -1597,7 +1597,7 @@ async fn mcp_and_cli_direct_room_guards_and_cross_project_tasks() {
                         409,
                         json!({
                             "code": "system_room_protected",
-                            "error": "内置默认对话项目的工作目录不可修改",
+                            "error": "内置默认对话项目不可编辑",
                             "requestId": "req-guard-upd"
                         }),
                     ),

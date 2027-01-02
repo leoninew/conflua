@@ -138,7 +138,7 @@ describe("projectDisplay", () => {
     ).toBe("D:/Workspace/projects/conflua");
   });
 
-  it("identifies direct rooms, localizes names, pins them first, filters localized queries, and strips collapse/delete menu entries", () => {
+  it("identifies direct rooms, localizes names, pins them first, filters localized queries, and strips edit/collapse/delete menu entries", () => {
     const directRoom: Room = {
       id: "direct-1",
       name: "Chats",
@@ -200,7 +200,6 @@ describe("projectDisplay", () => {
     ];
     expect(omitRoomMenuEntries(actions, directRoom)).toEqual([
       { kind: "action", key: "markRead" },
-      { kind: "action", key: "edit" },
       { kind: "separator" },
       { kind: "action", key: "openExplorer" },
     ]);
@@ -209,7 +208,7 @@ describe("projectDisplay", () => {
         [{ kind: "action", key: "edit" }, { kind: "separator" }, { kind: "action", key: "delete" }],
         directRoom,
       ),
-    ).toEqual([{ kind: "action", key: "edit" }]);
+    ).toEqual([]);
     expect(omitRoomMenuEntries(actions, projectRoom)).toEqual(actions);
   });
 });

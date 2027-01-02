@@ -674,6 +674,119 @@ impl AgentRuntimeAdapter for CodexAdapter {
         })
     }
 
+    fn close_session_on_removal<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, RuntimeResult<()>> {
+        Box::pin(async move {
+            let Some(client) = self.live_client().await else {
+                self.forget_session(session_id);
+                return Ok(());
+            };
+            let loaded = Self::has_loaded_thread(&client, session_id)
+                .await
+                .map_err(|err| RuntimeError::SubmissionUnknown {
+                    runtime: "codex".into(),
+                    method: "close".into(),
+                    message: format!(
+                        "无法确认 Codex 会话加载状态，请先查询原会话，不要重复关闭: {err}"
+                    ),
+                })?;
+            if !loaded {
+                self.forget_session(session_id);
+                return Ok(());
+            }
+            match client
+                .call("thread/archive", json!({ "threadId": session_id }))
+                .await
+            {
+                Ok(_) => {
+                    let still_loaded =
+                        Self::has_loaded_thread(&client, session_id)
+                            .await
+                            .map_err(|_| {
+                                RuntimeError::SubmissionUnknown {
+                            runtime: "codex".into(),
+                            method: "close".into(),
+                            message:
+                                "已发出关闭请求，但无法确认会话已卸载；请先查询原会话，不要重复关闭"
+                                    .into(),
+                        }
+                            })?;
+                    if still_loaded {
+                        return Err(RuntimeError::SubmissionUnknown {
+                            runtime: "codex".into(),
+                            method: "close".into(),
+                            message: "无法确认会话已卸载且保留归档历史；请查询原会话，不要重复关闭"
+                                .into(),
+                        });
+                    }
+                    self.forget_session(session_id);
+                    Ok(())
+                }
+                Err(RuntimeError::RpcRejected {
+                    code,
+                    message,
+                    data,
+                    ..
+                }) => {
+                    tracing::warn!(
+                        session_id,
+                        code,
+                        message = %message,
+                        ?data,
+                        "Codex rejected thread/archive"
+                    );
+                    if !matches!(code, -32602..=-32600) {
+                        return Err(RuntimeError::SubmissionUnknown {
+                            runtime: "codex".into(),
+                            method: "close".into(),
+                            message: "Codex 关闭结果待确认，请查询原会话，不要重复关闭".into(),
+                        });
+                    }
+                    if code == -32601 {
+                        return Err(RuntimeError::RpcRejected {
+                            runtime: "codex".into(),
+                            code,
+                            message: "当前 Codex 版本不支持关闭会话".into(),
+                            data,
+                        });
+                    }
+                    if message.to_ascii_lowercase().contains("no rollout found") {
+                        self.forget_session(session_id);
+                        return Ok(());
+                    }
+                    let still_loaded = Self::has_loaded_thread(&client, session_id)
+                        .await
+                        .map_err(|err| RuntimeError::SubmissionUnknown {
+                            runtime: "codex".into(),
+                            method: "close".into(),
+                            message: format!(
+                                "已发出关闭请求，但无法确认会话加载状态；请先查询原会话，不要重复关闭: {err}"
+                            ),
+                        })?;
+                    if !still_loaded {
+                        self.forget_session(session_id);
+                        return Ok(());
+                    }
+                    Err(RuntimeError::RpcRejected {
+                        runtime: "codex".into(),
+                        code,
+                        message: "Codex 拒绝关闭会话".into(),
+                        data,
+                    })
+                }
+                Err(err) => Err(RuntimeError::SubmissionUnknown {
+                    runtime: "codex".into(),
+                    method: "close".into(),
+                    message: format!(
+                        "Codex 会话关闭结果待确认，请先查询原会话，不要重复关闭: {err}"
+                    ),
+                }),
+            }
+        })
+    }
+
     fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             self.clear_remembered_sessions();

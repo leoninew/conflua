@@ -17,14 +17,13 @@
             <span class="direct-streaming-runtime-name">
               {{ runtimeDisplayName(activeTurn.runtime, t) }}
             </span>
-            <span v-if="activeTurn.model" class="direct-streaming-model">
+            <span v-if="activeTurn.model" class="direct-streaming-model" :title="activeTurn.model">
               · {{ activeTurn.model }}
             </span>
           </div>
           <div class="message-heading-meta direct-streaming-meta">
-            <span class="direct-streaming-status" role="status">
-              <AppSpinner />
-              <span>{{ t("direct.streaming") }}</span>
+            <span class="sr-only" role="status">
+              {{ t(interrupting ? "direct.stopping" : "direct.streaming") }}
             </span>
             <AppButton
               type="button"
@@ -32,11 +31,30 @@
               class="direct-stop-button"
               data-testid="direct-stop-button"
               :disabled="interrupting"
-              :aria-label="t(interrupting ? 'direct.stopping' : 'direct.stop')"
+              :title="
+                interrupting
+                  ? t('direct.stopping')
+                  : `${t('direct.streaming')} · ${t('direct.stop')}`
+              "
+              :aria-label="
+                interrupting
+                  ? t('direct.stopping')
+                  : `${t('direct.streaming')} · ${t('direct.stop')}`
+              "
               @click="emit('interrupt')"
             >
-              <template #icon><AppIcon name="stop" /></template>
-              <span>{{ t(interrupting ? "direct.stopping" : "direct.stop") }}</span>
+              <template #icon>
+                <span class="direct-stop-indicator" aria-hidden="true">
+                  <AppSpinner
+                    class="direct-stop-spinner"
+                    :class="{ 'is-idle-only': !interrupting }"
+                  />
+                  <AppIcon v-if="!interrupting" name="stop" class="direct-stop-glyph" />
+                </span>
+              </template>
+              <span class="direct-stop-label">
+                {{ t(interrupting ? "direct.stopping" : "direct.stop") }}
+              </span>
             </AppButton>
           </div>
         </div>
@@ -269,12 +287,14 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    min-width: 0;
   }
   .direct-streaming-author {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    flex: 1 1 auto;
     min-width: 0;
   }
   .direct-streaming-runtime-icon {
@@ -284,10 +304,16 @@
     color: hsl(var(--primary));
   }
   .direct-streaming-runtime-name {
+    flex: none;
     font-weight: 600;
     color: hsl(var(--foreground));
+    white-space: nowrap;
   }
   .direct-streaming-model {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
@@ -295,21 +321,67 @@
   .direct-streaming-meta {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    flex: none;
   }
-  .direct-streaming-status {
+  .direct-stop-button {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    color: hsl(var(--muted-foreground));
+    flex: none;
+    min-height: 26px;
+    padding: 2px 10px;
+    border-radius: 999px;
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
+    white-space: nowrap;
+    transition:
+      border-color 140ms ease,
+      background-color 140ms ease,
+      color 140ms ease;
   }
-  .direct-stop-button {
-    min-height: 28px;
-    padding: 2px 8px;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
+  .direct-stop-indicator {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 14px;
+    height: 14px;
+  }
+  .direct-stop-spinner,
+  .direct-stop-glyph {
+    position: absolute;
+    inset: 0;
+    width: 14px;
+    height: 14px;
+  }
+  .direct-stop-spinner {
+    transition: opacity 140ms ease;
+  }
+  .direct-stop-glyph {
+    opacity: 0;
+    transform: scale(0.8);
+    transition:
+      opacity 140ms ease,
+      transform 140ms ease;
+  }
+  .direct-stop-button:not(:disabled):hover,
+  .direct-stop-button:not(:disabled):focus-visible {
+    border-color: hsl(var(--destructive) / 0.45);
+    background: hsl(var(--destructive) / 0.08);
+    color: hsl(var(--destructive));
+  }
+  .direct-stop-button:not(:disabled):hover .direct-stop-spinner.is-idle-only,
+  .direct-stop-button:not(:disabled):focus-visible .direct-stop-spinner.is-idle-only {
+    opacity: 0;
+  }
+  .direct-stop-button:not(:disabled):hover .direct-stop-glyph,
+  .direct-stop-button:not(:disabled):focus-visible .direct-stop-glyph {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .direct-stop-label {
+    white-space: nowrap;
   }
   .direct-steps-box {
     margin: 6px 0 8px;
@@ -503,6 +575,11 @@
   @media (prefers-reduced-motion: reduce) {
     .direct-streaming-cursor {
       animation: none;
+    }
+    .direct-stop-button,
+    .direct-stop-spinner,
+    .direct-stop-glyph {
+      transition: none;
     }
   }
 </style>

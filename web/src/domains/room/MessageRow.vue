@@ -199,7 +199,11 @@
                     :collision-padding="12"
                     @close-auto-focus="handleMenuCloseAutoFocus"
                   >
-                    <DropdownMenuItem class="room-menu-action" @select="handleViewMessageDetails">
+                    <DropdownMenuItem
+                      v-if="showDetailsAction"
+                      class="room-menu-action"
+                      @select="handleViewMessageDetails"
+                    >
                       <AppIcon name="info" />{{ t("timeline.view") }}
                     </DropdownMenuItem>
                     <DropdownMenuItem class="room-menu-action" @select="emit('copyLink', message)">
@@ -213,7 +217,7 @@
                       <AppIcon name="download" />{{ t("channel.exportMarkdown") }}
                     </DropdownMenuItem>
                     <DropdownMenuItem
-                      v-if="!readonly"
+                      v-if="!readonly && showDeleteAction"
                       class="room-menu-action room-menu-danger"
                       :disabled="busy"
                       @select="emit('deleteMessage', message)"
@@ -319,41 +323,54 @@
     tone: "info" | "error" | "warning";
   };
 
-  const props = defineProps<{
-    message: RoomMessage;
-    isOptimistic: boolean;
-    showDateDivider: boolean;
-    dateLabel: string;
-    showMinuteDivider: boolean;
-    minuteLabel: string;
-    isSelected: boolean;
-    isSpeaking: boolean;
-    isMenuOpen: boolean;
-    isCollapsed: boolean;
-    showCollapseToggle: boolean;
-    isJumpTarget: boolean;
-    isUser: boolean;
-    authorName: string;
-    authorMember: MessageRowIdentity;
-    authorActionMember?: Member;
-    authorSessionName?: string;
-    authorRuntime?: AgentRuntime;
-    sourceChannel?: MessageRowSourceChannel;
-    recipients: readonly MessageRowRecipient[];
-    status?: MessageRowDeliveryStatus;
-    renderedContent: string;
-    remainingCapabilities: CapabilityReference[];
-    skillDescriptions: ReadonlyMap<string, string>;
-    referenceLabel: string;
-    readonly: boolean;
-    directMode?: boolean;
-    showDirectFilterAction?: boolean;
-    busy: boolean;
-    speechSupported: boolean;
-    interruptingMemberIds: readonly string[];
-    resumingMemberIds: readonly string[];
-    closingSessionMemberIds: readonly string[];
-  }>();
+  const props = withDefaults(
+    defineProps<{
+      message: RoomMessage;
+      isOptimistic: boolean;
+      showDateDivider: boolean;
+      dateLabel: string;
+      showMinuteDivider: boolean;
+      minuteLabel: string;
+      isSelected: boolean;
+      isSpeaking: boolean;
+      isMenuOpen: boolean;
+      isCollapsed: boolean;
+      showCollapseToggle: boolean;
+      isJumpTarget: boolean;
+      isUser: boolean;
+      authorName: string;
+      authorMember: MessageRowIdentity;
+      authorActionMember?: Member;
+      authorSessionName?: string;
+      authorRuntime?: AgentRuntime;
+      sourceChannel?: MessageRowSourceChannel;
+      recipients: readonly MessageRowRecipient[];
+      status?: MessageRowDeliveryStatus;
+      renderedContent: string;
+      remainingCapabilities: CapabilityReference[];
+      skillDescriptions: ReadonlyMap<string, string>;
+      referenceLabel: string;
+      readonly: boolean;
+      directMode?: boolean;
+      showDirectFilterAction?: boolean;
+      showDetailsAction?: boolean;
+      showDeleteAction?: boolean;
+      busy: boolean;
+      speechSupported: boolean;
+      interruptingMemberIds: readonly string[];
+      resumingMemberIds: readonly string[];
+      closingSessionMemberIds: readonly string[];
+    }>(),
+    {
+      authorActionMember: undefined,
+      authorSessionName: undefined,
+      authorRuntime: undefined,
+      sourceChannel: undefined,
+      status: undefined,
+      showDetailsAction: true,
+      showDeleteAction: true,
+    },
+  );
 
   const emit = defineEmits<{
     select: [messageId: string];

@@ -142,6 +142,11 @@ impl CodexAdapter {
         self
     }
 
+    pub(super) async fn live_client(&self) -> Option<Arc<CodexStdioClient>> {
+        let guard = self.client.lock().await;
+        guard.as_ref().filter(|c| !c.is_closed()).cloned()
+    }
+
     pub(super) fn mark_subscribed(&self, thread_id: &str) {
         if let Ok(mut set) = self.subscribed_threads.lock() {
             set.insert(canonical_session_id_key(thread_id));
