@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import en from "@/i18n/en";
 import zhCN from "@/i18n/zh-CN";
-import { i18n, translateMessage } from "@/i18n";
+import { createAppI18n, i18n, translateMessage } from "@/i18n";
 import { ApiClientError, describeApiError } from "@/services/api";
 import { formatDate, formatMinute, sameLocalDay } from "@/utils/time";
 
@@ -54,6 +54,28 @@ describe("translations", () => {
   });
   it("has matching keys and interpolation parameters", () => {
     expect(entries(zhCN)).toEqual(entries(en));
+  });
+
+  it("compiles every translation template in both locales without message-compiler syntax errors", () => {
+    const keyParams = entries(en);
+    const failures: string[] = [];
+
+    for (const locale of ["en", "zh-CN"] as const) {
+      const appI18n = createAppI18n(locale);
+      for (const [key, params] of Object.entries(keyParams)) {
+        const values = Object.fromEntries(params.map((name) => [name, "sample"]));
+        try {
+          const rendered = appI18n.global.t(key, values);
+          if (typeof rendered !== "string" || rendered.length === 0) {
+            failures.push(`${locale}:${key} rendered empty`);
+          }
+        } catch (error) {
+          failures.push(`${locale}:${key} -> ${String(error)}`);
+        }
+      }
+    }
+
+    expect(failures).toEqual([]);
   });
 
   it("resolves every direct t() key referenced in web/src", () => {
