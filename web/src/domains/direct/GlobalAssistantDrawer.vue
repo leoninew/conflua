@@ -127,13 +127,24 @@
 
       <DirectChatStage
         v-else-if="directRoom && activeChannelId"
+        ref="stageRef"
         :room-id="directRoom.id"
         :channel-id="activeChannelId"
         compact
+        :reply-to="replyTo"
+        :busy="deletingMessage"
         :context-ref="effectiveContextRef"
         @open-activity="handleOpenActivity"
         @navigate-settings="handleNavigateSettings"
         @messages-updated="handleMessagesUpdated"
+        @reply-message="handleReplyMessage"
+        @cancel-reply="replyTo = null"
+        @message-sent="replyTo = null"
+        @copy-link="handleCopyMessageLink"
+        @export-message="handleExportMessage"
+        @reference="handleReference"
+        @open-message-details="handleOpenMessageDetails"
+        @delete-message="openDeleteMessage"
       >
         <template v-if="rawContextRef" #before-composer>
           <div class="assistant-context-row">
@@ -186,6 +197,41 @@
       </div>
     </div>
   </aside>
+  <AppDialog
+    v-if="deleteTarget"
+    :open="true"
+    :busy="deletingMessage"
+    :title="t('details.deleteMessageTitle', { seq: deleteTarget.seq })"
+    initial-focus="#assistant-message-confirm-cancel"
+    @close="closeDeleteMessage"
+  >
+    <div class="setup-form">
+      <div class="setup-form-content">
+        <p>{{ t("details.deleteMessagePrompt") }}</p>
+        <p v-if="deleteError" class="field-error" role="alert">
+          {{ translateMessage(deleteError) }}
+        </p>
+      </div>
+      <footer class="dialog-actions">
+        <AppButton
+          id="assistant-message-confirm-cancel"
+          variant="secondary"
+          :disabled="deletingMessage"
+          @click="closeDeleteMessage"
+        >
+          {{ t("common.cancel") }}
+        </AppButton>
+        <AppButton
+          variant="warning"
+          :loading="deletingMessage"
+          :loading-label="t('forms.deleting')"
+          @click="confirmDeleteMessage"
+        >
+          {{ t("common.delete") }}
+        </AppButton>
+      </footer>
+    </div>
+  </AppDialog>
 </template>
 
 <script setup lang="ts">
@@ -201,6 +247,7 @@
   import { useRoute, useRouter } from "vue-router";
 
   import AppButton from "@/components/AppButton.vue";
+  import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
@@ -211,18 +258,27 @@
     resolveAssistantContextRef,
   } from "@/domains/direct/assistantContextRef";
   import DirectChatStage from "@/domains/direct/DirectChatStage.vue";
+  import {
+    buildMessageExportFilename,
+    downloadMarkdownFile,
+    formatMessageMarkdownExport,
+  } from "@/domains/room/channelExport";
+  import { buildMessageDeepLink } from "@/domains/room/messageDeepLink";
   import { findLastConfirmedMessage } from "@/domains/room/optimisticMessage";
-  import { isDirectRoom } from "@/domains/room/projectDisplay";
+  import { displayRoomName, isDirectRoom } from "@/domains/room/projectDisplay";
+  import { translateMessage, type MessageDescriptor } from "@/i18n";
   import { describeApiError } from "@/services/api";
   import { issueChannelId, type Channel } from "@/services/channelApi";
-  import { useRemoteContext } from "@/services/remoteContext";
-  import { fetchRoomMetadata, type RoomMessage } from "@/services/roomApi";
+  import { getGateServerDeviceId, useRemoteContext } from "@/services/remoteContext";
+  import { deleteRoomMessage, fetchRoomMetadata, type RoomMessage } from "@/services/roomApi";
+  import { useSpeechPlayback } from "@/services/speechPlayback";
   import { useAssistantDrawerStore } from "@/stores/assistantDrawer";
   import { useChannelsStore } from "@/stores/channels";
   import { useMemberActivityStore } from "@/stores/memberActivity";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useRoomsStore } from "@/stores/rooms";
   import { useToastsStore } from "@/stores/toasts";
+  import { copyText } from "@/utils/clipboard";
 
   defineProps<{
     mobile?: boolean;
@@ -241,12 +297,19 @@
   const assistantDrawerStore = useAssistantDrawerStore();
   const memberActivityStore = useMemberActivityStore();
   const activity = useNavigationActivity();
+  const speech = useSpeechPlayback();
   const toasts = useToastsStore();
 
   const drawerRef = ref<HTMLElement>();
+  const stageRef = ref<InstanceType<typeof DirectChatStage>>();
   const loading = ref(false);
   const loadError = ref("");
   const creatingChat = ref(false);
+  const replyTo = ref<RoomMessage | null>(null);
+  const deleteTarget = ref<RoomMessage | null>(null);
+  const deletingMessage = ref(false);
+  const deleteError = ref<MessageDescriptor | null>(null);
+  let deleteRequestVersion = 0;
 
   const directRoom = computed(() => roomsStore.rooms.find((room) => isDirectRoom(room)));
   const activeChannels = computed(() =>
@@ -398,21 +461,147 @@
     }
   }
 
-  function handleOpenFullscreen(): void {
+  function navigateFullscreen(seq?: number): void {
     const channelId = activeChannelId.value;
     if (!channelId) {
       return;
     }
-    const query =
-      remote.accessMode.value === "gate" && remote.serverDeviceId.value
-        ? { device: remote.serverDeviceId.value }
-        : undefined;
+    const query: Record<string, string> = {};
+    if (remote.accessMode.value === "gate" && remote.serverDeviceId.value) {
+      query.device = remote.serverDeviceId.value;
+    }
+    if (seq !== undefined) {
+      query.seq = String(seq);
+    }
     assistantDrawerStore.close();
     void router.push({
       name: "channel",
       params: { channelId },
-      ...(query ? { query } : {}),
+      ...(Object.keys(query).length ? { query } : {}),
     });
+  }
+
+  function handleOpenFullscreen(): void {
+    navigateFullscreen();
+  }
+
+  function handleOpenMessageDetails(message: RoomMessage): void {
+    navigateFullscreen(message.seq);
+  }
+
+  function handleReplyMessage(message: RoomMessage): void {
+    replyTo.value = message;
+    stageRef.value?.focus();
+  }
+
+  function handleReference(messageId: string): void {
+    stageRef.value?.scrollToMessage(messageId);
+  }
+
+  async function handleCopyMessageLink(message: RoomMessage): Promise<void> {
+    const channelId = activeChannelId.value;
+    if (!channelId) {
+      return;
+    }
+    const url = buildMessageDeepLink({
+      channelId,
+      seq: message.seq,
+      origin: typeof window !== "undefined" ? window.location?.origin : undefined,
+      baseUrl: import.meta.env.BASE_URL ?? "/",
+      serverDeviceId: getGateServerDeviceId(),
+      isRemoteGate: remote.accessMode.value === "gate",
+    });
+    try {
+      await copyText(url);
+      toasts.success({ key: "notice.linkCopied" });
+    } catch {
+      toasts.error({ key: "notice.copyFailed" });
+    }
+  }
+
+  function handleExportMessage(message: RoomMessage): void {
+    const room = directRoom.value;
+    const channelId = activeChannelId.value;
+    if (!room || !channelId) {
+      return;
+    }
+    const markdown = formatMessageMarkdownExport(message);
+    if (!markdown.trim()) {
+      toasts.info({ key: "notice.exportEmpty" });
+      return;
+    }
+    const roomName = displayRoomName(room, t);
+    const channelName = currentChannel.value ? formatChannelLabel(currentChannel.value) : channelId;
+    const filename = buildMessageExportFilename(roomName, channelName, message.seq);
+    try {
+      if (!downloadMarkdownFile(filename, markdown)) {
+        toasts.error({ key: "notice.exportFailed" });
+        return;
+      }
+      toasts.success({ key: "notice.exported" });
+    } catch {
+      toasts.error({ key: "notice.exportFailed" });
+    }
+  }
+
+  function openDeleteMessage(message: RoomMessage): void {
+    if (deletingMessage.value || !directRoom.value || !activeChannelId.value) {
+      return;
+    }
+    deleteError.value = null;
+    deleteTarget.value = message;
+  }
+
+  function closeDeleteMessage(): void {
+    if (deletingMessage.value) {
+      return;
+    }
+    deleteTarget.value = null;
+    deleteError.value = null;
+  }
+
+  async function confirmDeleteMessage(): Promise<boolean> {
+    const message = deleteTarget.value;
+    const room = directRoom.value;
+    const channelId = activeChannelId.value;
+    if (deletingMessage.value || !message || !room || !channelId) {
+      return false;
+    }
+    const version = ++deleteRequestVersion;
+    const isCurrent = () =>
+      version === deleteRequestVersion &&
+      deleteTarget.value?.id === message.id &&
+      directRoom.value?.id === room.id &&
+      activeChannelId.value === channelId;
+
+    deletingMessage.value = true;
+    deleteError.value = null;
+    try {
+      await deleteRoomMessage(room.id, message.id, channelId);
+      roomsStore.removeMessages(room.id, [message.id], channelId);
+      if (speech.speakingMessageId.value === message.id) {
+        speech.stopSpeech();
+      }
+      if (replyTo.value?.id === message.id) {
+        replyTo.value = null;
+      }
+      if (isCurrent()) {
+        deleteTarget.value = null;
+        deleteError.value = null;
+        void stageRef.value?.refreshLocalMessages();
+      }
+      toasts.success({ key: "notice.messageDeleted" });
+      return true;
+    } catch (caught) {
+      if (isCurrent()) {
+        deleteError.value = describeApiError(caught, "errors.remove");
+      }
+      return false;
+    } finally {
+      if (version === deleteRequestVersion) {
+        deletingMessage.value = false;
+      }
+    }
   }
 
   function handleDismissContext(): void {
@@ -455,7 +644,7 @@
       }
       memberActivityStore.openCrossScope({
         roomId: room.id,
-        roomName: room.name,
+        roomName: displayRoomName(room, t),
         channelId,
         channelName: currentChannel.value?.name ?? "",
         isDefaultChannel: Boolean(currentChannel.value?.isDefault),
@@ -479,9 +668,20 @@
     { immediate: true },
   );
 
+  watch(activeChannelId, () => {
+    replyTo.value = null;
+    deleteRequestVersion++;
+    deleteTarget.value = null;
+    deletingMessage.value = false;
+    deleteError.value = null;
+  });
+
   defineExpose({
     drawerRef,
+    stageRef,
     activeChannelId,
+    replyTo,
+    deleteTarget,
     rawContextRef,
     effectiveContextRef,
     contextDismissed,
@@ -489,6 +689,14 @@
     selectChannel,
     handleCreateChat,
     handleOpenFullscreen,
+    handleOpenMessageDetails,
+    handleReplyMessage,
+    handleReference,
+    handleCopyMessageLink,
+    handleExportMessage,
+    openDeleteMessage,
+    closeDeleteMessage,
+    confirmDeleteMessage,
     handleDismissContext,
   });
 </script>

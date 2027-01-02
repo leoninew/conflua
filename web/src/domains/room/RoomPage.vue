@@ -755,7 +755,11 @@
   import type { WorkspaceImageContext } from "@/domains/room/messageMarkdown";
   import { createMessagePublication } from "@/domains/room/messagePublication";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
-  import { isDirectRoom, resolveChannelDisplayWorkingPath } from "@/domains/room/projectDisplay";
+  import {
+    displayRoomName,
+    isDirectRoom,
+    resolveChannelDisplayWorkingPath,
+  } from "@/domains/room/projectDisplay";
   import { buildSenderSearchQuery } from "@/domains/room/roomSearchQuery";
   import { resolveSkillTargetRuntimes } from "@/domains/room/skillTargetRuntimes";
   import RoomComposer from "@/domains/room/RoomComposer.vue";
@@ -1494,7 +1498,7 @@
     replyTo,
     composer,
     timeline: activeTimeline,
-    currentRoomName: () => currentRoom.value?.name,
+    currentRoomName: () => (currentRoom.value ? displayRoomName(currentRoom.value, t) : undefined),
     currentChannelMeta: () =>
       currentChannel.value
         ? { name: currentChannel.value.name, isDefault: currentChannel.value.isDefault }

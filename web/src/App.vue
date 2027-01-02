@@ -269,7 +269,7 @@
     useDesktopNavigationInset,
     useDesktopSidebarMounted,
   } from "@/domains/room/desktopSidebarState";
-  import { isDirectRoom } from "@/domains/room/projectDisplay";
+  import { displayRoomName, isDirectRoom } from "@/domains/room/projectDisplay";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
   import {
@@ -539,6 +539,7 @@
       rooms: roomsStore.rooms,
       hasChannel: (roomId, channelId) => Boolean(channelsStore.channel(roomId, channelId)),
       preferredRoomId: roomsStore.preferredRoomId(),
+      formatRoomName: (room) => displayRoomName(room, t),
     }),
   );
 

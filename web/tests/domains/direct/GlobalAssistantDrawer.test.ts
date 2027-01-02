@@ -21,6 +21,9 @@ const apiMocks = vi.hoisted(() => ({
   issueChannelId: vi.fn(),
   createChannel: vi.fn(),
   fetchRoomMetadata: vi.fn(),
+  deleteRoomMessage: vi.fn(),
+  copyText: vi.fn(),
+  downloadMarkdownFile: vi.fn(),
 }));
 
 vi.mock("vue-router", () => ({
@@ -50,6 +53,7 @@ vi.mock("reka-ui", async (importOriginal) => {
   };
 });
 
+import type * as channelExportModule from "@/domains/room/channelExport";
 import type * as channelApiModule from "@/services/channelApi";
 import type * as roomApiModule from "@/services/roomApi";
 
@@ -67,6 +71,19 @@ vi.mock("@/services/roomApi", async (importOriginal) => {
   return {
     ...actual,
     fetchRoomMetadata: apiMocks.fetchRoomMetadata,
+    deleteRoomMessage: apiMocks.deleteRoomMessage,
+  };
+});
+
+vi.mock("@/utils/clipboard", () => ({
+  copyText: apiMocks.copyText,
+}));
+
+vi.mock("@/domains/room/channelExport", async (importOriginal) => {
+  const actual = await importOriginal<typeof channelExportModule>();
+  return {
+    ...actual,
+    downloadMarkdownFile: apiMocks.downloadMarkdownFile,
   };
 });
 
@@ -407,10 +424,119 @@ describe("GlobalAssistantDrawer", () => {
     expect(openCrossScopeSpy).toHaveBeenCalledOnce();
     expect(memberActivity.activeScope).toEqual({ roomId: "r-code", channelId: "ch-code-1" });
     expect(memberActivity.target?.roomId).toBe("r-direct");
+    expect(memberActivity.target?.roomName).toBe("对话");
     expect(assistant.open).toBe(false);
     memberActivity.close();
     expect(memberActivity.isOpen).toBe(false);
     expect(memberActivity.activeScope).toEqual({ roomId: "r-code", channelId: "ch-code-1" });
+    app.unmount();
+  });
+
+  it("wires message reply, copy link, markdown export, details handoff, and delete confirmation inside the drawer", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const rooms = useRoomsStore(pinia);
+    const channels = useChannelsStore(pinia);
+    const assistant = useAssistantDrawerStore(pinia);
+    const toasts = useToastsStore(pinia);
+    const successToastSpy = vi.spyOn(toasts, "success");
+
+    rooms.rooms = [directRoom, codeRoom];
+    channels.byRoom[roomCacheKey("r-direct", "channels")] = [
+      directDefaultChannel,
+      { ...directDefaultChannel, id: "ch-d-2", name: "Second chat", isDefault: false },
+    ];
+    channels.loadedRooms[roomCacheKey("r-direct", "channels")] = true;
+    assistant.openDrawer("ch-d-default");
+
+    apiMocks.copyText.mockResolvedValueOnce(undefined);
+    apiMocks.downloadMarkdownFile.mockReturnValueOnce(true);
+    apiMocks.deleteRoomMessage.mockResolvedValueOnce(undefined);
+
+    let exposed: InstanceType<typeof GlobalAssistantDrawer> | null = null;
+    const Mount = {
+      ...GlobalAssistantDrawer,
+      ssrRender: undefined,
+      render: () => null,
+    } as unknown as Component;
+    const renderer = makeRenderer();
+    const app = renderer.createApp({
+      render: () =>
+        h(Mount, {
+          mobile: false,
+          ref: (instance: unknown) => {
+            exposed = instance as InstanceType<typeof GlobalAssistantDrawer> | null;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(pinia);
+    app.use(createAppI18n("zh-CN"));
+    app.mount({ tag: "root", parent: null, children: [] });
+    await nextTick();
+
+    const sampleMessage: roomApiModule.RoomMessage = {
+      id: "msg-drawer-1",
+      publicationId: null,
+      seq: 3,
+      senderId: "m-user",
+      senderName: "用户",
+      content: "测试抽屉消息操作",
+      capabilities: [],
+      mentionedMemberIds: [],
+      recipientIds: [],
+      replyToMessageId: null,
+      createdAt: "2027-01-02T05:00:00Z",
+      deliveries: [],
+    };
+
+    // Reply sets replyTo and clears on channel switch
+    exposed!.handleReplyMessage(sampleMessage);
+    expect(exposed!.replyTo?.id).toBe("msg-drawer-1");
+    exposed!.selectChannel("ch-d-2");
+    await nextTick();
+    expect(exposed!.replyTo).toBeNull();
+    exposed!.selectChannel("ch-d-default");
+    await nextTick();
+
+    // Copy link builds deep link and shows toast
+    await exposed!.handleCopyMessageLink(sampleMessage);
+    expect(apiMocks.copyText).toHaveBeenCalledWith(
+      expect.stringContaining("/channel/ch-d-default?seq=3"),
+    );
+    expect(successToastSpy).toHaveBeenCalledWith({ key: "notice.linkCopied" });
+
+    // Export markdown triggers download and shows toast
+    exposed!.handleExportMessage(sampleMessage);
+    expect(apiMocks.downloadMarkdownFile).toHaveBeenCalledWith(
+      expect.stringContaining("3"),
+      expect.stringContaining("测试抽屉消息操作"),
+    );
+    expect(successToastSpy).toHaveBeenCalledWith({ key: "notice.exported" });
+
+    // Delete confirmation removes message and clears matching replyTo
+    exposed!.handleReplyMessage(sampleMessage);
+    exposed!.openDeleteMessage(sampleMessage);
+    expect(exposed!.deleteTarget?.id).toBe("msg-drawer-1");
+    const deleted = await exposed!.confirmDeleteMessage();
+    expect(deleted).toBe(true);
+    expect(apiMocks.deleteRoomMessage).toHaveBeenCalledWith(
+      "r-direct",
+      "msg-drawer-1",
+      "ch-d-default",
+    );
+    expect(exposed!.deleteTarget).toBeNull();
+    expect(exposed!.replyTo).toBeNull();
+    expect(successToastSpy).toHaveBeenCalledWith({ key: "notice.messageDeleted" });
+
+    // Open message details hands off to full-screen channel at ?seq=3 and closes drawer
+    exposed!.handleOpenMessageDetails(sampleMessage);
+    expect(routerMocks.push).toHaveBeenCalledWith({
+      name: "channel",
+      params: { channelId: "ch-d-default" },
+      query: { seq: "3" },
+    });
+    expect(assistant.open).toBe(false);
     app.unmount();
   });
 

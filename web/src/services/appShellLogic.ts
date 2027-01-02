@@ -27,32 +27,39 @@ export function resolveRouteRoomId(input: {
   return undefined;
 }
 
-export function resolveActiveTitleRoomName(input: {
+export function resolveActiveTitleRoomName<
+  TRoom extends { id: string; name: string } = { id: string; name: string },
+>(input: {
   canRunWorkspaceSession: boolean;
   routeName: string | symbol | null | undefined;
   roomIdParam?: string | string[];
   channelIdParam?: string | string[];
-  rooms: readonly { id: string; name: string }[];
+  rooms: readonly TRoom[];
   hasChannel: (roomId: string, channelId: string) => boolean;
   preferredRoomId: string | undefined;
+  formatRoomName?: (room: TRoom) => string;
 }): string | undefined {
   if (!input.canRunWorkspaceSession || !isWorkspaceRouteName(input.routeName)) {
     return undefined;
   }
+  const format = input.formatRoomName ?? ((room: TRoom) => room.name);
   const routeRoomId = firstRouteParam(input.roomIdParam);
   if (routeRoomId) {
-    return input.rooms.find((room) => room.id === routeRoomId)?.name;
+    const matched = input.rooms.find((room) => room.id === routeRoomId);
+    return matched ? format(matched) : undefined;
   }
   const routeChannelId = firstRouteParam(input.channelIdParam);
   if (routeChannelId) {
     const matched = input.rooms.find((room) => input.hasChannel(room.id, routeChannelId));
     if (matched) {
-      return matched.name;
+      return format(matched);
     }
   }
-  return input.preferredRoomId
-    ? input.rooms.find((room) => room.id === input.preferredRoomId)?.name
-    : undefined;
+  if (!input.preferredRoomId) {
+    return undefined;
+  }
+  const preferred = input.rooms.find((room) => room.id === input.preferredRoomId);
+  return preferred ? format(preferred) : undefined;
 }
 
 export function computeUnreadSummary(

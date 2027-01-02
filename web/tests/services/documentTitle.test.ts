@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
 
+import { createAppI18n } from "@/i18n";
+import { displayRoomName } from "@/domains/room/projectDisplay";
+import { resolveActiveTitleRoomName } from "@/services/appShellLogic";
 import { formatDocumentTitle, useDocumentTitle } from "@/services/documentTitle";
 
 describe("documentTitle", () => {
@@ -60,5 +63,36 @@ describe("documentTitle", () => {
     await Promise.resolve();
     expect(fakeDocument.title).toBe("(•) Conflua");
     stop();
+  });
+
+  it("localizes built-in direct room title through formatRoomName across zh-CN and en", () => {
+    const rooms = [
+      { id: "r-direct", name: "Chats", roomKind: "direct" as const },
+      { id: "r-proj", name: "Conflua", roomKind: "project" as const },
+    ];
+    const zhI18n = createAppI18n("zh-CN");
+    const enI18n = createAppI18n("en");
+
+    const zhTitle = resolveActiveTitleRoomName({
+      canRunWorkspaceSession: true,
+      routeName: "channel",
+      channelIdParam: "ch-direct",
+      rooms,
+      hasChannel: (roomId, channelId) => roomId === "r-direct" && channelId === "ch-direct",
+      preferredRoomId: "r-direct",
+      formatRoomName: (room) => displayRoomName(room, zhI18n.global.t),
+    });
+    expect(formatDocumentTitle({ roomName: zhTitle, hasUnread: false })).toBe("对话 · Conflua");
+
+    const enTitle = resolveActiveTitleRoomName({
+      canRunWorkspaceSession: true,
+      routeName: "channel",
+      channelIdParam: "ch-direct",
+      rooms,
+      hasChannel: (roomId, channelId) => roomId === "r-direct" && channelId === "ch-direct",
+      preferredRoomId: "r-direct",
+      formatRoomName: (room) => displayRoomName(room, enI18n.global.t),
+    });
+    expect(formatDocumentTitle({ roomName: enTitle, hasUnread: false })).toBe("Chats · Conflua");
   });
 });
