@@ -43,6 +43,9 @@
           :key="row.key"
           v-memo="[
             row.message,
+            row.message.directMeta,
+            row.message.directMeta?.steps?.length,
+            row.message.directMeta?.durationMs,
             row.isOptimistic,
             row.authorName,
             row.sourceChannel?.id,

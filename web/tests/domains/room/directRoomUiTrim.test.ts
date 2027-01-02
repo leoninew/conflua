@@ -134,6 +134,7 @@ describe("direct room UI trimming and zero regression", () => {
     const directMobileHtml = await renderToString(directMobileApp);
     expect(directMobileHtml).not.toContain('data-tab="tasks"');
     expect(directMobileHtml).not.toContain('data-tab="members"');
+    expect(directMobileHtml).not.toContain("details-toggle");
     expect(directMobileHtml).toContain('data-tab="channels"');
     expect(directMobileHtml).toContain(">对话<");
 
@@ -149,6 +150,7 @@ describe("direct room UI trimming and zero regression", () => {
     const regularMobileHtml = await renderToString(regularMobileApp);
     expect(regularMobileHtml).toContain('data-tab="tasks"');
     expect(regularMobileHtml).toContain('data-tab="members"');
+    expect(regularMobileHtml).toContain("details-toggle");
   });
 
   it("hides queue tab and forces details panel in MessageDetails when directMode is true", async () => {
@@ -529,7 +531,7 @@ describe("direct room UI trimming and zero regression", () => {
     }
 
     const directMenuHtml = await renderOpenedMenuHtml(true);
-    expect(directMenuHtml).toContain(i18n.global.t("terminal.open"));
+    expect(directMenuHtml).not.toContain(i18n.global.t("terminal.open"));
     expect(directMenuHtml).toContain(i18n.global.t("sidebar.filterMessages"));
     expect(directMenuHtml).not.toContain(i18n.global.t("timeline.view"));
     expect(directMenuHtml).not.toContain(i18n.global.t("sidebar.sendMessage"));
@@ -603,7 +605,7 @@ describe("direct room UI trimming and zero regression", () => {
       },
     });
     const directCtxIds = directCtxItems.map((item) => item.id);
-    expect(directCtxIds).toEqual(["activity", "filterMessages"]);
+    expect(directCtxIds).toEqual(["filterMessages"]);
   });
 
   it("renders MessageDetails sender as plain display in directMode and hides stale sender on system_notice", async () => {

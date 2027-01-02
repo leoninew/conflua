@@ -29,6 +29,7 @@
     ref="workbench"
     :details-open="drawerOpen"
     :files-mode="!mobile && sidebarView === 'files'"
+    :hide-details="isDirectCurrentRoom"
     @open-details="roomPanel.openDrawer"
     @collapse-details="drawerOpen = false"
     @toggle-details="drawerOpen = !drawerOpen"
@@ -404,6 +405,7 @@
               :channels="orderedActiveChannels"
               :channel-key="timelineChannelKey"
               :readonly="isArchivedChannel"
+              :has-after-messages="busyChannelAgents.length > 0"
               :messages="timelineMessages"
               :has-more="
                 search.timelineFilterActive.value
@@ -477,7 +479,15 @@
               @close-member-session="closeMemberSession"
               @delete-member="mutations.openDelete({ kind: 'member', node: $event })"
               @select-channel="selectDetailChannel"
-            />
+            >
+              <template #after-messages>
+                <ChannelBusyActivityBar
+                  :members="busyChannelAgents"
+                  :sessions="snapshot?.sessions ?? []"
+                  @open-activity="openMemberActivity"
+                />
+              </template>
+            </MessageTimeline>
             <RoomComposer
               v-if="!isArchivedChannel"
               ref="composer"
@@ -753,6 +763,7 @@
   import MessageDetails from "@/domains/room/MessageDetails.vue";
   import MessageQueue from "@/domains/room/MessageQueue.vue";
   import DirectChatStage from "@/domains/direct/DirectChatStage.vue";
+  import ChannelBusyActivityBar from "@/domains/room/ChannelBusyActivityBar.vue";
   import MessageTimeline from "@/domains/room/MessageTimeline.vue";
   import { createComposerRouting } from "@/domains/room/composerRecipients";
   import type { WorkspaceImageContext } from "@/domains/room/messageMarkdown";
@@ -1023,6 +1034,11 @@
     () => snapshot.value,
     () => currentChannelId.value,
   );
+  const busyChannelAgents = computed(() =>
+    orderedMembers.value.filter(
+      (member) => member.kind === "agent" && !member.deletedAt && member.presence === "busy",
+    ),
+  );
   const activeMembers = computed(
     () => snapshot.value?.members.filter((member) => !member.deletedAt) ?? [],
   );
@@ -1158,6 +1174,16 @@
       }
     },
     { immediate: true, flush: "sync" },
+  );
+  watch(
+    isDirectCurrentRoom,
+    (isDirect) => {
+      if (isDirect) {
+        memberActivityStore.close();
+        drawerOpen.value = false;
+      }
+    },
+    { immediate: true },
   );
   const showingTaskDetails = computed(
     () =>
@@ -1741,6 +1767,7 @@
     hasRoomContext: () => hasRoomContext.value,
     isArchivedChannel: () => isArchivedChannel.value,
     tasksEnabled: () => !isDirectCurrentRoom.value,
+    detailsEnabled: () => !isDirectCurrentRoom.value,
     drawerOpen: () => drawerOpen.value,
     orderedActiveChannels: () => orderedActiveChannels.value,
     currentChannelId: () => currentChannelId.value,

@@ -69,7 +69,6 @@
           @interrupt="handleInterrupt"
           @retry="handleRetryLast"
           @dismiss-outcome="directChatStore.clearOutcome(channelId)"
-          @open-activity="handleOpenActivity"
         />
       </template>
     </MessageTimeline>
@@ -515,7 +514,7 @@
       updateActiveDraft(withDraftCapabilities(activeDraft.value, nextSkills));
     },
   });
-  const effectiveShowDetailsAction = computed(() => props.showDetailsAction ?? !props.compact);
+  const effectiveShowDetailsAction = computed(() => props.showDetailsAction ?? false);
   const effectiveShowDeleteAction = computed(() => props.showDeleteAction ?? !props.compact);
   const effectiveHasMore = computed(() =>
     props.messages !== undefined ? props.hasMore : localHasMore.value,
@@ -1285,13 +1284,6 @@
     } catch (caught) {
       toasts.error(describeApiError(caught, "errors.session_interrupt_unknown"));
     }
-  }
-
-  function handleOpenActivity(sessionId: string): void {
-    emit("openActivity", {
-      sessionId,
-      memberId: directChatStore.getState(props.channelId)?.memberId ?? null,
-    });
   }
 
   defineExpose({

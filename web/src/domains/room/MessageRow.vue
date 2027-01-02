@@ -258,6 +258,13 @@
           :capabilities="remainingCapabilities"
           :skill-descriptions="skillDescriptions"
         />
+        <MessageStepsPill
+          v-if="message.directMeta?.steps?.length"
+          :steps="message.directMeta.steps"
+          :duration-ms="message.directMeta.durationMs"
+          :can-open-full-activity="canOpenStepsActivity"
+          @open-activity="handleOpenAuthorActivity"
+        />
         <div class="message-content-shell" :class="{ 'is-collapsed': isCollapsed }">
           <!-- eslint-disable vue/no-v-html -->
           <div
@@ -291,14 +298,17 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { ref, watch } from "vue";
+  import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
   import { formatDirectSwitchNotice } from "@/domains/direct/directModelSelection";
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
   import MemberActionMenuButton from "@/domains/room/MemberActionMenuButton.vue";
+  import MessageStepsPill from "@/domains/room/MessageStepsPill.vue";
   import type { deliveryStage } from "@/domains/room/deliveryStage";
+  import { isExternalMember } from "@/domains/room/memberStatusHint";
+  import { canOpenMemberActivity } from "@/services/memberTerminal";
   import type { AgentRuntime, CapabilityReference, Member, RoomMessage } from "@/services/roomApi";
 
   export type MessageRowIdentity = Pick<Member, "id" | "name"> &
@@ -402,6 +412,22 @@
   const { t } = useI18n();
   const moreMenuMounted = ref(false);
   let skipCloseAutoFocus = false;
+
+  const canOpenStepsActivity = computed(
+    () =>
+      !props.directMode &&
+      Boolean(
+        props.authorActionMember &&
+        !isExternalMember(props.authorActionMember) &&
+        canOpenMemberActivity(props.authorActionMember),
+      ),
+  );
+
+  function handleOpenAuthorActivity(): void {
+    if (props.authorActionMember) {
+      emit("openActivity", props.authorActionMember);
+    }
+  }
 
   watch(
     () => props.isMenuOpen,

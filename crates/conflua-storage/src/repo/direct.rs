@@ -943,6 +943,7 @@ mod tests {
                 notice_kind: None,
                 previous_runtime: None,
                 previous_model: None,
+                ..Default::default()
             }),
         };
         storage
@@ -995,6 +996,7 @@ mod tests {
                     notice_kind: Some("agent_switched".into()),
                     previous_runtime: Some("codex".into()),
                     previous_model: Some("gpt-5.4-mini".into()),
+                    ..Default::default()
                 }),
                 now,
             })

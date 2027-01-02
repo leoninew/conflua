@@ -10,10 +10,12 @@ use tokio::sync::oneshot;
 use super::ansi::bound_utf8_text;
 use super::hub::{TerminalCapacityExceededError, TerminalEventSubscription, TerminalHub};
 use super::types::{
-    ConfluaMcpSummary, TerminalActivityEvent, TerminalPlanEntry, TerminalPlanStatus,
-    TerminalStepKind, TerminalStepStatus, TerminalTurnStatus,
+    TerminalActivityEvent, TerminalPlanStatus, TerminalStepKind, TerminalStepStatus,
+    TerminalTurnStatus,
 };
 use crate::traits::RuntimeKind;
+
+pub use conflua_domain::models::{DirectStepKind, DirectStepStatus, DirectStepSummary};
 
 const MAX_STEP_DETAIL_BYTES: usize = 4096;
 
@@ -40,18 +42,6 @@ impl From<TerminalTurnStatus> for DirectTurnStatus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DirectStepKind {
-    Reasoning,
-    Command,
-    FileChange,
-    Mcp,
-    Tool,
-    WebSearch,
-    Plan,
-}
-
 impl From<TerminalStepKind> for DirectStepKind {
     fn from(kind: TerminalStepKind) -> Self {
         match kind {
@@ -62,35 +52,6 @@ impl From<TerminalStepKind> for DirectStepKind {
             TerminalStepKind::WebSearch => Self::WebSearch,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DirectStepStatus {
-    Running,
-    Completed,
-    Failed,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DirectStepSummary {
-    pub item_id: String,
-    pub kind: DirectStepKind,
-    pub title: String,
-    pub status: DirectStepStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_ms: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conflua_summary: Option<ConfluaMcpSummary>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub plan_entries: Vec<TerminalPlanEntry>,
 }
 
 /// Read-only snapshot of an active (or just-finished) direct-chat turn, suitable for
@@ -1204,7 +1165,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::terminal::{ConfluaMcpCategory, ConfluaMcpFieldValue};
+    use crate::terminal::{ConfluaMcpCategory, ConfluaMcpFieldValue, TerminalPlanEntry};
 
     fn make_start(channel_id: &str, session_id: &str, runtime: RuntimeKind) -> DirectTurnStart {
         DirectTurnStart {

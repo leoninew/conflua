@@ -40,7 +40,7 @@ const activeTurn: DirectActiveTurnSnapshot = {
 };
 
 describe("DirectStreamingRow", () => {
-  it("renders left-aligned streaming markdown card with merged status/stop control, collapsible step summary, and activity link", async () => {
+  it("renders left-aligned streaming markdown card with merged status/stop control and unified collapsible steps pill", async () => {
     const app = createSSRApp({
       render: () =>
         h(DirectStreamingRow, {
@@ -72,7 +72,8 @@ describe("DirectStreamingRow", () => {
     expect(html).toContain('data-testid="direct-steps-toggle"');
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain("已执行 2 个步骤");
-    expect(html).toContain('data-testid="direct-open-activity"');
+    expect(html).not.toContain('data-testid="direct-open-activity"');
+    expect(html).not.toContain('data-testid="message-steps-open-activity"');
     expect(html).not.toContain('data-testid="direct-steps-list"');
 
     const stoppingApp = createSSRApp({

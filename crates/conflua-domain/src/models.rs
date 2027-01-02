@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -781,6 +781,134 @@ impl MessageKind {
     }
 }
 
+pub const MAX_PERSISTED_DIRECT_STEPS: usize = 40;
+pub const MAX_PERSISTED_STEP_DETAIL_BYTES: usize = 2048;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalPlanStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfluaMcpCategory {
+    Message,
+    Task,
+    Member,
+    Channel,
+    Room,
+    Context,
+    Queue,
+    Capability,
+    Preferences,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ConfluaMcpFieldValue {
+    Bool(bool),
+    Int(i64),
+    String(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfluaMcpSummary {
+    pub tool: String,
+    pub category: ConfluaMcpCategory,
+    pub action_key: String,
+    #[serde(default)]
+    pub fields: BTreeMap<String, ConfluaMcpFieldValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalPlanEntry {
+    pub text: String,
+    #[serde(default = "default_plan_status")]
+    pub status: TerminalPlanStatus,
+}
+
+fn default_plan_status() -> TerminalPlanStatus {
+    TerminalPlanStatus::Pending
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectStepKind {
+    Reasoning,
+    Command,
+    FileChange,
+    Mcp,
+    Tool,
+    WebSearch,
+    Plan,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectStepStatus {
+    Running,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectStepSummary {
+    pub item_id: String,
+    pub kind: DirectStepKind,
+    pub title: String,
+    pub status: DirectStepStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflua_summary: Option<ConfluaMcpSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plan_entries: Vec<TerminalPlanEntry>,
+}
+
+fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Keep at most the latest [`MAX_PERSISTED_DIRECT_STEPS`] steps and bound each step's
+/// `detail` field to [`MAX_PERSISTED_STEP_DETAIL_BYTES`] UTF-8 bytes for `messages.meta_json`.
+pub fn compact_persisted_steps(steps: &[DirectStepSummary]) -> Vec<DirectStepSummary> {
+    let start = steps.len().saturating_sub(MAX_PERSISTED_DIRECT_STEPS);
+    steps[start..]
+        .iter()
+        .cloned()
+        .map(|mut step| {
+            step.detail = step.detail.and_then(|raw| {
+                if raw.trim().is_empty() {
+                    return None;
+                }
+                let clipped = truncate_utf8_bytes(&raw, MAX_PERSISTED_STEP_DETAIL_BYTES);
+                (!clipped.is_empty()).then(|| clipped.to_string())
+            });
+            step
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectMessageMeta {
@@ -794,6 +922,10 @@ pub struct DirectMessageMeta {
     pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<DirectStepSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_kind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1342,12 +1474,54 @@ mod tests {
             notice_kind: Some("agent_switched".into()),
             previous_runtime: Some("codex".into()),
             previous_model: Some("gpt-5.4".into()),
+            ..Default::default()
         });
         let notice_encoded = serde_json::to_value(&notice).unwrap();
         assert_eq!(notice_encoded["messageKind"], "system_notice");
         assert_eq!(notice_encoded["directMeta"]["noticeKind"], "agent_switched");
         assert_eq!(notice_encoded["directMeta"]["previousRuntime"], "codex");
+        assert!(notice_encoded["directMeta"].get("steps").is_none());
         let notice_decoded: Message = serde_json::from_value(notice_encoded).unwrap();
         assert_eq!(notice_decoded, notice);
+    }
+
+    #[test]
+    fn compact_persisted_steps_bounds_count_and_utf8_detail() {
+        let long_utf8 = "中".repeat(900); // 2700 bytes
+        let steps: Vec<DirectStepSummary> = (0..45)
+            .map(|i| DirectStepSummary {
+                item_id: format!("s-{i}"),
+                kind: DirectStepKind::Command,
+                title: format!("cmd {i}"),
+                status: DirectStepStatus::Completed,
+                detail: Some(long_utf8.clone()),
+                error: None,
+                duration_ms: Some(i as i64),
+                exit_code: Some(0),
+                conflua_summary: None,
+                plan_entries: Vec::new(),
+            })
+            .collect();
+
+        let compacted = compact_persisted_steps(&steps);
+        assert_eq!(compacted.len(), MAX_PERSISTED_DIRECT_STEPS);
+        assert_eq!(compacted[0].item_id, "s-5");
+        assert_eq!(compacted[39].item_id, "s-44");
+        let detail = compacted[0].detail.as_deref().unwrap();
+        assert!(detail.len() <= MAX_PERSISTED_STEP_DETAIL_BYTES);
+        assert!(detail.chars().all(|c| c == '中'));
+
+        let meta = DirectMessageMeta {
+            runtime: Some("codex".into()),
+            turn_id: Some("turn-1".into()),
+            duration_ms: Some(1234),
+            steps: compacted,
+            ..Default::default()
+        };
+        let encoded = serde_json::to_value(&meta).unwrap();
+        assert_eq!(encoded["durationMs"], 1234);
+        assert_eq!(encoded["steps"].as_array().unwrap().len(), 40);
+        let decoded: DirectMessageMeta = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, meta);
     }
 }

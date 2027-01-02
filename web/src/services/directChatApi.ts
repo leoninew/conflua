@@ -11,28 +11,19 @@ import {
   onRemoteRevoked,
   resolveTargetApiUrl,
 } from "@/services/remoteContext";
-import type { AgentRuntime, CapabilityReference, Member, RoomMessage } from "@/services/roomApi";
-import type { ActivityPlanEntry, ConfluaMcpSummary } from "@/services/terminal/activityEvents";
+import type {
+  AgentRuntime,
+  CapabilityReference,
+  DirectStepKind,
+  DirectStepStatus,
+  DirectStepSummary,
+  Member,
+  RoomMessage,
+} from "@/services/roomApi";
+
+export type { DirectStepKind, DirectStepStatus, DirectStepSummary };
 
 export type DirectTurnStatus = "streaming" | "completed" | "cancelled" | "failed";
-
-export type DirectStepKind =
-  "reasoning" | "command" | "file_change" | "mcp" | "tool" | "web_search" | "plan";
-
-export type DirectStepStatus = "running" | "completed" | "failed";
-
-export type DirectStepSummary = {
-  itemId: string;
-  kind: DirectStepKind;
-  title: string;
-  status: DirectStepStatus;
-  detail?: string | null;
-  error?: string | null;
-  durationMs?: number | null;
-  exitCode?: number | null;
-  confluaSummary?: ConfluaMcpSummary | null;
-  planEntries?: ActivityPlanEntry[];
-};
 
 export type DirectActiveTurnSnapshot = {
   channelId: string;

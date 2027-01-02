@@ -2,6 +2,7 @@ import { ApiClientError, HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 import type { SessionBinding } from "@/services/api";
 import type { ChannelStatus } from "@/services/channelApi";
 import { DEVICE_HEADER, isValidServerDeviceId } from "@/services/remoteContext";
+import type { ActivityPlanEntry, ConfluaMcpSummary } from "@/services/terminal/activityEvents";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 
 export type AgentRuntime = "codex" | "antigravity" | "grok" | "claude";
@@ -190,6 +191,24 @@ export async function fetchRoomSkills(
 
 export type MessageKind = "chat" | "system_notice";
 
+export type DirectStepKind =
+  "reasoning" | "command" | "file_change" | "mcp" | "tool" | "web_search" | "plan";
+
+export type DirectStepStatus = "running" | "completed" | "failed";
+
+export type DirectStepSummary = {
+  itemId: string;
+  kind: DirectStepKind;
+  title: string;
+  status: DirectStepStatus;
+  detail?: string | null;
+  error?: string | null;
+  durationMs?: number | null;
+  exitCode?: number | null;
+  confluaSummary?: ConfluaMcpSummary | null;
+  planEntries?: ActivityPlanEntry[];
+};
+
 export type DirectMessageMeta = {
   runtime?: string | null;
   model?: string | null;
@@ -199,6 +218,8 @@ export type DirectMessageMeta = {
   noticeKind?: string | null;
   previousRuntime?: string | null;
   previousModel?: string | null;
+  durationMs?: number | null;
+  steps?: DirectStepSummary[];
 };
 
 export type RoomMessage = {

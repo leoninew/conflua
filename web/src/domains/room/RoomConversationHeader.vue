@@ -228,6 +228,7 @@
 
   const showDetailsToggle = computed(
     () =>
+      !props.directMode &&
       (props.activeMainTab === "chat" || props.activeMainTab === "tasks") &&
       (!props.detailsVisible || props.drawerOpen),
   );

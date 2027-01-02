@@ -268,6 +268,8 @@ export default {
   timeline: {
     imageFailed: "图片加载失败",
     label: "消息时间线",
+    busyActivityLabel: "正在运行的成员",
+    busyAgentOpenActivity: "查看 {name} 的实时活动",
     loading: "正在加载讨论…",
     refreshing: "正在更新讨论…",
     unavailable: "暂时无法加载消息，请重试。",

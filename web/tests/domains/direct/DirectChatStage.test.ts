@@ -895,7 +895,7 @@ describe("DirectChatStage", () => {
     app.unmount();
   });
 
-  it("defaults showDetailsAction and showDeleteAction to false in compact mode and true in fullscreen mode", async () => {
+  it("defaults showDetailsAction to false in direct mode and scopes showDeleteAction to fullscreen mode", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const i18n = createAppI18n("zh-CN");
@@ -986,7 +986,7 @@ describe("DirectChatStage", () => {
     appFull.mount({ tag: "root", parent: null, children: [] });
     await nextTick();
     const fullState = (fullExposed as { $: { setupState: Record<string, unknown> } }).$.setupState;
-    expect(fullState.effectiveShowDetailsAction).toBe(true);
+    expect(fullState.effectiveShowDetailsAction).toBe(false);
     expect(fullState.effectiveShowDeleteAction).toBe(true);
     appFull.unmount();
   });

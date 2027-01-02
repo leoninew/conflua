@@ -160,7 +160,6 @@
     type MemberRowActionKey,
   } from "@/domains/room/memberSidebarAction";
   import { onContextMenuOpen } from "@/services/contextMenu";
-  import { canOpenMemberActivity } from "@/services/memberTerminal";
   import type { AgentRuntime, Member } from "@/services/roomApi";
 
   defineOptions({ inheritAttrs: false });
@@ -222,7 +221,7 @@
     if (props.readonly || !candidate || candidate.kind !== "agent" || candidate.deletedAt) {
       return undefined;
     }
-    if (props.directMode && !props.showFilterMessages && !canOpenMemberActivity(candidate)) {
+    if (props.directMode && !props.showFilterMessages) {
       return undefined;
     }
     return candidate;
@@ -320,7 +319,7 @@
     }));
   });
   const primaryRowActions = computed(() =>
-    rowActions.value.filter((action) => action.key === "activity"),
+    props.directMode ? [] : rowActions.value.filter((action) => action.key === "activity"),
   );
   const secondaryRowActions = computed(() =>
     rowActions.value.filter((action) => action.key !== "activity"),

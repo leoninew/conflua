@@ -2,12 +2,15 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use chrono::{SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
+use conflua_domain::models::{compact_persisted_steps, DirectStepSummary};
 use thiserror::Error;
 use tokio::sync::broadcast;
 
 use super::ansi::{sanitize_event, AnsiEventStreamRenderer};
+use super::direct_bridge::{DirectTurnAggregator, DirectTurnStart};
 use super::types::TerminalActivityEvent;
+use crate::traits::RuntimeKind;
 
 pub const MAX_SESSION_BYTES: usize = 512 * 1024;
 pub const MAX_SESSIONS: usize = 64;
@@ -729,6 +732,97 @@ impl TerminalHub {
             .unwrap_or(0)
     }
 
+    /// Snapshot bounded execution steps for the latest non-empty `turn_id` in `session_id`,
+    /// excluding self-referential `message_publish` MCP steps.
+    pub fn snapshot_latest_turn_steps(
+        &self,
+        session_id: &str,
+    ) -> Option<(String, Vec<DirectStepSummary>, Option<i64>)> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let slot = {
+            let reg = self.registry.lock().ok()?;
+            reg.sessions.get(trimmed).cloned().or_else(|| {
+                reg.sessions
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(trimmed))
+                    .map(|(_, value)| Arc::clone(value))
+            })?
+        };
+
+        let (turn_id, turn_events) = {
+            let buffer = slot.buffer.lock().ok()?;
+            let latest_turn_id = buffer.entries.iter().rev().find_map(|entry| match entry {
+                BufferEntry::Event { event, .. } => event_turn_id(event).map(ToOwned::to_owned),
+                BufferEntry::RawBytes { .. } => None,
+            })?;
+            let events: Vec<Arc<TerminalActivityEvent>> = buffer
+                .entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    BufferEntry::Event { event, .. }
+                        if event_turn_id(event) == Some(latest_turn_id.as_str()) =>
+                    {
+                        Some(Arc::clone(event))
+                    }
+                    _ => None,
+                })
+                .collect();
+            (latest_turn_id, events)
+        };
+
+        let mut aggregator = DirectTurnAggregator::new(DirectTurnStart {
+            channel_id: String::new(),
+            session_id: trimmed.to_string(),
+            runtime: RuntimeKind::Codex,
+            model: None,
+            turn_id: Some(turn_id.clone()),
+            started_at: None,
+        });
+        let mut started_at: Option<DateTime<Utc>> = None;
+        let mut finished_duration_ms: Option<i64> = None;
+
+        for event in &turn_events {
+            if let TerminalActivityEvent::TurnStarted { ts, .. } = event.as_ref() {
+                if started_at.is_none() {
+                    started_at = DateTime::parse_from_rfc3339(ts)
+                        .ok()
+                        .map(|dt| dt.with_timezone(&Utc));
+                }
+            } else if let TerminalActivityEvent::TurnFinished { duration_ms, .. } = event.as_ref() {
+                if duration_ms.is_some() {
+                    finished_duration_ms = *duration_ms;
+                }
+            }
+            let _ = aggregator.apply_event(event);
+        }
+
+        let raw_steps = aggregator.snapshot().steps;
+        let filtered: Vec<DirectStepSummary> = raw_steps
+            .into_iter()
+            .filter(|step| {
+                step.conflua_summary
+                    .as_ref()
+                    .is_none_or(|summary| summary.tool != "message_publish")
+            })
+            .collect();
+        let steps = compact_persisted_steps(&filtered);
+        if steps.is_empty() {
+            return None;
+        }
+
+        let duration_ms = finished_duration_ms.or_else(|| {
+            started_at.and_then(|start| {
+                let elapsed = (Utc::now() - start).num_milliseconds();
+                (elapsed > 0).then_some(elapsed)
+            })
+        });
+
+        Some((turn_id, steps, duration_ms))
+    }
+
     pub fn subscriber_count(&self, session_id: &str) -> usize {
         let Some(slot) = self.get_slot(session_id, false) else {
             return 0;
@@ -951,6 +1045,23 @@ impl TerminalHub {
             reg.order.clear();
         }
     }
+}
+
+fn event_turn_id(event: &TerminalActivityEvent) -> Option<&str> {
+    let raw = match event {
+        TerminalActivityEvent::TurnStarted { turn_id, .. }
+        | TerminalActivityEvent::TurnFinished { turn_id, .. }
+        | TerminalActivityEvent::ReasoningDelta { turn_id, .. }
+        | TerminalActivityEvent::ReasoningCompleted { turn_id, .. }
+        | TerminalActivityEvent::StepStarted { turn_id, .. }
+        | TerminalActivityEvent::StepOutputDelta { turn_id, .. }
+        | TerminalActivityEvent::StepFinished { turn_id, .. }
+        | TerminalActivityEvent::PlanUpdated { turn_id, .. }
+        | TerminalActivityEvent::AssistantDelta { turn_id, .. }
+        | TerminalActivityEvent::AssistantCompleted { turn_id, .. } => Some(turn_id.as_str()),
+        TerminalActivityEvent::Error { turn_id, .. } => turn_id.as_deref(),
+    };
+    raw.filter(|id| !id.trim().is_empty())
 }
 
 #[cfg(test)]
@@ -1362,5 +1473,73 @@ mod tests {
         let mut combined_ansi = ansi_sub.initial_bytes.clone();
         combined_ansi.extend_from_slice(&drain_available(&mut ansi_sub));
         assert_eq!(combined_ansi, render_events_to_ansi(&[e1, e2, e3]));
+    }
+
+    #[test]
+    fn snapshot_latest_turn_steps_extracts_active_turn_and_filters_message_publish() {
+        use crate::terminal::{TerminalStepKind, TerminalStepStatus};
+        use conflua_domain::models::{ConfluaMcpCategory, ConfluaMcpSummary, DirectStepKind};
+        use std::collections::BTreeMap;
+
+        let hub = TerminalHub::default();
+        let started_ts = (Utc::now() - chrono::Duration::milliseconds(180)).to_rfc3339();
+        hub.append_event(
+            "Sess-Mixed-Case",
+            TerminalActivityEvent::TurnStarted {
+                seq: 0,
+                ts: started_ts,
+                turn_id: "turn-snap-1".into(),
+                prompt: Some("inspect repo".into()),
+                has_images: None,
+            },
+        );
+        hub.append_event(
+            "Sess-Mixed-Case",
+            TerminalActivityEvent::StepFinished {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "turn-snap-1".into(),
+                item_id: "cmd-1".into(),
+                kind: TerminalStepKind::Command,
+                status: TerminalStepStatus::Completed,
+                title: Some("cargo check".into()),
+                exit_code: Some(0),
+                duration_ms: Some(95),
+                output: Some("ok".into()),
+                truncated: Some(false),
+                error: None,
+                files: None,
+                conflua_summary: None,
+            },
+        );
+        hub.append_event(
+            "Sess-Mixed-Case",
+            TerminalActivityEvent::StepStarted {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "turn-snap-1".into(),
+                item_id: "mcp-pub".into(),
+                kind: TerminalStepKind::Mcp,
+                title: "conflua.message_publish".into(),
+                server: Some("conflua".into()),
+                tool: Some("message_publish".into()),
+                input: None,
+                conflua_summary: Some(ConfluaMcpSummary {
+                    tool: "message_publish".into(),
+                    category: ConfluaMcpCategory::Message,
+                    action_key: "message_publish".into(),
+                    fields: BTreeMap::new(),
+                }),
+            },
+        );
+
+        let (turn_id, steps, duration_ms) = hub
+            .snapshot_latest_turn_steps("sess-mixed-case")
+            .expect("expected active turn snapshot");
+        assert_eq!(turn_id, "turn-snap-1");
+        assert!(duration_ms.unwrap() > 0);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].item_id, "cmd-1");
+        assert_eq!(steps[0].kind, DirectStepKind::Command);
     }
 }

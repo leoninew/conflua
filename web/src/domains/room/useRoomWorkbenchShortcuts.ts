@@ -11,6 +11,7 @@ export interface RoomWorkbenchShortcutsOptions {
   hasRoomContext: () => boolean;
   isArchivedChannel: () => boolean;
   tasksEnabled?: () => boolean;
+  detailsEnabled?: () => boolean;
   drawerOpen: () => boolean;
   orderedActiveChannels: () => readonly Pick<Channel, "id">[];
   currentChannelId: () => string | undefined;
@@ -105,7 +106,7 @@ export function useRoomWorkbenchShortcuts(options: RoomWorkbenchShortcutsOptions
       options.toggleDetails();
     },
     {
-      enabled: workbenchShortcutsEnabled,
+      enabled: () => workbenchShortcutsEnabled() && (options.detailsEnabled?.() ?? true),
       allowWhenModalOpen: () =>
         options.drawerOpen() &&
         typeof document !== "undefined" &&

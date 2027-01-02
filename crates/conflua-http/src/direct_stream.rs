@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use chrono::Utc;
-use conflua_domain::models::{DirectMessageMeta, Message, MessageKind};
+use conflua_domain::models::{compact_persisted_steps, DirectMessageMeta, Message, MessageKind};
 use conflua_domain::tsid::new_tsid;
 use conflua_runtimes::terminal::direct_bridge::{
     DirectActiveTurnSnapshot, DirectStepSummary, DirectStreamBridge, DirectStreamEvent,
@@ -387,6 +387,8 @@ async fn finalize_and_persist_turn(
                         reasoning_effort: ctx.reasoning_effort.clone(),
                         turn_id: Some(effective_turn_id),
                         turn_status: Some(turn_status_str(completion.status).to_string()),
+                        duration_ms: completion.duration_ms,
+                        steps: compact_persisted_steps(&completion.steps),
                         notice_kind: None,
                         previous_runtime: None,
                         previous_model: None,

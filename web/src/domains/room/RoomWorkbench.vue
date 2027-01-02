@@ -78,7 +78,7 @@
         <slot />
       </SplitterPanel>
       <SplitterResizeHandle
-        v-if="!compact && !filesMode"
+        v-if="!compact && !detailsDisabled"
         class="room-resize-handle room-details-resize-handle"
         :class="{ 'is-hidden': detailsHandleHidden }"
         :disabled="detailsHandleHidden"
@@ -88,7 +88,7 @@
         @keydown.capture="handleDetailsResizeKeydown"
       />
       <SplitterPanel
-        v-if="!compact && !filesMode"
+        v-if="!compact && !detailsDisabled"
         id="room-details-panel"
         ref="detailsPanel"
         v-slot="{ isCollapsed }"
@@ -110,7 +110,11 @@
     <template v-else>
       <slot />
     </template>
-    <DialogRoot v-if="compact && !filesMode" :open="detailsOpen" @update:open="updateDetailsOpen">
+    <DialogRoot
+      v-if="compact && !detailsDisabled"
+      :open="detailsOpen"
+      @update:open="updateDetailsOpen"
+    >
       <DialogPortal>
         <DialogOverlay class="room-drawer-overlay" />
         <DialogContent
@@ -195,10 +199,12 @@
     defineProps<{
       detailsOpen: boolean;
       filesMode?: boolean;
+      hideDetails?: boolean;
       trackDesktopSidebar?: boolean;
     }>(),
     {
       filesMode: false,
+      hideDetails: false,
       trackDesktopSidebar: true,
     },
   );
@@ -244,8 +250,9 @@
     () => detailsPanel.value?.isCollapsed ?? panelPreferences.collapsed.details,
   );
   const detailsHandleHidden = computed(() => detailsCollapsed.value && !detailsDragging.value);
+  const detailsDisabled = computed(() => props.filesMode || props.hideDetails);
   const detailsVisible = computed(() =>
-    props.filesMode ? false : compact.value ? props.detailsOpen : !detailsCollapsed.value,
+    detailsDisabled.value ? false : compact.value ? props.detailsOpen : !detailsCollapsed.value,
   );
   let previousDetailsFocus: HTMLElement | null = null;
   let changingViewport = false;
@@ -382,6 +389,9 @@
   }
 
   function expandDetails(): void {
+    if (detailsDisabled.value) {
+      return;
+    }
     if (compact.value) {
       emit("openDetails");
       return;
@@ -392,7 +402,7 @@
   }
 
   function toggleDetails(): void {
-    if (mobile.value) {
+    if (mobile.value || detailsDisabled.value) {
       return;
     }
     if (compact.value) {

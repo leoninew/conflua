@@ -274,6 +274,8 @@ export default {
   timeline: {
     imageFailed: "Image could not be loaded",
     label: "Message timeline",
+    busyActivityLabel: "Active agents",
+    busyAgentOpenActivity: "View live activity for {name}",
     loading: "Loading discussion...",
     refreshing: "Updating discussion...",
     unavailable: "Could not load messages. Try again.",

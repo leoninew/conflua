@@ -1,7 +1,10 @@
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use conflua_domain::models::{
+    ConfluaMcpCategory, ConfluaMcpFieldValue, ConfluaMcpSummary, TerminalPlanEntry,
+    TerminalPlanStatus,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,47 +48,6 @@ pub enum TerminalFileAction {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TerminalPlanStatus {
-    Pending,
-    InProgress,
-    Completed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConfluaMcpCategory {
-    Message,
-    Task,
-    Member,
-    Channel,
-    Room,
-    Context,
-    Queue,
-    Capability,
-    Preferences,
-    Other,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ConfluaMcpFieldValue {
-    Bool(bool),
-    Int(i64),
-    String(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfluaMcpSummary {
-    pub tool: String,
-    pub category: ConfluaMcpCategory,
-    pub action_key: String,
-    #[serde(default)]
-    pub fields: BTreeMap<String, ConfluaMcpFieldValue>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TerminalFileChange {
@@ -98,18 +60,6 @@ pub struct TerminalFileChange {
 
 fn default_file_action() -> TerminalFileAction {
     TerminalFileAction::Other
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalPlanEntry {
-    pub text: String,
-    #[serde(default = "default_plan_status")]
-    pub status: TerminalPlanStatus,
-}
-
-fn default_plan_status() -> TerminalPlanStatus {
-    TerminalPlanStatus::Pending
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -6,9 +6,10 @@ use chrono::Utc;
 use conflua_domain::domain_error::DomainError;
 use conflua_domain::markdown::inline_skills;
 use conflua_domain::models::{
-    dedup_preserve_order, expand_group_subtrees, validate_and_normalize_capabilities,
-    validate_member_tree, CapabilityReference, Delivery, DeliveryMode, DeliveryStatus, HostingMode,
-    MemberGroup, MemberKind, Message, MessageGroupMention,
+    dedup_preserve_order, expand_group_subtrees, normalize_blank_text,
+    validate_and_normalize_capabilities, validate_member_tree, CapabilityReference, Delivery,
+    DeliveryMode, DeliveryStatus, DirectMessageMeta, HostingMode, MemberGroup, MemberKind, Message,
+    MessageGroupMention,
 };
 use conflua_domain::tsid::new_tsid;
 use conflua_storage::{validate_publication_replay, PublicationRecord, PublishOutcome};
@@ -353,6 +354,26 @@ pub(super) async fn publish_internal(
     } else {
         (None, None)
     };
+    let direct_meta = if sender.kind == MemberKind::Agent {
+        sender
+            .session_id
+            .as_deref()
+            .and_then(|session_id| {
+                state
+                    .runtime_adapter
+                    .terminal_hub()
+                    .and_then(|hub| hub.snapshot_latest_turn_steps(session_id))
+            })
+            .map(|(turn_id, steps, duration_ms)| DirectMessageMeta {
+                runtime: normalize_blank_text(Some(sender.activity_source.clone())),
+                turn_id: Some(turn_id),
+                duration_ms,
+                steps,
+                ..Default::default()
+            })
+    } else {
+        None
+    };
     let mut message = Message {
         id: msg_id,
         publication_id: Some(body.publication_id),
@@ -371,7 +392,7 @@ pub(super) async fn publish_internal(
         created_at: now,
         deliveries,
         message_kind: conflua_domain::models::MessageKind::Chat,
-        direct_meta: None,
+        direct_meta,
     };
 
     match state

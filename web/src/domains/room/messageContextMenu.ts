@@ -350,8 +350,8 @@ export function buildMessageContextMenuItems(
         ? entries.filter(
             (entry) =>
               entry.kind !== "separator" &&
-              (entry.key === "activity" ||
-                (entry.key === "filterMessages" && params.showDirectFilterAction !== false)),
+              entry.key === "filterMessages" &&
+              params.showDirectFilterAction !== false,
           )
         : entries;
       if (filteredEntries.length === 0) {

@@ -537,6 +537,7 @@ pub(super) async fn update_direct_selection(
                     notice_kind: Some("agent_switched".to_string()),
                     previous_runtime: Some(p.runtime.clone()),
                     previous_model: p.model.clone(),
+                    ..Default::default()
                 }),
             };
             if let PublishOutcome::Created(saved) = state
@@ -865,6 +866,7 @@ pub(super) async fn send_direct_message(
                 notice_kind: Some("agent_switched".to_string()),
                 previous_runtime: Some(prev.runtime.clone()),
                 previous_model: prev.model.clone(),
+                ..Default::default()
             });
             let created = state
                 .runtime_adapter

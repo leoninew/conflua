@@ -660,6 +660,33 @@ async fn direct_chat_lazy_create_stream_replay_persist_switch_interrupt_and_anti
             .as_deref(),
         Some("completed")
     );
+    assert_eq!(
+        saved_reply.direct_meta.as_ref().unwrap().duration_ms,
+        Some(42)
+    );
+    assert_eq!(saved_reply.direct_meta.as_ref().unwrap().steps.len(), 1);
+    assert_eq!(
+        saved_reply.direct_meta.as_ref().unwrap().steps[0].item_id,
+        "step-1"
+    );
+    let (st, fetched_direct_msg) = send_json(
+        &app,
+        "GET",
+        &format!("/api/channel/{dch}/message/{finished_msg_id}"),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(fetched_direct_msg["directMeta"]["durationMs"], 42);
+    assert_eq!(
+        fetched_direct_msg["directMeta"]["steps"][0]["itemId"],
+        "step-1"
+    );
+    assert_eq!(
+        fetched_direct_msg["directMeta"]["steps"][0]["title"],
+        "conflua.task_list"
+    );
 
     // 7. Same-agent model change reuses exact same sessionId and calls update_session_model.
     let (st, sel_resp) = send_json(
@@ -1517,4 +1544,94 @@ async fn direct_chat_same_agent_model_update_fallback_and_validation_guard() {
     );
 
     storage.pool().close().await;
+}
+
+#[tokio::test]
+async fn project_channel_agent_publish_snapshots_latest_turn_steps_without_self_publish() {
+    let (_dir, _storage, _state, app, mock_rt, _direct_room, _direct_ch, _proj_room, proj_ch) =
+        setup_direct_app().await;
+
+    let started_ts = (Utc::now() - chrono::Duration::milliseconds(250)).to_rfc3339();
+    mock_rt.hub.append_event(
+        "sess-proj-agent",
+        TerminalActivityEvent::TurnStarted {
+            seq: 0,
+            ts: started_ts,
+            turn_id: "turn-pub-1".into(),
+            prompt: Some("Run tests and report".into()),
+            has_images: Some(false),
+        },
+    );
+    mock_rt.hub.append_event(
+        "sess-proj-agent",
+        TerminalActivityEvent::StepFinished {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "turn-pub-1".into(),
+            item_id: "cmd-1".into(),
+            kind: TerminalStepKind::Command,
+            status: TerminalStepStatus::Completed,
+            title: Some("cargo test".into()),
+            exit_code: Some(0),
+            duration_ms: Some(120),
+            output: Some("all tests passed".into()),
+            truncated: Some(false),
+            error: None,
+            files: None,
+            conflua_summary: None,
+        },
+    );
+    mock_rt.hub.append_event(
+        "sess-proj-agent",
+        TerminalActivityEvent::StepStarted {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "turn-pub-1".into(),
+            item_id: "pub-step".into(),
+            kind: TerminalStepKind::Mcp,
+            title: "conflua.message_publish".into(),
+            server: Some("conflua".into()),
+            tool: Some("message_publish".into()),
+            input: None,
+            conflua_summary: Some(conflua_domain::models::ConfluaMcpSummary {
+                tool: "message_publish".into(),
+                category: conflua_domain::models::ConfluaMcpCategory::Message,
+                action_key: "message_publish".into(),
+                fields: std::collections::BTreeMap::new(),
+            }),
+        },
+    );
+
+    let (st, published) = send_json(
+        &app,
+        "POST",
+        &format!("/api/channel/{}/member/m_proj_agent/message", proj_ch.id),
+        Some(json!({
+            "publicationId": "proj-agent-pub-1",
+            "content": "Tests are green.",
+            "mentionedMemberIds": ["m_proj_human"]
+        })),
+        &[("X-Conflua-Session-Id", "sess-proj-agent")],
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "resp={published}");
+    assert_eq!(published["directMeta"]["turnId"], "turn-pub-1");
+    assert_eq!(published["directMeta"]["runtime"], "codex");
+    assert!(published["directMeta"]["durationMs"].as_i64().unwrap() > 0);
+    let steps = published["directMeta"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0]["itemId"], "cmd-1");
+    assert_eq!(steps[0]["title"], "cargo test");
+
+    let msg_id = published["id"].as_str().unwrap();
+    let (st, loaded) = send_json(
+        &app,
+        "GET",
+        &format!("/api/channel/{}/message/{msg_id}", proj_ch.id),
+        None,
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(loaded["directMeta"]["steps"][0]["itemId"], "cmd-1");
 }
