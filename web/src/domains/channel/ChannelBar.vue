@@ -3,6 +3,7 @@
     :title="t(directMode ? 'direct.chatsLabel' : 'channel.label')"
     :action-label="t(directMode ? 'direct.newChat' : 'channel.create')"
     :busy="disabled"
+    :creating="creating"
     @create="$emit('create')"
   >
     <template #actions>
@@ -40,10 +41,15 @@
             v-for="item in flattenItems"
             :key="item._id"
             v-bind="item.bind"
-            :draggable="!disabled && canDragChannelNode(item.value, channels.length)"
+            :draggable="
+              !disabled &&
+              !isInlineRenamingNode(item.value) &&
+              canDragChannelNode(item.value, channels.length)
+            "
             class="sidebar-tree-item channel-tree-item"
             :class="{
               'is-active': item._id === selectedKey,
+              'is-inline-renaming': isInlineRenamingNode(item.value),
               'is-folder': item.value.kind === 'archived-root',
               'is-channel-static': item.value.kind === 'archived-status',
               'is-channel-load-more': item.value.kind === 'archived-load-more',
@@ -123,9 +129,43 @@
             <span
               v-else
               class="sidebar-tree-row channel-tree-row"
-              :class="{ 'has-channel-menu': hasChannelMenu(item.value) }"
+              :class="{
+                'has-channel-menu': hasChannelMenu(item.value) && !isInlineRenamingNode(item.value),
+                'is-inline-renaming': isInlineRenamingNode(item.value),
+              }"
             >
+              <span
+                v-if="isInlineRenamingNode(item.value)"
+                class="member-identity channel-tree-identity channel-inline-rename-wrap"
+                @click.stop
+                @mousedown.stop
+                @pointerdown.stop
+              >
+                <AppIcon :name="channelNodeIcon(item.value)" class="member-marker" />
+                <input
+                  :ref="setInlineRenameInputRef"
+                  v-model="inlineRenameDraft"
+                  type="text"
+                  class="channel-inline-rename-input"
+                  :class="{ 'is-invalid': inlineRenameError }"
+                  :maxlength="CHANNEL_NAME_MAX_LENGTH"
+                  :disabled="disabled || inlineRenameSaving"
+                  :aria-label="t('channel.name')"
+                  :aria-invalid="inlineRenameError || undefined"
+                  autocomplete="off"
+                  spellcheck="false"
+                  enterkeyhint="done"
+                  data-testid="channel-inline-rename-input"
+                  @input="inlineRenameError = false"
+                  @click.stop
+                  @mousedown.stop
+                  @pointerdown.stop
+                  @keydown.stop="handleInlineRenameKeydown($event, item.value.channel)"
+                  @blur="handleInlineRenameBlur(item.value.channel)"
+                />
+              </span>
               <TooltipRoot
+                v-else
                 :disabled="isChannelTooltipDisabled(item.value.channel)"
                 disable-hoverable-content
                 ignore-non-keyboard-focus
@@ -173,7 +213,7 @@
               </TooltipRoot>
 
               <DropdownMenuRoot
-                v-if="hasChannelMenu(item.value)"
+                v-if="hasChannelMenu(item.value) && !isInlineRenamingNode(item.value)"
                 :modal="false"
                 :open="openMenuKey === item._id"
                 @update:open="setRowMenuOpen(item._id, $event)"
@@ -247,7 +287,7 @@
     TreeRoot,
     type TreeItemSelectEvent,
   } from "reka-ui";
-  import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon, { type AppIconName } from "@/components/AppIcon.vue";
@@ -263,6 +303,7 @@
     type ChannelMenuEntry,
   } from "@/domains/channel/channelActions";
   import { channelDescriptionTooltip, channelIconName } from "@/domains/channel/channelDisplay";
+  import { CHANNEL_NAME_MAX_LENGTH } from "@/domains/channel/channelName";
   import {
     ARCHIVED_ROOT_KEY,
     buildChannelTree,
@@ -302,6 +343,9 @@
     channelId?: string;
     directMode?: boolean;
     disabled: boolean;
+    creating?: boolean;
+    inlineRenamingChannelId?: string;
+    inlineRenameSaving?: boolean;
   }>();
   const emit = defineEmits<{
     create: [];
@@ -314,6 +358,8 @@
     clear: [channel: Channel];
     unarchive: [channel: Channel];
     delete: [channel: Channel];
+    commitInlineRename: [payload: { channel: Channel; name: string; source: "enter" | "blur" }];
+    cancelInlineRename: [channelId: string];
   }>();
   const channels = defineModel<Channel[]>("channels", { required: true });
 
@@ -422,6 +468,9 @@
     node: ChannelTreeNode,
     event?: TreeItemSelectEvent<ChannelTreeNode>,
   ): void {
+    if (isInlineRenamingNode(node)) {
+      return;
+    }
     if (node.kind === "archived-root") {
       if (event?.detail.originalEvent.type !== "click") {
         toggleArchivedExpanded();
@@ -486,10 +535,79 @@
   }
 
   function handleKeyboardMove(node: ChannelTreeNode, offset: number): void {
-    if (props.disabled || node.kind !== "custom" || channels.value.length < 2) {
+    if (
+      props.disabled ||
+      isInlineRenamingNode(node) ||
+      node.kind !== "custom" ||
+      channels.value.length < 2
+    ) {
       return;
     }
     emit("move", node.channel.id, offset);
+  }
+
+  const inlineRenameDraft = ref("");
+  const inlineRenameError = ref(false);
+  const inlineRenameInputRef = ref<HTMLInputElement | null>(null);
+  let inlineRenameSettled = false;
+
+  function isInlineRenamingNode(node: ChannelTreeNode): boolean {
+    return (
+      node.kind === "custom" &&
+      Boolean(props.inlineRenamingChannelId) &&
+      node.channel.id === props.inlineRenamingChannelId
+    );
+  }
+
+  function setInlineRenameInputRef(el: unknown): void {
+    if (el && typeof el === "object" && "focus" in el) {
+      inlineRenameInputRef.value = el as HTMLInputElement;
+    } else {
+      inlineRenameInputRef.value = null;
+    }
+  }
+
+  function focusInlineRenameInput(): void {
+    const input = inlineRenameInputRef.value;
+    if (!input) {
+      return;
+    }
+    input.scrollIntoView?.({ block: "nearest" });
+    input.focus();
+    input.select();
+  }
+
+  function submitInlineRename(channel: Channel, source: "enter" | "blur"): void {
+    if (inlineRenameSettled || props.inlineRenameSaving) {
+      return;
+    }
+    inlineRenameSettled = true;
+    const trimmed = inlineRenameDraft.value.trim();
+    if (!trimmed || trimmed === channel.name.trim()) {
+      emit("cancelInlineRename", channel.id);
+      return;
+    }
+    emit("commitInlineRename", { channel, name: trimmed, source });
+  }
+
+  function handleInlineRenameKeydown(event: KeyboardEvent, channel: Channel): void {
+    if (event.isComposing || event.keyCode === 229) {
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      submitInlineRename(channel, "enter");
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      inlineRenameSettled = true;
+      emit("cancelInlineRename", channel.id);
+    }
+  }
+
+  function handleInlineRenameBlur(channel: Channel): void {
+    submitInlineRename(channel, "blur");
   }
 
   const draggingKey = ref<string>();
@@ -643,7 +761,11 @@
   }
 
   function handleTreeItemContextMenu(event: MouseEvent, node: ChannelTreeNode): void {
-    if (!isChannelActionNode(node) || (node.kind === "archived" && node.channel.isDefault)) {
+    if (
+      isInlineRenamingNode(node) ||
+      !isChannelActionNode(node) ||
+      (node.kind === "archived" && node.channel.isDefault)
+    ) {
       return;
     }
     openContextMenuFromEvent(event, {
@@ -691,8 +813,53 @@
     dropTarget.value = undefined;
   }
 
+  watch(
+    () =>
+      props.inlineRenamingChannelId
+        ? channels.value.find((channel) => channel.id === props.inlineRenamingChannelId)?.id
+        : undefined,
+    async (resolvedId) => {
+      inlineRenameSettled = false;
+      inlineRenameError.value = false;
+      if (!resolvedId) {
+        inlineRenameDraft.value = "";
+        return;
+      }
+      const target = channels.value.find((channel) => channel.id === resolvedId);
+      if (!target) {
+        return;
+      }
+      openMenuKey.value = null;
+      clearDragState();
+      inlineRenameDraft.value = target.name;
+      await nextTick();
+      if (props.inlineRenamingChannelId === resolvedId) {
+        focusInlineRenameInput();
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(
+    () => [props.inlineRenameSaving, props.inlineRenamingChannelId] as const,
+    async ([savingNow, currentId], [wasSaving, prevId]) => {
+      if (wasSaving && !savingNow && currentId && currentId === prevId) {
+        inlineRenameSettled = false;
+        inlineRenameError.value = true;
+        await nextTick();
+        if (props.inlineRenamingChannelId === currentId && !props.inlineRenameSaving) {
+          focusInlineRenameInput();
+        }
+      }
+    },
+  );
+
   function handleDragStart(event: DragEvent, node: ChannelTreeNode): void {
-    if (props.disabled || !canDragChannelNode(node, channels.value.length)) {
+    if (
+      props.disabled ||
+      isInlineRenamingNode(node) ||
+      !canDragChannelNode(node, channels.value.length)
+    ) {
       event.preventDefault();
       return;
     }
@@ -905,6 +1072,34 @@
     flex: 1 1 auto;
     min-height: 32px;
   }
+  .channel-inline-rename-wrap {
+    width: 100%;
+  }
+  .channel-inline-rename-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    height: 24px;
+    padding: 0 6px;
+    border: 1px solid hsl(var(--primary));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--background));
+    color: hsl(var(--foreground));
+    font-family: inherit;
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 400;
+    user-select: text;
+    outline: none;
+    box-shadow: 0 0 0 2px hsl(var(--primary) / 0.18);
+  }
+  .channel-inline-rename-input.is-invalid {
+    border-color: hsl(var(--destructive));
+    box-shadow: 0 0 0 2px hsl(var(--destructive) / 0.18);
+  }
+  .channel-inline-rename-input:disabled {
+    opacity: 0.65;
+  }
   .channel-draft-badge {
     display: inline-flex;
     align-items: center;
@@ -971,7 +1166,7 @@
     color: hsl(var(--muted-foreground) / 0.72);
     transform: translateY(-50%);
     transition:
-      background 150ms,
+      opacity 120ms ease,
       color 150ms;
   }
   .channel-menu-button :deep(svg) {
@@ -979,11 +1174,19 @@
     height: 15px;
   }
   .channel-tree-item.is-active .channel-menu-button {
-    color: hsl(var(--primary) / 0.85);
+    color: hsl(var(--primary) / 0.72);
   }
   .channel-menu-button:is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
-    background: hsl(var(--foreground) / 0.08);
+    background: transparent;
     color: hsl(var(--foreground));
+  }
+  .channel-tree-item.is-active
+    .channel-menu-button:is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
+    color: hsl(var(--primary));
+  }
+  .channel-menu-button:focus-visible {
+    outline: 1px solid hsl(var(--muted-foreground) / 0.7);
+    outline-offset: -2px;
   }
   .channel-menu-button:disabled {
     opacity: 0.4;
@@ -998,6 +1201,9 @@
   @media (hover: none), (pointer: coarse), (max-width: 720px) {
     .channel-tree-row.has-channel-menu {
       padding-right: 34px;
+    }
+    .channel-inline-rename-input {
+      height: 30px;
     }
     .channel-menu-button {
       width: 34px;

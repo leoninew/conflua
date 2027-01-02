@@ -24,12 +24,18 @@ function createBindingsHarness() {
     saving: ref(false),
     clearing: ref(false),
     archiving: ref(false),
+    creatingChannel: ref(false),
+    inlineRenamingChannelId: ref<string | undefined>(),
+    inlineRenameSaving: ref(false),
     editChannel: vi.fn(),
     openArchive: vi.fn(),
     openClear: vi.fn(),
     openRestore: vi.fn(),
     openDelete: vi.fn(),
     openChannelCreate: vi.fn(),
+    quickCreateChannel: vi.fn(),
+    commitInlineRename: vi.fn(),
+    cancelInlineRename: vi.fn(),
     moveMemberToGroup: vi.fn(),
     moveGroupToParent: vi.fn(),
     editMember: vi.fn(),
@@ -89,6 +95,7 @@ function createBindingsHarness() {
 
   return {
     bindings,
+    mutations,
     member,
     group,
     viewChannelDetails,
@@ -107,6 +114,7 @@ describe("useRoomSidebarBindings", () => {
   it("binds messageMember, messageGroup, closeSession, closeMemberSessions and resumeMembers for both desktop and mobile member panels", () => {
     const {
       bindings,
+      mutations,
       member,
       group,
       viewChannelDetails,
@@ -140,6 +148,20 @@ describe("useRoomSidebarBindings", () => {
     expect(viewChannelDetails).toHaveBeenCalledWith(channel);
     expect(exportChannel).toHaveBeenCalledWith(channel);
     expect(closeNavigation).toHaveBeenCalledTimes(2);
+
+    // Quick create keeps sidebar navigation open so the new channel can be renamed inline
+    desktopChannelEvents.create();
+    expect(mutations.quickCreateChannel).toHaveBeenCalledOnce();
+    expect(closeNavigation).toHaveBeenCalledTimes(2);
+
+    desktopChannelEvents.commitInlineRename({ channel, name: "Renamed", source: "enter" });
+    desktopChannelEvents.cancelInlineRename(channel.id);
+    expect(mutations.commitInlineRename).toHaveBeenCalledWith({
+      channel,
+      name: "Renamed",
+      source: "enter",
+    });
+    expect(mutations.cancelInlineRename).toHaveBeenCalledWith(channel.id);
 
     const mobileChannelEvents = bindings.bindChannelBarEvents();
     mobileChannelEvents.viewDetails(channel);
@@ -189,12 +211,18 @@ describe("useRoomSidebarBindings", () => {
       saving: ref(false),
       clearing: ref(false),
       archiving: ref(false),
+      creatingChannel: ref(false),
+      inlineRenamingChannelId: ref<string | undefined>(),
+      inlineRenameSaving: ref(false),
       editChannel: vi.fn(),
       openArchive: vi.fn(),
       openClear: vi.fn(),
       openRestore: vi.fn(),
       openDelete: vi.fn(),
       openChannelCreate: vi.fn(),
+      quickCreateChannel: vi.fn(),
+      commitInlineRename: vi.fn(),
+      cancelInlineRename: vi.fn(),
       moveMemberToGroup: vi.fn(),
       moveGroupToParent: vi.fn(),
       editMember: vi.fn(),

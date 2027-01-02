@@ -521,6 +521,7 @@ export default {
     archiving: "正在归档…",
     default: "默认",
     create: "添加频道",
+    newChannelName: "新频道",
     edit: "编辑频道",
     save: "保存频道",
     name: "频道名称",

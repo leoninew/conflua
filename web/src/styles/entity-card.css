@@ -111,6 +111,19 @@
   width: 30px;
   height: 30px;
   color: hsl(var(--muted-foreground));
+  transition: color 120ms ease;
+}
+.entity-card .entity-card-more:is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
+  background: transparent;
+  color: hsl(var(--foreground));
+}
+.entity-card.is-active .entity-card-more {
+  color: hsl(var(--primary) / 0.72);
+}
+.entity-card.is-active
+  .entity-card-more:is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
+  background: transparent;
+  color: hsl(var(--primary));
 }
 .entity-card-more svg {
   width: 16px;
@@ -130,13 +143,15 @@
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
   cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
+  transition: color 120ms ease;
 }
 .entity-card-collapse-toggle:hover {
-  background: hsl(var(--muted));
+  background: transparent;
   color: hsl(var(--foreground));
+}
+.entity-card.is-active .entity-card-collapse-toggle:hover {
+  background: transparent;
+  color: hsl(var(--primary));
 }
 .entity-card-collapse-toggle:focus-visible {
   outline: 2px solid hsl(var(--primary));

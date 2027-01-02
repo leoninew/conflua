@@ -60,7 +60,8 @@
               :title="themeLabel"
               @select="cycleTheme"
             >
-              <AppIcon :name="themeIcons[preferences.theme]" />{{ t("settings.appearance") }}
+              <AppIcon :name="themeIcons[preferences.theme]" />
+              <span class="app-menu-label">{{ t("settings.appearance") }}</span>
             </DropdownMenuItem>
             <DropdownMenuItem
               v-if="menuVisibility.showBackLocalItem"
@@ -68,7 +69,8 @@
               :title="t('peers.backLocal')"
               @select="returnToLocal"
             >
-              <AppIcon name="arrow-left" />{{ t("settings.back") }}
+              <AppIcon name="arrow-left" />
+              <span class="app-menu-label">{{ t("settings.back") }}</span>
             </DropdownMenuItem>
             <DropdownMenuItem
               v-if="menuVisibility.showSettingsItem"
@@ -78,7 +80,7 @@
               @select="openSettings"
             >
               <AppIcon name="settings" />
-              <span>{{ t("settings.title") }}</span>
+              <span class="app-menu-label">{{ t("settings.title") }}</span>
               <span v-if="settingsShortcutText" class="app-menu-shortcut" aria-hidden="true">
                 {{ settingsShortcutText }}
               </span>
@@ -90,7 +92,7 @@
               @select="openShortcutsHelp"
             >
               <AppIcon name="keyboard" />
-              <span>{{ t("shortcuts.menuItem") }}</span>
+              <span class="app-menu-label">{{ t("shortcuts.menuItem") }}</span>
               <span v-if="helpShortcutText" class="app-menu-shortcut" aria-hidden="true">
                 {{ helpShortcutText }}
               </span>
@@ -103,7 +105,8 @@
                 rel="noopener noreferrer"
                 @click="closeMenu"
               >
-                <AppIcon name="book-open" />{{ t("appMenu.help") }}
+                <AppIcon name="book-open" />
+                <span class="app-menu-label">{{ t("appMenu.help") }}</span>
               </a>
             </DropdownMenuItem>
             <DropdownMenuItem
@@ -112,7 +115,7 @@
               @select="openAbout"
             >
               <AppIcon name="info" />
-              <span>{{ t("appMenu.about") }}</span>
+              <span class="app-menu-label">{{ t("appMenu.about") }}</span>
               <span
                 v-if="appUpdate.hasUpdate.value"
                 class="status-badge app-menu-update-badge"
@@ -483,6 +486,12 @@
     box-shadow: 0 0 0 1.5px hsl(var(--background));
     pointer-events: none;
   }
+  .app-menu-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .app-menu-update-badge {
     margin-left: auto;
     flex: none;
@@ -500,10 +509,6 @@
   .app-menu-trigger :deep(svg) {
     width: 20px;
     height: 20px;
-  }
-  .app-menu-content {
-    min-width: 196px;
-    max-width: min(280px, calc(100vw - 24px));
   }
   @media (max-width: 720px) {
     .app-menu-theme-trigger {
@@ -533,6 +538,10 @@
 </style>
 
 <style>
+  .room-switcher-menu.app-menu-content {
+    min-width: 196px;
+    max-width: min(280px, calc(100vw - 24px));
+  }
   .app-menu-content .app-menu-mobile-theme-item {
     display: none;
   }

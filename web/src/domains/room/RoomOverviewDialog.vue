@@ -790,10 +790,30 @@
   .project-overview-row-btn {
     width: 30px;
     height: 30px;
+    transition: color 120ms ease;
   }
-  .project-overview-row-btn[aria-expanded="true"] {
-    background: hsl(var(--muted));
+  .project-overview-item
+    .project-overview-row-btn:is(
+      :hover,
+      :focus-visible,
+      [aria-expanded="true"],
+      [data-state="open"]
+    ):not(:disabled) {
+    background: transparent;
     color: hsl(var(--foreground));
+  }
+  .project-overview-item.is-current .project-overview-row-btn {
+    color: hsl(var(--primary) / 0.72);
+  }
+  .project-overview-item.is-current
+    .project-overview-row-btn:is(
+      :hover,
+      :focus-visible,
+      [aria-expanded="true"],
+      [data-state="open"]
+    ):not(:disabled) {
+    background: transparent;
+    color: hsl(var(--primary));
   }
   .project-overview-row-btn svg {
     width: 15px;

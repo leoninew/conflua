@@ -1,6 +1,7 @@
-import { ref, watch, type ComputedRef, type Ref } from "vue";
+import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 
 import type { ChannelArchiveConfirm } from "@/domains/channel/ChannelArchiveDialog.vue";
+import { nextChannelName } from "@/domains/channel/channelName";
 import { useChannelArchive } from "@/domains/channel/useChannelArchive";
 import type { useMessageQueue } from "@/domains/room/useMessageQueue";
 import type { useRoomDataSync } from "@/domains/room/useRoomDataSync";
@@ -10,12 +11,18 @@ import {
   type useRoomPanel,
 } from "@/domains/room/useRoomPanel";
 import type { MessageDescriptor } from "@/i18n";
-import { describeApiError } from "@/services/api";
-import type { Channel, UpdateChannel } from "@/services/channelApi";
+import { ApiClientError, describeApiError } from "@/services/api";
+import { issueChannelId, type Channel, type UpdateChannel } from "@/services/channelApi";
 import type { RoomSnapshot } from "@/services/roomApi";
 import { useChannelsStore } from "@/stores/channels";
 import { useRoomsStore } from "@/stores/rooms";
 import { useToastsStore } from "@/stores/toasts";
+
+export type InlineChannelRenameCommit = {
+  channel: Channel;
+  name: string;
+  source: "enter" | "blur";
+};
 
 export type ChannelMutationsOptions = {
   mobile: Ref<boolean>;
@@ -35,6 +42,8 @@ export type ChannelMutationsOptions = {
   resetSearch: () => void;
   cancelReply: () => void;
   saveSetup: (action: () => Promise<void>, successMessage: string) => Promise<void>;
+  defaultNewChannelName?: () => string;
+  onChannelCreated?: (channelId: string) => void;
 };
 
 export function useChannelMutations(options: ChannelMutationsOptions) {
@@ -60,6 +69,15 @@ export function useChannelMutations(options: ChannelMutationsOptions) {
   } = options;
 
   const channelCreateOpen = ref(false);
+  const creatingChannel = ref(false);
+  const inlineRenamingChannelId = ref<string | undefined>();
+  const inlineRenameSavingChannelId = ref<string | undefined>();
+  const inlineRenameSaving = computed(
+    () =>
+      Boolean(inlineRenameSavingChannelId.value) &&
+      inlineRenameSavingChannelId.value === inlineRenamingChannelId.value,
+  );
+  const pendingInlineRenames = new Set<string>();
   const restoreTarget = ref<Channel>();
   const editingChannel = ref<Channel>();
   const clearTarget = ref<Channel>();
@@ -84,11 +102,113 @@ export function useChannelMutations(options: ChannelMutationsOptions) {
     restoreTarget.value = undefined;
   });
 
+  function cancelInlineRename(channelId?: string): void {
+    if (!channelId || inlineRenamingChannelId.value === channelId) {
+      inlineRenamingChannelId.value = undefined;
+    }
+  }
+
   function openChannelCreate(): void {
     if (!currentChannelId.value) {
       return;
     }
+    cancelInlineRename();
     channelCreateOpen.value = true;
+  }
+
+  async function quickCreateChannel(): Promise<void> {
+    const roomId = currentRoomId.value;
+    if (
+      !roomId ||
+      creatingChannel.value ||
+      saving.value ||
+      clearing.value ||
+      archiving.value ||
+      sending.value
+    ) {
+      return;
+    }
+    const baseLabel = options.defaultNewChannelName?.() ?? "New channel";
+    creatingChannel.value = true;
+    let created: Channel | undefined;
+    try {
+      const issuedId = await issueChannelId(roomId);
+      const extraTaken = new Set<string>();
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const existing = [
+          ...channelsStore.activeChannels(roomId),
+          ...[...extraTaken].map((name) => ({ name })),
+        ];
+        const candidateName = nextChannelName(existing, baseLabel);
+        try {
+          created = await channelsStore.create(roomId, {
+            name: candidateName,
+            description: "",
+            channelId: issuedId,
+            useWorktree: false,
+          });
+          break;
+        } catch (caught) {
+          if (caught instanceof ApiClientError && caught.code === "channel_name_conflict") {
+            extraTaken.add(candidateName);
+            continue;
+          }
+          throw caught;
+        }
+      }
+      if (!created) {
+        throw new ApiClientError("Channel name conflict.", "http_error", {
+          status: 409,
+          code: "channel_name_conflict",
+        });
+      }
+    } catch (caught) {
+      if (currentRoomId.value === roomId) {
+        toasts.error(describeApiError(caught, "errors.channelCreate"));
+      }
+      return;
+    } finally {
+      creatingChannel.value = false;
+    }
+    if (currentRoomId.value !== roomId) {
+      return;
+    }
+    options.onChannelCreated?.(created.id);
+    inlineRenamingChannelId.value = created.id;
+    await dataSync.selectChannel(created.id);
+  }
+
+  async function commitInlineRename(payload: InlineChannelRenameCommit): Promise<void> {
+    const { channel, source } = payload;
+    const roomId = channel.roomId || currentRoomId.value;
+    const trimmed = payload.name.trim();
+    if (!roomId || channel.isDefault || pendingInlineRenames.has(channel.id)) {
+      return;
+    }
+    const latest = channelsStore.channel(roomId, channel.id) ?? channel;
+    if (!trimmed || trimmed === latest.name.trim()) {
+      cancelInlineRename(channel.id);
+      return;
+    }
+    pendingInlineRenames.add(channel.id);
+    inlineRenameSavingChannelId.value = channel.id;
+    try {
+      await channelsStore.update(roomId, channel.id, {
+        name: trimmed,
+        description: latest.description,
+      });
+      cancelInlineRename(channel.id);
+    } catch (caught) {
+      toasts.error(describeApiError(caught, "errors.save"));
+      if (source === "blur") {
+        cancelInlineRename(channel.id);
+      }
+    } finally {
+      pendingInlineRenames.delete(channel.id);
+      if (inlineRenameSavingChannelId.value === channel.id) {
+        inlineRenameSavingChannelId.value = undefined;
+      }
+    }
   }
 
   function closeChannelCreate(): void {
@@ -139,6 +259,7 @@ export function useChannelMutations(options: ChannelMutationsOptions) {
     if (channel.isDefault) {
       return;
     }
+    cancelInlineRename();
     setupError.value = null;
     editingChannel.value = channel;
   }
@@ -247,6 +368,9 @@ export function useChannelMutations(options: ChannelMutationsOptions) {
 
   return {
     channelCreateOpen,
+    creatingChannel,
+    inlineRenamingChannelId,
+    inlineRenameSaving,
     restoreTarget,
     editingChannel,
     clearTarget,
@@ -259,6 +383,9 @@ export function useChannelMutations(options: ChannelMutationsOptions) {
     openArchive,
     closeArchive,
     openChannelCreate,
+    quickCreateChannel,
+    commitInlineRename,
+    cancelInlineRename,
     closeChannelCreate,
     closeChannelEdit,
     openRestore,

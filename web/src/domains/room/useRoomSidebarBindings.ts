@@ -68,6 +68,9 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
     archivedChannels: options.archivedChannels.value,
     archivedTotal: options.archivedTotal.value,
     channelId: options.currentChannelId.value,
+    creating: mutations.creatingChannel.value,
+    inlineRenamingChannelId: mutations.inlineRenamingChannelId.value,
+    inlineRenameSaving: mutations.inlineRenameSaving.value,
     disabled:
       mutations.saving.value ||
       options.sending.value ||
@@ -113,7 +116,9 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
       delete: wrapBefore(closeNavigation, (node: Channel) =>
         mutations.openDelete({ kind: "channel", node }),
       ),
-      create: wrapBefore(closeNavigation, mutations.openChannelCreate),
+      create: () => void mutations.quickCreateChannel(),
+      commitInlineRename: mutations.commitInlineRename,
+      cancelInlineRename: mutations.cancelInlineRename,
       select: (channelId: string) => {
         if (closeNavigation) {
           void options.selectChannelDesktop(channelId);

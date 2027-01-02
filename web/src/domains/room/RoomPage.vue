@@ -138,10 +138,11 @@
             class="icon-button"
             :aria-label="t(isDirectCurrentRoom ? 'direct.newChat' : 'channel.create')"
             :title="t(isDirectCurrentRoom ? 'direct.newChat' : 'channel.create')"
-            :disabled="channelBarProps.disabled"
-            @click="mutations.openChannelCreate()"
+            :disabled="channelBarProps.disabled || mutations.creatingChannel.value"
+            @click="mutations.quickCreateChannel()"
           >
-            <AppIcon name="plus" />
+            <AppSpinner v-if="mutations.creatingChannel.value" />
+            <AppIcon v-else name="plus" />
           </button>
         </header>
         <aside
@@ -724,6 +725,7 @@
 
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
+  import AppSpinner from "@/components/AppSpinner.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import ImageLightbox from "@/components/ImageLightbox.vue";
   import type { LightboxImage } from "@/components/imageLightboxState";
@@ -1386,6 +1388,7 @@
     selectMessage: (messageId) => interactions.selectMessage(messageId),
     onBeforeOpenRoom: () => {
       mutations.closeChannelCreate();
+      mutations.cancelInlineRename();
       mutations.clearRoomDeleteState();
       messageDelete.reset();
     },
@@ -1438,6 +1441,17 @@
     closeActivityForMember: (memberId) => {
       if (currentRoomId.value && currentChannelId.value) {
         memberActivityStore.closeForMember(currentRoomId.value, currentChannelId.value, memberId);
+      }
+    },
+    defaultNewChannelName: () =>
+      t(isDirectCurrentRoom.value ? "assistant.newChatName" : "channel.newChannelName"),
+    onChannelCreated: () => {
+      if (
+        !mobile.value &&
+        currentRoomId.value &&
+        desktopWorkspaceActivatedRoomId.value === currentRoomId.value
+      ) {
+        void workspaceStore.loadRoots(true);
       }
     },
   });

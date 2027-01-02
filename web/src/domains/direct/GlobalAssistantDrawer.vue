@@ -923,10 +923,15 @@
     background: transparent;
     color: hsl(var(--muted-foreground));
     cursor: pointer;
+    transition: color 120ms ease;
   }
   .assistant-context-dismiss:hover {
-    background: hsl(var(--foreground) / 0.08);
+    background: transparent;
     color: hsl(var(--foreground));
+  }
+  .assistant-context-dismiss:focus-visible {
+    outline: 1px solid hsl(var(--muted-foreground) / 0.7);
+    outline-offset: -1px;
   }
   .assistant-context-dismiss :deep(svg) {
     width: 12px;

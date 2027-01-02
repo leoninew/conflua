@@ -675,4 +675,77 @@ describe("ChannelBar archived channel menu", () => {
     expect(defaultUnreadItems[0]?.label).toBe("查看详情");
     expect(defaultUnreadItems[1]?.label).toBe("标记已读");
   });
+
+  it("renders inline rename input for the target custom channel while suppressing its menu/context menu and keeping other channels editable", async () => {
+    const i18n = createAppI18n("zh-CN");
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const defaultChannel = makeChannel({ id: "ch-default", name: "默认", isDefault: true });
+    const existingChannel = makeChannel({ id: "ch-existing", name: "研发讨论" });
+    const newlyCreatedChannel = makeChannel({ id: "ch-new", name: "新频道 1", description: "" });
+    useChannelsStore().byRoom[roomCacheKey("room-1", "channels")] = [
+      defaultChannel,
+      existingChannel,
+      newlyCreatedChannel,
+    ];
+    const customChannels = ref<Channel[]>([existingChannel, newlyCreatedChannel]);
+    const onEdit = vi.fn();
+
+    const app = createSSRApp({
+      setup() {
+        return () =>
+          h(ChannelBar, {
+            roomId: "room-1",
+            defaultChannel,
+            channels: customChannels.value,
+            "onUpdate:channels": (next: Channel[]) => {
+              customChannels.value = next;
+            },
+            archivedChannels: [],
+            channelId: newlyCreatedChannel.id,
+            inlineRenamingChannelId: newlyCreatedChannel.id,
+            inlineRenameSaving: false,
+            disabled: false,
+            onEdit,
+          });
+      },
+    });
+    app.use(pinia);
+    app.use(i18n);
+
+    const html = await renderToString(app);
+
+    // Inline rename input renders with initial channel name, maxlength=40, and accessible label
+    expect(html).toContain('data-testid="channel-inline-rename-input"');
+    expect(html).toContain('value="新频道 1"');
+    expect(html).toContain('maxlength="40"');
+    expect(html).toContain('aria-label="频道名称"');
+
+    // Renaming channel suppresses its action menu and right-click context menu
+    const newChannelMenuLabel = i18n.global.t("channel.manage", { name: newlyCreatedChannel.name });
+    expect(capturedItems.filter((item) => item.channelLabel === newChannelMenuLabel)).toHaveLength(
+      0,
+    );
+    const renamingTreeItem = capturedTreeItems.find(
+      (item) => item.id === `channel:${newlyCreatedChannel.id}`,
+    );
+    const prevent = vi.fn();
+    renamingTreeItem?.onContextmenu?.({
+      clientX: 100,
+      clientY: 120,
+      currentTarget: null,
+      preventDefault: prevent,
+      stopPropagation: vi.fn(),
+    } as unknown as MouseEvent);
+    expect(isContextMenuOpen()).toBe(false);
+    expect(prevent).not.toHaveBeenCalled();
+
+    // Existing custom channels keep their normal edit menu item intact
+    const existingMenuLabel = i18n.global.t("channel.manage", { name: existingChannel.name });
+    const existingItems = capturedItems.filter((item) => item.channelLabel === existingMenuLabel);
+    const editItem = existingItems.find((item) => item.label === i18n.global.t("common.edit"));
+    expect(editItem).toBeDefined();
+    editItem?.onSelect?.();
+    expect(onEdit).toHaveBeenCalledWith(existingChannel);
+  });
 });

@@ -800,8 +800,19 @@
     pointer-events: none;
     transition:
       opacity 120ms ease,
-      background-color 120ms ease,
       color 120ms ease;
+  }
+  .project-tab-more:is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
+    background: transparent;
+    color: hsl(var(--foreground));
+  }
+  .project-tab-item.is-current .project-tab-more {
+    color: hsl(var(--primary) / 0.72);
+  }
+  .project-tab-item.is-current
+    .project-tab-more:is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
+    background: transparent;
+    color: hsl(var(--primary));
   }
   .project-tab-more :deep(svg) {
     width: 13px;

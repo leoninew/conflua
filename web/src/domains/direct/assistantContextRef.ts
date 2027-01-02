@@ -1,3 +1,4 @@
+import { nextChannelName } from "@/domains/channel/channelName";
 import { isWorkspaceRouteName } from "@/domains/remote/workspaceReturn";
 import { isDirectRoom } from "@/domains/room/projectDisplay";
 import { firstRouteParam } from "@/services/appShellLogic";
@@ -86,14 +87,5 @@ export function nextAssistantChatName(
   existingChannels: readonly Pick<Channel, "name">[],
   baseLabel: string,
 ): string {
-  const taken = new Set(existingChannels.map((channel) => channel.name.trim().toLowerCase()));
-  let index = 1;
-  while (index < 1000) {
-    const candidate = `${baseLabel} ${index}`;
-    if (!taken.has(candidate.toLowerCase())) {
-      return candidate;
-    }
-    index += 1;
-  }
-  return `${baseLabel} ${Date.now()}`;
+  return nextChannelName(existingChannels, baseLabel);
 }

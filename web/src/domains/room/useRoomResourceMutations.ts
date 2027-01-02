@@ -40,6 +40,8 @@ export type RoomResourceMutationsOptions = {
   selectMember: (memberId: string) => Promise<void>;
   selectGroup: (group: MemberGroup | null) => Promise<void>;
   closeActivityForMember: (memberId: string) => void;
+  defaultNewChannelName?: () => string;
+  onChannelCreated?: (channelId: string) => void;
 };
 
 export function useRoomResourceMutations(options: RoomResourceMutationsOptions) {
@@ -133,6 +135,8 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
     resetSearch: options.resetSearch,
     cancelReply: options.cancelReply,
     saveSetup,
+    defaultNewChannelName: options.defaultNewChannelName,
+    onChannelCreated: options.onChannelCreated,
   });
 
   const groupMutations = useMemberGroupMutations({
@@ -187,6 +191,7 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
     onBeforeOpenDelete: () => {
       memberMutations.setupMode.value = undefined;
       memberMutations.editingMember.value = undefined;
+      channelMutations.cancelInlineRename();
     },
     onCloseGroupDialog: () => {
       groupMutations.groupDialogOpen.value = false;
@@ -207,6 +212,9 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
     memberMutations.setupMode.value = undefined;
     memberMutations.editingMember.value = undefined;
     channelMutations.editingChannel.value = undefined;
+    if (channelMutations.inlineRenamingChannelId.value !== currentChannelId.value) {
+      channelMutations.cancelInlineRename();
+    }
     if (!resourceDelete.channelDeletionPartial.value) {
       resourceDelete.deleteTarget.value = undefined;
     }
@@ -223,6 +231,9 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
     memberMutations.editingMember.value = undefined;
     memberMutations.setupMode.value = undefined;
     groupMutations.groupDialogOpen.value = false;
+    if (channelMutations.inlineRenamingChannelId.value === currentChannelId.value) {
+      channelMutations.cancelInlineRename();
+    }
     if (channelMutations.clearTarget.value?.id === currentChannelId.value) {
       channelMutations.clearTarget.value = undefined;
     }
@@ -233,6 +244,9 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
 
   return {
     channelCreateOpen: channelMutations.channelCreateOpen,
+    creatingChannel: channelMutations.creatingChannel,
+    inlineRenamingChannelId: channelMutations.inlineRenamingChannelId,
+    inlineRenameSaving: channelMutations.inlineRenameSaving,
     restoreTarget: channelMutations.restoreTarget,
     setupMode: memberMutations.setupMode,
     editingMember: memberMutations.editingMember,
@@ -271,6 +285,9 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
     clearRoomDeleteState,
     closeArchivedDialogs,
     openChannelCreate: channelMutations.openChannelCreate,
+    quickCreateChannel: channelMutations.quickCreateChannel,
+    commitInlineRename: channelMutations.commitInlineRename,
+    cancelInlineRename: channelMutations.cancelInlineRename,
     closeChannelCreate: channelMutations.closeChannelCreate,
     closeChannelEdit: channelMutations.closeChannelEdit,
     openRestore: channelMutations.openRestore,

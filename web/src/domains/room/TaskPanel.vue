@@ -835,6 +835,18 @@
     flex: none;
     width: 24px;
     height: 28px;
+    transition: color 120ms ease;
+  }
+  .task-row .icon-button:is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
+    background: transparent;
+    color: hsl(var(--foreground));
+  }
+  .task-row.is-active .icon-button {
+    color: hsl(var(--primary) / 0.72);
+  }
+  .task-row.is-active .icon-button:is(:hover, :focus-visible, [data-state="open"]):not(:disabled) {
+    background: transparent;
+    color: hsl(var(--primary));
   }
   .task-chevron[aria-expanded="true"] svg {
     transform: rotate(90deg);

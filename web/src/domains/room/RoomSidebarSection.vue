@@ -10,10 +10,11 @@
           class="icon-button"
           :aria-label="actionLabel"
           :title="actionLabel"
-          :disabled="busy"
+          :disabled="busy || creating"
           @click="$emit('create')"
         >
-          <AppIcon name="plus" />
+          <AppSpinner v-if="creating" />
+          <AppIcon v-else name="plus" />
         </button>
       </div>
     </header>
@@ -23,11 +24,13 @@
 
 <script setup lang="ts">
   import AppIcon from "@/components/AppIcon.vue";
+  import AppSpinner from "@/components/AppSpinner.vue";
 
   defineProps<{
     title: string;
     actionLabel?: string;
     busy: boolean;
+    creating?: boolean;
   }>();
   defineEmits<{ create: [] }>();
 </script>

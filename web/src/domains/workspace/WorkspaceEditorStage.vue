@@ -873,11 +873,17 @@
     border-radius: var(--radius-xs);
     background: transparent;
     color: hsl(var(--muted-foreground));
+    transition: color 120ms ease;
   }
 
   .ws-tab-close:hover {
-    background: hsl(var(--muted));
+    background: transparent;
     color: hsl(var(--foreground));
+  }
+
+  .ws-tab-close:focus-visible {
+    outline: 1px solid hsl(var(--muted-foreground) / 0.7);
+    outline-offset: -1px;
   }
 
   .ws-sub-bar {

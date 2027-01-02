@@ -533,6 +533,7 @@ export default {
     archiving: "Archiving...",
     default: "Default",
     create: "New channel",
+    newChannelName: "New channel",
     edit: "Edit channel",
     save: "Save channel",
     name: "Channel name",
