@@ -389,14 +389,40 @@ describe("P2-T4 Git Graph context menu, branch dialog, and conflict banner", () 
     try {
       const FakeElement = class FakeElement {};
       vi.stubGlobal("Element", FakeElement);
-      // 1. Context menu target ignores non-row clicks and excludes HEAD local branch
+      // 1. Context menu target ignores non-row clicks, preserves desktop guard, and excludes HEAD local branch
       const stopSpy = vi.fn();
+      const preventSpy = vi.fn();
       const nonRowTarget = Object.assign(new FakeElement(), { closest: () => null });
       exposed!.onTableContextMenuCapture({
         target: nonRowTarget,
+        defaultPrevented: false,
+        shiftKey: false,
+        preventDefault: preventSpy,
         stopPropagation: stopSpy,
       } as unknown as MouseEvent);
       expect(stopSpy).toHaveBeenCalledTimes(1);
+      expect(preventSpy).not.toHaveBeenCalled();
+
+      // In desktop shell (non-dev), non-row right click must still prevent native WebView menu.
+      vi.stubGlobal("window", {
+        __confluaDesktopShell: { kind: "tauri", apiVersion: 2 },
+        matchMedia: () => ({ matches: false }),
+        getSelection: () => null,
+      });
+      const desktopStopSpy = vi.fn();
+      const desktopPreventSpy = vi.fn();
+      exposed!.onTableContextMenuCapture({
+        target: nonRowTarget,
+        defaultPrevented: false,
+        shiftKey: false,
+        preventDefault: desktopPreventSpy,
+        stopPropagation: desktopStopSpy,
+      } as unknown as MouseEvent);
+      expect(desktopStopSpy).toHaveBeenCalledTimes(1);
+      if (!import.meta.env.DEV) {
+        expect(desktopPreventSpy).toHaveBeenCalledTimes(1);
+      }
+      vi.stubGlobal("window", undefined);
 
       const rowTarget = Object.assign(new FakeElement(), {
         closest: (selector: string) =>

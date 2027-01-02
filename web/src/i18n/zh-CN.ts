@@ -1870,7 +1870,7 @@ export default {
       emptyRepoHint: "当前仓库尚未产生任何提交。",
       emptySearchTitle: "未找到匹配的提交",
       commitCount: "{count} 条提交",
-      tabCommitDiff: "{name} @ {sha}",
+      tabCommitDiff: "{name} {'@'} {sha}",
       diffParentLabel: "父提交 ({sha})",
       diffRootEmptyLabel: "空（根提交）",
       diffCommitLabel: "提交 ({sha})",

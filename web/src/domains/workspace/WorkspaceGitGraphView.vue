@@ -436,6 +436,7 @@
             class="room-switcher-menu ws-gg-context-menu"
             :collision-padding="12"
             data-testid="ws-gg-context-menu"
+            @contextmenu.prevent.stop
           >
             <template v-for="branch in contextLocalBranches" :key="branch.fullName">
               <ContextMenuLabel class="ws-gg-menu-label">
@@ -690,6 +691,7 @@
   import { computed, getCurrentScope, nextTick, onScopeDispose, ref, watch } from "vue";
 
   import { ApiClientError } from "@/services/api";
+  import { shouldAllowNativeContextMenu } from "@/services/desktopContextMenuGuard";
   import {
     postWorkspaceGitAbort,
     postWorkspaceGitCherryPick,
@@ -1381,6 +1383,9 @@
     const rowEl = el?.closest<HTMLElement>("[data-commit-sha]");
     if (!rowEl) {
       contextTarget.value = null;
+      if (!shouldAllowNativeContextMenu(event)) {
+        event.preventDefault?.();
+      }
       event.stopPropagation();
       return;
     }
@@ -1388,6 +1393,9 @@
     const commit = gitGraph.commits.value.find((item) => item.sha === sha);
     if (!commit) {
       contextTarget.value = null;
+      if (!shouldAllowNativeContextMenu(event)) {
+        event.preventDefault?.();
+      }
       event.stopPropagation();
       return;
     }
@@ -2161,7 +2169,7 @@
   }
 
   .ws-gg-th-commit {
-    width: 96px;
+    width: 116px;
   }
 
   .ws-gg-row {
@@ -2274,6 +2282,10 @@
 
   .ws-gg-cell-date {
     font-variant-numeric: tabular-nums;
+  }
+
+  .ws-gg-cell-commit {
+    text-overflow: clip;
   }
 
   .ws-gg-sha-btn {

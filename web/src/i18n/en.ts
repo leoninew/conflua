@@ -1992,7 +1992,7 @@ export default {
       emptyRepoHint: "This repository does not have any commits yet.",
       emptySearchTitle: "No matching commits",
       commitCount: "{count} commits",
-      tabCommitDiff: "{name} @ {sha}",
+      tabCommitDiff: "{name} {'@'} {sha}",
       diffParentLabel: "Parent ({sha})",
       diffRootEmptyLabel: "Empty (Root commit)",
       diffCommitLabel: "Commit ({sha})",
