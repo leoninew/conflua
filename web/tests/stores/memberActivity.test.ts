@@ -164,6 +164,106 @@ describe("useMemberActivityStore", () => {
     expect(store.isOpen).toBe(false);
   });
 
+  it("toggles drawer open for a member, closes on repeat toggle for same member, and switches seamlessly to another member", () => {
+    const store = useMemberActivityStore();
+    store.setActiveScope({ roomId: "room-a", channelId: "ch-a1" });
+
+    const targetA = {
+      roomId: "room-a",
+      roomName: "Project A",
+      channelId: "ch-a1",
+      channelName: "general",
+      isDefaultChannel: true,
+      member: makeMember({ id: "agent-1", name: "Dev" }),
+    };
+    const targetB = {
+      roomId: "room-a",
+      roomName: "Project A",
+      channelId: "ch-a1",
+      channelName: "general",
+      isDefaultChannel: true,
+      member: makeMember({ id: "agent-2", name: "QA", sessionId: "sess-2" }),
+    };
+
+    expect(store.toggle(targetA)).toBe(true);
+    expect(store.isOpen).toBe(true);
+    expect(store.target?.member.id).toBe("agent-1");
+
+    expect(store.toggle(targetA)).toBe(false);
+    expect(store.isOpen).toBe(false);
+    expect(store.target).toBeNull();
+
+    expect(store.toggle(targetA)).toBe(true);
+    expect(store.target?.member.id).toBe("agent-1");
+
+    expect(store.toggle(targetB)).toBe(true);
+    expect(store.isOpen).toBe(true);
+    expect(store.target?.member.id).toBe("agent-2");
+  });
+
+  it("tracks live session progress case-insensitively and clears on completion or reset", () => {
+    const store = useMemberActivityStore();
+
+    store.applyLiveProgress({
+      type: "member_activity_progress",
+      channelId: "ch-a1",
+      sessionId: "Sess-ABC",
+      turnId: "turn-1",
+      stepCount: 0,
+      startedAt: "2027-01-02T10:00:00.000Z",
+      isRunning: true,
+    });
+    expect(store.getLiveProgress("sess-abc")).toEqual({
+      channelId: "ch-a1",
+      sessionId: "Sess-ABC",
+      turnId: "turn-1",
+      stepCount: 0,
+      startedAt: "2027-01-02T10:00:00.000Z",
+      isRunning: true,
+    });
+
+    // Preserves startedAt when a subsequent frame for the same turn omits startedAt
+    store.applyLiveProgress({
+      type: "member_activity_progress",
+      channelId: "ch-a1",
+      sessionId: "sess-abc",
+      turnId: "turn-1",
+      stepCount: 3,
+      startedAt: null,
+      isRunning: true,
+    });
+    expect(store.getLiveProgress("SESS-ABC")).toMatchObject({
+      stepCount: 3,
+      startedAt: "2027-01-02T10:00:00.000Z",
+      isRunning: true,
+    });
+
+    // Clears entry when isRunning becomes false
+    store.applyLiveProgress({
+      type: "member_activity_progress",
+      channelId: "ch-a1",
+      sessionId: "sess-abc",
+      turnId: "turn-1",
+      stepCount: 3,
+      startedAt: null,
+      isRunning: false,
+    });
+    expect(store.getLiveProgress("sess-abc")).toBeUndefined();
+
+    // Clears all progress entries on store reset
+    store.applyLiveProgress({
+      type: "member_activity_progress",
+      channelId: "ch-a1",
+      sessionId: "sess-xyz",
+      turnId: "turn-2",
+      stepCount: 2,
+      startedAt: "2027-01-02T10:01:00.000Z",
+      isRunning: true,
+    });
+    store.reset();
+    expect(store.liveProgressBySession).toEqual({});
+  });
+
   it("interrupts the bound room/channel/member and updates the remembered project target across switches", async () => {
     const store = useMemberActivityStore();
     const toasts = useToastsStore();

@@ -515,4 +515,30 @@ describe("roomEvents remote mode & revocation", () => {
     expect(fetchRoomEvents).toHaveBeenCalledWith("room-1", 7, expect.any(AbortSignal), "ch-direct");
     stop();
   });
+
+  it("routes member_activity_progress frames to onMemberActivityProgress without corrupting event cursor", async () => {
+    const apply = vi.fn().mockResolvedValue(undefined);
+    const onProgress = vi.fn();
+
+    const stop = subscribeRoomEvents("room-1", 10, apply, undefined, "ch-1", undefined, onProgress);
+    const socket = FakeWebSocket.instances[0]!;
+    socket.onopen?.();
+
+    const progressFrame = {
+      type: "member_activity_progress",
+      channelId: "ch-1",
+      sessionId: "sess-1",
+      turnId: "turn-9",
+      stepCount: 2,
+      startedAt: "2027-01-02T10:00:00Z",
+      isRunning: true,
+    };
+    socket.onmessage?.(new MessageEvent("message", { data: JSON.stringify(progressFrame) }));
+    await Promise.resolve();
+
+    expect(apply).not.toHaveBeenCalled();
+    expect(onProgress).toHaveBeenCalledTimes(1);
+    expect(onProgress).toHaveBeenCalledWith(progressFrame);
+    stop();
+  });
 });

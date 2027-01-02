@@ -71,9 +71,10 @@
                 type="button"
                 class="message-activity-chip is-drawer-trigger"
                 data-testid="message-steps-open-activity"
+                :aria-expanded="isActivityOpen"
                 :title="t('direct.openActivity')"
                 :aria-label="t('direct.openActivity')"
-                @click.stop="handleOpenAuthorActivity"
+                @click.stop="handleToggleAuthorActivity"
               >
                 <AppIcon name="brain" class="message-activity-chip-icon" />
                 <span class="message-activity-chip-count">
@@ -110,9 +111,6 @@
             <span v-else-if="sourceChannel" class="message-source-channel">
               {{ t("timeline.fromChannel", { name: sourceChannel.label }) }}
             </span>
-            <span v-if="directMode && message.directMeta?.model" class="message-direct-model">
-              · {{ message.directMeta.model }}
-            </span>
             <button
               v-if="directMode && hasSteps"
               type="button"
@@ -140,32 +138,61 @@
               :aria-label="t('timeline.mentions')"
             >
               <AppIcon name="arrow" class="message-route-arrow" />
-              <MemberActionMenuButton
+              <span
                 v-for="recipient in recipients"
                 :key="recipient.id"
-                class="mention-chip"
-                :member="recipient.member"
-                :action-member="recipient.actionMember"
-                :session-name="recipient.sessionName"
-                :runtime="recipient.runtime"
-                appearance="text"
-                :show-external-badge="false"
-                :readonly="readonly"
-                :busy="busy"
-                :interrupting-member-ids="interruptingMemberIds"
-                :resuming-member-ids="resumingMemberIds"
-                :closing-session-member-ids="closingSessionMemberIds"
-                @message-member="emit('messageMember', $event)"
-                @filter-member-messages="emit('filterMemberMessages', $event)"
-                @view-member-details="emit('viewMemberDetails', $event)"
-                @open-activity="emit('openActivity', $event)"
-                @interrupt-member="emit('interruptMember', $event)"
-                @resume-member="emit('resumeMember', $event)"
-                @toggle-hosting-mode="emit('toggleHostingMode', $event)"
-                @edit-member="emit('editMember', $event)"
-                @close-member-session="emit('closeMemberSession', $event)"
-                @delete-member="emit('deleteMember', $event)"
-              />
+                class="message-recipient-entry"
+              >
+                <MemberActionMenuButton
+                  class="mention-chip"
+                  :member="recipient.member"
+                  :action-member="recipient.actionMember"
+                  :session-name="recipient.sessionName"
+                  :runtime="recipient.runtime"
+                  appearance="text"
+                  :show-external-badge="false"
+                  :readonly="readonly"
+                  :busy="busy"
+                  :interrupting-member-ids="interruptingMemberIds"
+                  :resuming-member-ids="resumingMemberIds"
+                  :closing-session-member-ids="closingSessionMemberIds"
+                  @message-member="emit('messageMember', $event)"
+                  @filter-member-messages="emit('filterMemberMessages', $event)"
+                  @view-member-details="emit('viewMemberDetails', $event)"
+                  @open-activity="emit('openActivity', $event)"
+                  @interrupt-member="emit('interruptMember', $event)"
+                  @resume-member="emit('resumeMember', $event)"
+                  @toggle-hosting-mode="emit('toggleHostingMode', $event)"
+                  @edit-member="emit('editMember', $event)"
+                  @close-member-session="emit('closeMemberSession', $event)"
+                  @delete-member="emit('deleteMember', $event)"
+                />
+                <button
+                  v-if="recipient.liveActivity && recipient.actionMember"
+                  type="button"
+                  class="message-activity-chip is-streaming is-drawer-trigger"
+                  :data-testid="`recipient-live-activity-${recipient.id}`"
+                  :aria-expanded="Boolean(recipient.isActivityOpen)"
+                  :title="t('direct.openActivity')"
+                  :aria-label="t('direct.openActivity')"
+                  @click.stop="emit('toggleActivity', recipient.actionMember)"
+                >
+                  <AppSpinner class="message-activity-chip-spinner" />
+                  <span class="message-activity-chip-count">
+                    {{
+                      recipient.liveActivity.stepCount > 0
+                        ? t("direct.stepsSummary", { count: recipient.liveActivity.stepCount })
+                        : t("direct.thinking")
+                    }}
+                  </span>
+                  <span
+                    v-if="recipientElapsedLabel(recipient.liveActivity.startedAt)"
+                    class="message-activity-chip-duration"
+                  >
+                    · {{ recipientElapsedLabel(recipient.liveActivity.startedAt) }}
+                  </span>
+                </button>
+              </span>
             </div>
           </div>
           <div class="message-heading-meta">
@@ -352,15 +379,17 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, ref, watch } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import AppSpinner from "@/components/AppSpinner.vue";
   import { formatDirectSwitchNotice } from "@/domains/direct/directModelSelection";
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
   import MemberActionMenuButton from "@/domains/room/MemberActionMenuButton.vue";
   import type { deliveryStage } from "@/domains/room/deliveryStage";
   import { isExternalMember } from "@/domains/room/memberStatusHint";
+  import type { RecipientLiveActivity } from "@/domains/room/recipientLiveActivity";
   import InlineActivityPanel from "@/domains/room/terminal/InlineActivityPanel.vue";
   import { formatStepDuration } from "@/domains/room/terminal/directStepsToActivityItems";
   import { canOpenMemberActivity } from "@/services/memberTerminal";
@@ -375,6 +404,8 @@
     actionMember?: Member;
     sessionName?: string;
     runtime?: AgentRuntime;
+    liveActivity?: RecipientLiveActivity;
+    isActivityOpen?: boolean;
   };
 
   export type MessageRowSourceChannel = {
@@ -397,6 +428,7 @@
       showMinuteDivider: boolean;
       minuteLabel: string;
       isSelected: boolean;
+      isActivityOpen?: boolean;
       isSpeaking: boolean;
       isMenuOpen: boolean;
       isCollapsed: boolean;
@@ -432,6 +464,7 @@
       authorRuntime: undefined,
       sourceChannel: undefined,
       status: undefined,
+      isActivityOpen: false,
       showDetailsAction: true,
       showDeleteAction: true,
     },
@@ -455,6 +488,7 @@
     filterMemberMessages: [member: Member];
     viewMemberDetails: [member: Member];
     openActivity: [member: Member];
+    toggleActivity: [member: Member];
     interruptMember: [member: Member];
     resumeMember: [member: Member];
     toggleHostingMode: [member: Member];
@@ -467,13 +501,64 @@
   const { t } = useI18n();
   const moreMenuMounted = ref(false);
   const activityExpanded = ref(false);
+  const nowMs = ref(Date.now());
+  const mounted = ref(false);
   let skipCloseAutoFocus = false;
+  let recipientElapsedTimer: ReturnType<typeof setInterval> | undefined;
 
   const messageSteps = computed(() => props.message.directMeta?.steps ?? []);
   const hasSteps = computed(() => messageSteps.value.length > 0);
   const formattedDuration = computed(() =>
     formatStepDuration(props.message.directMeta?.durationMs),
   );
+  const hasLiveRecipient = computed(
+    () =>
+      !props.directMode && props.recipients.some((recipient) => Boolean(recipient.liveActivity)),
+  );
+
+  function stopRecipientElapsedTimer(): void {
+    if (recipientElapsedTimer !== undefined) {
+      clearInterval(recipientElapsedTimer);
+      recipientElapsedTimer = undefined;
+    }
+  }
+
+  function syncRecipientElapsedTimer(): void {
+    stopRecipientElapsedTimer();
+    if (!mounted.value || !hasLiveRecipient.value) {
+      return;
+    }
+    nowMs.value = Date.now();
+    recipientElapsedTimer = setInterval(() => {
+      nowMs.value = Date.now();
+    }, 1000);
+  }
+
+  function recipientElapsedLabel(startedAt: string): string {
+    const startedMs = Date.parse(startedAt);
+    if (!Number.isFinite(startedMs)) {
+      return "";
+    }
+    const seconds = Math.floor((nowMs.value - startedMs) / 1000);
+    if (seconds <= 0) {
+      return "";
+    }
+    return `${seconds}s`;
+  }
+
+  onMounted(() => {
+    mounted.value = true;
+    syncRecipientElapsedTimer();
+  });
+
+  onBeforeUnmount(() => {
+    mounted.value = false;
+    stopRecipientElapsedTimer();
+  });
+
+  watch(hasLiveRecipient, () => {
+    syncRecipientElapsedTimer();
+  });
 
   watch(
     () => props.message.id,
@@ -492,9 +577,9 @@
       ),
   );
 
-  function handleOpenAuthorActivity(): void {
+  function handleToggleAuthorActivity(): void {
     if (props.authorActionMember) {
-      emit("openActivity", props.authorActionMember);
+      emit("toggleActivity", props.authorActionMember);
     }
   }
 
@@ -534,11 +619,6 @@
 </script>
 
 <style>
-  .message-direct-model {
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-  }
   .direct-system-notice {
     display: flex;
     align-items: center;

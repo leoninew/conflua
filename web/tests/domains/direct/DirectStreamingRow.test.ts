@@ -62,7 +62,7 @@ const awaitingFirstTokenTurn: DirectActiveTurnSnapshot = {
 };
 
 describe("DirectStreamingRow", () => {
-  it("renders left-top header steps chip next to model and collapses inline activity panel once content arrives", async () => {
+  it("renders left-top header steps chip next to runtime name and collapses inline activity panel once content arrives", async () => {
     const app = createSSRApp({
       render: () =>
         h(DirectStreamingRow, {
@@ -75,7 +75,7 @@ describe("DirectStreamingRow", () => {
 
     expect(html).toContain('data-testid="direct-streaming-row"');
     expect(html).toContain("Claude Code");
-    expect(html).toContain("claude-sonnet-4-6");
+    expect(html).not.toContain("claude-sonnet-4-6");
     expect(html).toContain("<strong>task</strong>");
     expect(html).not.toContain("direct-streaming-status");
     expect(html).not.toContain('data-testid="direct-streaming-thinking"');
@@ -84,11 +84,11 @@ describe("DirectStreamingRow", () => {
     expect(html).toContain('aria-label="生成中… · 停止生成"');
     expect(html).toContain('title="生成中… · 停止生成"');
 
-    const modelIndex = html.indexOf("direct-streaming-model");
+    const runtimeIndex = html.indexOf("direct-streaming-runtime-name");
     const toggleIndex = html.indexOf('data-testid="direct-steps-toggle"');
     const metaIndex = html.indexOf("direct-streaming-meta");
-    expect(modelIndex).toBeGreaterThan(-1);
-    expect(toggleIndex).toBeGreaterThan(modelIndex);
+    expect(runtimeIndex).toBeGreaterThan(-1);
+    expect(toggleIndex).toBeGreaterThan(runtimeIndex);
     expect(toggleIndex).toBeLessThan(metaIndex);
 
     const stopButtonMatch = html.match(
@@ -129,17 +129,19 @@ describe("DirectStreamingRow", () => {
     expect(stoppingButtonHtml).toContain("正在停止…");
   });
 
-  it("renders thinking chip next to model before first token and auto-expands InlineActivityPanel while thinking", async () => {
+  it("renders thinking chip next to runtime name before first token and auto-expands InlineActivityPanel while thinking", async () => {
     const waitingZhApp = createSSRApp({
       render: () => h(DirectStreamingRow, { activeTurn: awaitingFirstTokenTurn }),
     });
     waitingZhApp.use(createAppI18n("zh-CN"));
     const waitingZhHtml = await renderToString(waitingZhApp);
-    const waitingModelIndex = waitingZhHtml.indexOf("direct-streaming-model");
+    const waitingRuntimeIndex = waitingZhHtml.indexOf("direct-streaming-runtime-name");
     const waitingChipIndex = waitingZhHtml.indexOf('data-testid="direct-streaming-thinking"');
     const waitingMetaIndex = waitingZhHtml.indexOf("direct-streaming-meta");
-    expect(waitingChipIndex).toBeGreaterThan(waitingModelIndex);
+    expect(waitingRuntimeIndex).toBeGreaterThan(-1);
+    expect(waitingChipIndex).toBeGreaterThan(waitingRuntimeIndex);
     expect(waitingChipIndex).toBeLessThan(waitingMetaIndex);
+    expect(waitingZhHtml).not.toContain("claude-sonnet-4-6");
     expect(waitingZhHtml).toContain("正在思考…");
     expect(waitingZhHtml).not.toContain('data-testid="direct-steps-toggle"');
     expect(waitingZhHtml).not.toContain("direct-streaming-content");

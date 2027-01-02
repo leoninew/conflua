@@ -506,6 +506,12 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+.message-recipient-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
 .message-route-arrow {
   flex: none;
   width: 14px;

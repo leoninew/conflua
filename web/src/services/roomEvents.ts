@@ -14,6 +14,33 @@ import {
 
 export type SyncState = "connecting" | "connected" | "reconnecting";
 
+export type MemberActivityProgressEvent = {
+  type: "member_activity_progress";
+  channelId: string;
+  sessionId: string;
+  turnId: string;
+  stepCount: number;
+  startedAt?: string | null;
+  isRunning: boolean;
+};
+
+export function isMemberActivityProgressEvent(
+  value: unknown,
+): value is MemberActivityProgressEvent {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    candidate.type === "member_activity_progress" &&
+    typeof candidate.channelId === "string" &&
+    typeof candidate.sessionId === "string" &&
+    typeof candidate.turnId === "string" &&
+    typeof candidate.stepCount === "number" &&
+    typeof candidate.isRunning === "boolean"
+  );
+}
+
 const WS_OPEN = 1;
 const INITIAL_RECONNECT_DELAY_MS = 1000;
 const MAX_RECONNECT_DELAY_MS = 30000;
@@ -76,6 +103,7 @@ export function subscribeRoomEvents(
   status: ((state: SyncState) => void) | undefined,
   channelId: string,
   onDirectEvent?: (event: DirectStreamEvent) => void,
+  onMemberActivityProgress?: (event: MemberActivityProgressEvent) => void,
 ): () => void {
   const remoteTarget = captureRemoteTarget();
   let stopped = false;
@@ -412,6 +440,10 @@ export function subscribeRoomEvents(
         }
         if (isDirectStreamEvent(parsed)) {
           onDirectEvent?.(parsed);
+          return;
+        }
+        if (isMemberActivityProgressEvent(parsed)) {
+          onMemberActivityProgress?.(parsed);
           return;
         }
         pendingFrames.push(parsed);

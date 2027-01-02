@@ -6,6 +6,7 @@ use axum::Json;
 use conflua_domain::domain_error::DomainError;
 use conflua_domain::models::{Channel, MemberKind, WorkspaceKind};
 use conflua_domain::read_cursors::UpdateReadCursors;
+use conflua_runtimes::terminal::{MemberActivityProgress, TerminalHub};
 use conflua_storage::MessageFilter;
 use serde_json::{json, Value};
 
@@ -413,6 +414,46 @@ async fn run_channel_event_stream(
     .await;
 }
 
+async fn load_channel_agent_sessions(
+    state: &AppState,
+    room_id: &str,
+    channel_id: &str,
+) -> Result<std::collections::HashSet<String>, DomainError> {
+    let members = state
+        .storage
+        .list_members(room_id, channel_id, false)
+        .await?;
+    Ok(members
+        .into_iter()
+        .filter(|member| member.kind == MemberKind::Agent)
+        .filter_map(|member| member.session_id)
+        .map(|sid| sid.trim().to_ascii_lowercase())
+        .filter(|sid| !sid.is_empty())
+        .collect())
+}
+
+fn format_progress_frame(channel_id: &str, progress: &MemberActivityProgress) -> Option<String> {
+    serde_json::to_string(&json!({
+        "type": "member_activity_progress",
+        "channelId": channel_id,
+        "sessionId": progress.session_id,
+        "turnId": progress.turn_id,
+        "stepCount": progress.step_count,
+        "startedAt": progress.started_at,
+        "isRunning": progress.is_running,
+    }))
+    .ok()
+}
+
+async fn recv_progress(
+    rx: &mut Option<tokio::sync::broadcast::Receiver<MemberActivityProgress>>,
+) -> Result<MemberActivityProgress, tokio::sync::broadcast::error::RecvError> {
+    match rx.as_mut() {
+        Some(receiver) => receiver.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 pub(super) async fn run_channel_event_stream_with_keepalive(
     mut socket: WebSocket,
     state: AppState,
@@ -425,12 +466,43 @@ pub(super) async fn run_channel_event_stream_with_keepalive(
     // Subscribe BEFORE the initial query so events committed during the first fetch are never lost.
     let mut rx = state.storage.subscribe_channel_events();
     let mut direct_rx = state.direct_streams.subscribe();
+    let terminal_hub = state.runtime_adapter.terminal_hub();
+    let mut progress_rx = terminal_hub.as_ref().map(TerminalHub::subscribe_progress);
+    let mut channel_agent_sessions =
+        match load_channel_agent_sessions(&state, &room_id, &channel_id).await {
+            Ok(sessions) => sessions,
+            Err(err) => {
+                tracing::warn!(
+                    room = %room_id,
+                    channel = %channel_id,
+                    error = %err,
+                    "failed to load initial channel agent sessions for progress stream"
+                );
+                std::collections::HashSet::new()
+            }
+        };
     let is_sqlite = state.storage.is_sqlite();
     let mut need_query = true;
     let mut direct_rx_closed = false;
+    let mut hydrated_progress = false;
 
     loop {
         let has_more = if need_query {
+            if hydrated_progress {
+                match load_channel_agent_sessions(&state, &room_id, &channel_id).await {
+                    Ok(sessions) => {
+                        channel_agent_sessions = sessions;
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            room = %room_id,
+                            channel = %channel_id,
+                            error = %err,
+                            "failed to refresh channel agent sessions for progress stream"
+                        );
+                    }
+                }
+            }
             let (payload, next_event_id, has_more, resync_required) =
                 match fetch_channel_events_page(
                     &state,
@@ -498,6 +570,21 @@ pub(super) async fn run_channel_event_stream_with_keepalive(
             continue;
         }
 
+        if !hydrated_progress {
+            hydrated_progress = true;
+            if let Some(ref hub) = terminal_hub {
+                for sid in &channel_agent_sessions {
+                    if let Some(progress) = hub.snapshot_active_turn_progress(sid) {
+                        if let Some(text) = format_progress_frame(&channel_id, &progress) {
+                            if socket.send(WsMessage::Text(text.into())).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Fixed keepalive deadline ensures unrelated channel notifications or pings never starve keepalive.
         let deadline = tokio::time::Instant::now() + keepalive_interval;
         let sleep = tokio::time::sleep_until(deadline);
@@ -544,6 +631,24 @@ pub(super) async fn run_channel_event_stream_with_keepalive(
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                             direct_rx_closed = true;
+                        }
+                    }
+                }
+                recv_res = recv_progress(&mut progress_rx), if progress_rx.is_some() => {
+                    match recv_res {
+                        Ok(progress) => {
+                            let sid_lower = progress.session_id.trim().to_ascii_lowercase();
+                            if channel_agent_sessions.contains(&sid_lower) {
+                                if let Some(text) = format_progress_frame(&channel_id, &progress) {
+                                    if socket.send(WsMessage::Text(text.into())).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            progress_rx = None;
                         }
                     }
                 }

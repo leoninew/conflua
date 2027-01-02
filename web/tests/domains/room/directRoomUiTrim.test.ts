@@ -246,8 +246,7 @@ describe("direct room UI trimming and zero regression", () => {
     const directHtml = await renderToString(directApp);
     expect(directHtml).not.toContain("message-mentions");
     expect(directHtml).not.toContain("message-route-arrow");
-    expect(directHtml).toContain("message-direct-model");
-    expect(directHtml).toContain("claude-sonnet-4-6");
+    expect(directHtml).not.toContain("claude-sonnet-4-6");
 
     const noticeApp = createSSRApp({
       render: () =>
@@ -463,7 +462,11 @@ describe("direct room UI trimming and zero regression", () => {
     expect(withMessagesHtml).toContain('data-testid="direct-system-notice"');
     expect(withMessagesHtml).not.toContain("Stale Name");
     expect(withMessagesHtml).not.toContain("message-route-arrow");
-    expect(withMessagesHtml).toContain("message-direct-model");
+    const chatArticleMatch = withMessagesHtml.match(
+      /<article[^>]*data-message-id="m-2"[\s\S]*?<\/article>/,
+    );
+    expect(chatArticleMatch).not.toBeNull();
+    expect(chatArticleMatch![0]).not.toContain("claude-sonnet-4-6");
     expect(withMessagesHtml).toContain('data-testid="after-messages-marker"');
 
     const emptyStreamingApp = createSSRApp({

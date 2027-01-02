@@ -103,6 +103,7 @@ function createRowProps(
   overrides?: Partial<{
     message: RoomMessage;
     authorActionMember: Member | undefined;
+    isActivityOpen: boolean;
     showCollapseToggle: boolean;
     isCollapsed: boolean;
     sourceChannel: { id: string; label: string; navigable: boolean };
@@ -117,6 +118,7 @@ function createRowProps(
     showMinuteDivider: false,
     minuteLabel: "12:00",
     isSelected: false,
+    isActivityOpen: overrides?.isActivityOpen ?? false,
     isSpeaking: false,
     isMenuOpen: false,
     isCollapsed: overrides?.isCollapsed ?? false,
@@ -238,12 +240,23 @@ describe("InlineActivityPanel and header activity chip", () => {
     expect(chipIndex).toBeLessThan(mentionsIndex);
     expect(regularHtml).toContain("已执行 4 个步骤");
     expect(regularHtml).toContain("2.4s");
+    expect(regularHtml).toContain('aria-expanded="false"');
     expect(regularHtml).not.toContain('data-testid="inline-activity-panel"');
     expect(regularHtml).not.toContain('data-testid="direct-steps-toggle"');
     expect(footerIndex).toBeGreaterThan(regularHtml.indexOf("message-content-shell"));
     const footerHtml = regularHtml.slice(footerIndex);
     expect(footerHtml).toContain('class="message-collapse-toggle"');
     expect(footerHtml).not.toContain('data-testid="message-steps-open-activity"');
+
+    // Active drawer state highlights chip with aria-expanded="true"
+    const openRegularApp = createSSRApp({
+      render: () => h(MessageRow, createRowProps(false, { isActivityOpen: true })),
+    });
+    openRegularApp.use(pinia);
+    openRegularApp.use(i18n);
+    const openRegularHtml = await renderToString(openRegularApp);
+    expect(openRegularHtml).toContain('data-testid="message-steps-open-activity"');
+    expect(openRegularHtml).toContain('aria-expanded="true"');
 
     // External member degrades to static badge
     const externalApp = createSSRApp({
@@ -257,7 +270,7 @@ describe("InlineActivityPanel and header activity chip", () => {
     expect(externalHtml).not.toContain('data-testid="message-steps-open-activity"');
     expect(externalHtml).not.toContain('data-testid="message-footer"');
 
-    // Clicking regular chip triggers openActivity with authorActionMember
+    // Clicking regular chip triggers toggleActivity with authorActionMember
     interface MockNode {
       tag: string;
       parent: MockNode | null;
@@ -278,8 +291,8 @@ describe("InlineActivityPanel and header activity chip", () => {
       parentNode: (node) => node.parent,
       nextSibling: () => null,
     });
-    const onOpenActivity = vi.fn();
-    let exposed: { $: { setupState: { handleOpenAuthorActivity: () => void } } } | null = null;
+    const onToggleActivity = vi.fn();
+    let exposed: { $: { setupState: { handleToggleAuthorActivity: () => void } } } | null = null;
     const RowMount = {
       ...MessageRow,
       ssrRender: undefined,
@@ -289,10 +302,10 @@ describe("InlineActivityPanel and header activity chip", () => {
       render: () =>
         h(RowMount, {
           ...createRowProps(false),
-          onOpenActivity,
+          onToggleActivity,
           ref: (instance: unknown) => {
             exposed = instance as {
-              $: { setupState: { handleOpenAuthorActivity: () => void } };
+              $: { setupState: { handleToggleAuthorActivity: () => void } };
             } | null;
           },
         }),
@@ -302,13 +315,13 @@ describe("InlineActivityPanel and header activity chip", () => {
     mountApp.use(i18n);
     mountApp.mount({ tag: "root", parent: null, children: [] });
     await nextTick();
-    exposed!.$.setupState.handleOpenAuthorActivity();
-    expect(onOpenActivity).toHaveBeenCalledTimes(1);
-    expect(onOpenActivity).toHaveBeenCalledWith(managedMember);
+    exposed!.$.setupState.handleToggleAuthorActivity();
+    expect(onToggleActivity).toHaveBeenCalledTimes(1);
+    expect(onToggleActivity).toHaveBeenCalledWith(managedMember);
     mountApp.unmount();
   });
 
-  it("renders direct-mode header chip right after model and toggles inline drawer activity panel", async () => {
+  it("renders direct-mode header chip right after author identity without model suffix and toggles inline drawer activity panel", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const i18n = createAppI18n("zh-CN");
@@ -320,10 +333,13 @@ describe("InlineActivityPanel and header activity chip", () => {
     collapsedApp.use(i18n);
     const collapsedHtml = await renderToString(collapsedApp);
 
-    const modelIndex = collapsedHtml.indexOf("message-direct-model");
+    const authorIndex = collapsedHtml.indexOf("member-identity");
     const toggleIndex = collapsedHtml.indexOf('data-testid="direct-steps-toggle"');
-    expect(modelIndex).toBeGreaterThan(-1);
-    expect(toggleIndex).toBeGreaterThan(modelIndex);
+    const headingMetaIndex = collapsedHtml.indexOf("message-heading-meta");
+    expect(authorIndex).toBeGreaterThan(-1);
+    expect(toggleIndex).toBeGreaterThan(authorIndex);
+    expect(toggleIndex).toBeLessThan(headingMetaIndex);
+    expect(collapsedHtml).not.toContain("claude-sonnet-4-6");
     expect(collapsedHtml).toContain('aria-expanded="false"');
     expect(collapsedHtml).toContain("已执行 4 个步骤");
     expect(collapsedHtml).toContain("2.4s");

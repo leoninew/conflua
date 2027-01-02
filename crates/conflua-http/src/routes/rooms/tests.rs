@@ -3308,3 +3308,398 @@ async fn close_unreferenced_sessions_uses_removal_fast_path_and_bounded_concurre
 
     storage.pool().close().await;
 }
+
+struct HubBackedRoomAdapter {
+    hub: conflua_runtimes::terminal::TerminalHub,
+}
+
+impl crate::ports::RuntimeAdapterPort for HubBackedRoomAdapter {
+    fn list_models<'a>(
+        &'a self,
+        runtime: &'a str,
+        session_id: Option<&'a str>,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.list_models(runtime, session_id)
+    }
+
+    fn list_sessions<'a>(
+        &'a self,
+        runtime: &'a str,
+        cwd: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.list_sessions(runtime, cwd)
+    }
+
+    fn create_session<'a>(
+        &'a self,
+        runtime: &'a str,
+        cwd: &'a str,
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.create_session(runtime, cwd, model, effort)
+    }
+
+    fn resume_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        cwd: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.resume_session(session_id, cwd)
+    }
+
+    fn interrupt_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.interrupt_session(session_id)
+    }
+
+    fn close_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.close_session(session_id)
+    }
+
+    fn update_session_model<'a>(
+        &'a self,
+        session_id: &'a str,
+        model: Option<&'a str>,
+        reasoning_effort: Option<&'a str>,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.update_session_model(
+            session_id,
+            model,
+            reasoning_effort,
+        )
+    }
+
+    fn list_member_mcp<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.list_member_mcp(session_id)
+    }
+
+    fn list_channel_skills<'a>(
+        &'a self,
+        cwd: &'a str,
+    ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.list_channel_skills(cwd)
+    }
+
+    fn apply_codex_proxy<'a>(&'a self) -> crate::ports::BoxFuture<'a, Result<(), DomainError>> {
+        crate::ports::NoopRuntimeAdapterPort.apply_codex_proxy()
+    }
+
+    fn terminal_hub(&self) -> Option<conflua_runtimes::terminal::TerminalHub> {
+        Some(self.hub.clone())
+    }
+}
+
+#[tokio::test]
+async fn event_stream_ws_hydrates_and_streams_member_activity_progress() {
+    use conflua_domain::models::{ConfluaMcpCategory, ConfluaMcpSummary};
+    use conflua_runtimes::terminal::{
+        TerminalActivityEvent, TerminalHub, TerminalStepKind, TerminalTurnStatus,
+    };
+    use std::collections::BTreeMap;
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("ws-member-progress.db");
+    let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+    migrate_sqlite(&pool).await.unwrap();
+    let storage = Storage::new(DbPool::Sqlite(pool));
+    let hub = TerminalHub::default();
+    let adapter = std::sync::Arc::new(HubBackedRoomAdapter { hub: hub.clone() });
+    let cfg = AppConfig::new(dir.path().to_path_buf(), dir.path().join("static"));
+    let state = AppState::new(cfg, storage.clone())
+        .unwrap()
+        .with_runtime_adapter(adapter);
+    let app = build_app(state);
+
+    let now = Utc::now();
+    let ws_path = dir.path().to_string_lossy().to_string();
+    let room_id = "r_prog_1".to_string();
+    let ch1 = "ch_prog_1".to_string();
+    let ch2 = "ch_prog_2".to_string();
+    let sess_ch1 = "Sess-Ch1-Agent";
+    let sess_ch2 = "sess-ch2-other";
+    let sess_dynamic = "sess-ch1-dynamic";
+
+    storage
+        .insert_room(&Room {
+            id: room_id.clone(),
+            name: "Progress Room".into(),
+            workspace_path: ws_path.clone(),
+            raw_workspace_path: ws_path.clone(),
+            description: String::new(),
+            created_at: Some(now),
+            archived_at: None,
+            repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
+        })
+        .await
+        .unwrap();
+    for (sid, name) in [
+        (sess_ch1, "Agent 1"),
+        (sess_ch2, "Agent 2"),
+        (sess_dynamic, "Agent Dynamic"),
+    ] {
+        storage
+            .upsert_session(
+                &room_id,
+                &Session {
+                    id: sid.into(),
+                    name: name.into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    reasoning_effort: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    for (cid, name, is_default, sid, mid) in [
+        (&ch1, "Main", true, sess_ch1, "m_prog_1"),
+        (&ch2, "Other", false, sess_ch2, "m_prog_2"),
+    ] {
+        storage
+            .insert_channel(&Channel {
+                id: cid.clone(),
+                room_id: room_id.clone(),
+                name: name.into(),
+                description: String::new(),
+                working_path: ws_path.clone(),
+                is_default,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                &room_id,
+                cid,
+                &Member {
+                    id: mid.into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some(sid.into()),
+                    group_id: None,
+                    name: name.into(),
+                    initials: "A".into(),
+                    presence: Presence::Available,
+                    activity: String::new(),
+                    activity_source: String::new(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    // Seed an active running turn in ch1 AND in unrelated ch2 BEFORE WS connects.
+    let started_at = "2027-01-02T14:24:41.000Z";
+    hub.append_event(
+        sess_ch1,
+        TerminalActivityEvent::TurnStarted {
+            seq: 0,
+            ts: started_at.into(),
+            turn_id: "acp-turn-1".into(),
+            prompt: Some("analyze".into()),
+            has_images: None,
+        },
+    );
+    hub.append_event(
+        sess_ch1,
+        TerminalActivityEvent::ReasoningDelta {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "acp-turn-1".into(),
+            item_id: "r1".into(),
+            delta: "thinking".into(),
+        },
+    );
+    hub.append_event(
+        sess_ch2,
+        TerminalActivityEvent::TurnStarted {
+            seq: 0,
+            ts: started_at.into(),
+            turn_id: "other-turn-1".into(),
+            prompt: Some("unrelated".into()),
+            has_images: None,
+        },
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_app = app.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, server_app).await.unwrap();
+    });
+
+    let mut ws = connect_ws(
+        addr,
+        &format!("/api/channel/{ch1}/event/stream?after_event_id=0"),
+    )
+    .await;
+
+    // 1. Initial DB events frame arrives first.
+    let initial = read_ws_json_timeout(&mut ws, std::time::Duration::from_secs(1)).await;
+    assert_eq!(initial["events"].as_array().unwrap().len(), 0);
+
+    // 2. Hydration frame immediately follows for ch1's already-running agent (and NOT ch2's).
+    let hydrated = read_ws_json_timeout(&mut ws, std::time::Duration::from_secs(1)).await;
+    assert_eq!(hydrated["type"], "member_activity_progress");
+    assert_eq!(hydrated["channelId"], ch1);
+    assert_eq!(hydrated["sessionId"], sess_ch1);
+    assert_eq!(hydrated["turnId"], "acp-turn-1");
+    assert_eq!(hydrated["stepCount"], 1);
+    assert_eq!(hydrated["startedAt"], started_at);
+    assert_eq!(hydrated["isRunning"], true);
+
+    // 3. Unrelated session progress is filtered out; ch1 live step increments stream immediately.
+    hub.append_event(
+        sess_ch2,
+        TerminalActivityEvent::StepStarted {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "other-turn-1".into(),
+            item_id: "other-step".into(),
+            kind: TerminalStepKind::Command,
+            title: "ignored".into(),
+            server: None,
+            tool: None,
+            input: None,
+            conflua_summary: None,
+        },
+    );
+    hub.append_event(
+        sess_ch1,
+        TerminalActivityEvent::StepStarted {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "acp-turn-1".into(),
+            item_id: "cmd-1".into(),
+            kind: TerminalStepKind::Command,
+            title: "cargo test".into(),
+            server: None,
+            tool: None,
+            input: None,
+            conflua_summary: None,
+        },
+    );
+    let step_frame = read_ws_json_timeout(&mut ws, std::time::Duration::from_secs(1)).await;
+    assert_eq!(step_frame["type"], "member_activity_progress");
+    assert_eq!(step_frame["sessionId"], sess_ch1);
+    assert_eq!(step_frame["stepCount"], 2);
+    assert_eq!(step_frame["isRunning"], true);
+
+    // 4. Self-publish step does not increment; TurnFinished closes the running indicator.
+    hub.append_event(
+        sess_ch1,
+        TerminalActivityEvent::StepStarted {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "acp-turn-1".into(),
+            item_id: "mcp-pub".into(),
+            kind: TerminalStepKind::Mcp,
+            title: "conflua.message_publish".into(),
+            server: Some("conflua".into()),
+            tool: Some("message_publish".into()),
+            input: None,
+            conflua_summary: Some(ConfluaMcpSummary {
+                tool: "message_publish".into(),
+                category: ConfluaMcpCategory::Message,
+                action_key: "message_publish".into(),
+                fields: BTreeMap::new(),
+            }),
+        },
+    );
+    hub.append_event(
+        sess_ch1,
+        TerminalActivityEvent::TurnFinished {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "acp-turn-1".into(),
+            status: TerminalTurnStatus::Completed,
+            error: None,
+            duration_ms: Some(250),
+        },
+    );
+    let finished_frame = read_ws_json_timeout(&mut ws, std::time::Duration::from_secs(1)).await;
+    assert_eq!(finished_frame["type"], "member_activity_progress");
+    assert_eq!(finished_frame["sessionId"], sess_ch1);
+    assert_eq!(finished_frame["turnId"], "acp-turn-1");
+    assert_eq!(finished_frame["stepCount"], 2);
+    assert_eq!(finished_frame["isRunning"], false);
+
+    // 5. Dynamically adding an Agent member to ch1 refreshes tracked sessions on channel event.
+    storage
+        .insert_member(
+            &room_id,
+            &ch1,
+            &Member {
+                id: "m_prog_dyn".into(),
+                kind: MemberKind::Agent,
+                session_id: Some(sess_dynamic.into()),
+                group_id: None,
+                name: "Dynamic Agent".into(),
+                initials: "D".into(),
+                presence: Presence::Available,
+                activity: String::new(),
+                activity_source: String::new(),
+                observed_at: Some(now),
+                deleted_at: None,
+                hosting_mode: conflua_domain::models::HostingMode::Managed,
+                last_external_seen_at: None,
+            },
+        )
+        .await
+        .unwrap();
+    storage
+        .append_room_event(&room_id, &ch1, "member", "m_prog_dyn", None)
+        .await
+        .unwrap();
+    let member_ev = read_ws_json_timeout(&mut ws, std::time::Duration::from_secs(1)).await;
+    assert!(member_ev["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|ev| ev["kind"] == "member" && ev["entityId"] == "m_prog_dyn"));
+
+    hub.append_event(
+        sess_dynamic,
+        TerminalActivityEvent::TurnStarted {
+            seq: 0,
+            ts: started_at.into(),
+            turn_id: "dyn-turn-1".into(),
+            prompt: Some("dynamic".into()),
+            has_images: None,
+        },
+    );
+    let dyn_frame = read_ws_json_timeout(&mut ws, std::time::Duration::from_secs(1)).await;
+    assert_eq!(dyn_frame["type"], "member_activity_progress");
+    assert_eq!(dyn_frame["channelId"], ch1);
+    assert_eq!(dyn_frame["sessionId"], sess_dynamic);
+    assert_eq!(dyn_frame["turnId"], "dyn-turn-1");
+    assert_eq!(dyn_frame["stepCount"], 0);
+    assert_eq!(dyn_frame["isRunning"], true);
+
+    drop(ws);
+    server.abort();
+    storage.pool().close().await;
+}

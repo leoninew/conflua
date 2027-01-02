@@ -19,9 +19,10 @@ pub use direct_bridge::{
     DirectTurnCompletion, DirectTurnCompletionCallback, DirectTurnStart, DirectTurnStatus,
 };
 pub use hub::{
-    SessionTerminalHub, SubscriptionReservation, TerminalCapacityExceededError,
-    TerminalEventSubscription, TerminalHub, TerminalSubscribeError, TerminalSubscription,
-    DEFAULT_MAX_SUBSCRIPTIONS, MAX_SESSIONS, MAX_SESSION_BYTES, SUBSCRIBER_QUEUE_SIZE,
+    MemberActivityProgress, SessionTerminalHub, SubscriptionReservation,
+    TerminalCapacityExceededError, TerminalEventSubscription, TerminalHub, TerminalSubscribeError,
+    TerminalSubscription, DEFAULT_MAX_SUBSCRIPTIONS, MAX_SESSIONS, MAX_SESSION_BYTES,
+    SUBSCRIBER_QUEUE_SIZE,
 };
 pub use types::{
     ConfluaMcpCategory, ConfluaMcpFieldValue, ConfluaMcpSummary, TerminalActivityEvent,

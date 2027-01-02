@@ -17,9 +17,6 @@
             <span class="direct-streaming-runtime-name">
               {{ runtimeDisplayName(activeTurn.runtime, t) }}
             </span>
-            <span v-if="activeTurn.model" class="direct-streaming-model" :title="activeTurn.model">
-              · {{ activeTurn.model }}
-            </span>
             <span
               v-if="showThinkingChip"
               class="message-activity-chip is-streaming is-static"
@@ -329,15 +326,6 @@
     font-weight: 600;
     color: hsl(var(--foreground));
     white-space: nowrap;
-  }
-  .direct-streaming-model {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
   }
   .direct-streaming-meta {
     display: inline-flex;

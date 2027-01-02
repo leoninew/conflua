@@ -11,6 +11,7 @@ import type { MessageQuery, RoomEventPage, RoomMessage, RoomMetadata } from "@/s
 import { subscribeRoomEvents, type SyncState } from "@/services/roomEvents";
 import { planIncomingSpeech, useSpeechPlayback } from "@/services/speechPlayback";
 import { useDirectChatStore } from "@/stores/directChat";
+import { useMemberActivityStore } from "@/stores/memberActivity";
 import { useRoomsStore } from "@/stores/rooms";
 
 const RECONNECT_BANNER_DEBOUNCE_MS = 1500;
@@ -95,6 +96,7 @@ function mergeEventPages(pages: readonly RoomEventPage[]): RoomEventPage {
 export function useRoomEventStream(options: RoomEventStreamOptions) {
   const roomsStore = useRoomsStore();
   const directChatStore = useDirectChatStore();
+  const memberActivityStore = useMemberActivityStore();
   const speech = useSpeechPlayback();
   const {
     active,
@@ -423,6 +425,16 @@ export function useRoomEventStream(options: RoomEventStreamOptions) {
           return;
         }
         directChatStore.applyStreamEvent(directEvent, roomsStore.snapshots[scope]?.messages);
+      },
+      (progressEvent) => {
+        if (
+          activeStreamGeneration !== streamGeneration ||
+          version !== options.getLoadVersion() ||
+          isArchivedChannel.value
+        ) {
+          return;
+        }
+        memberActivityStore.applyLiveProgress(progressEvent);
       },
     );
   }

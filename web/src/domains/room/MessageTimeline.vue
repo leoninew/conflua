@@ -58,6 +58,10 @@
             row.dateLabel,
             row.minuteLabel,
             row.isSelected,
+            Boolean(
+              activeActivityMemberId && row.authorActionMember?.id === activeActivityMemberId,
+            ),
+            row.recipientLiveSignature,
             row.isSpeaking,
             row.isMenuOpen,
             row.isCollapsed,
@@ -87,6 +91,9 @@
           :show-minute-divider="row.showMinuteDivider"
           :minute-label="row.minuteLabel"
           :is-selected="row.isSelected"
+          :is-activity-open="
+            Boolean(activeActivityMemberId && row.authorActionMember?.id === activeActivityMemberId)
+          "
           :is-speaking="row.isSpeaking"
           :is-menu-open="row.isMenuOpen"
           :is-collapsed="row.isCollapsed"
@@ -132,6 +139,7 @@
           @filter-member-messages="$emit('filterMemberMessages', $event)"
           @view-member-details="$emit('viewMemberDetails', $event)"
           @open-activity="$emit('openActivity', $event)"
+          @toggle-activity="$emit('toggleActivity', $event)"
           @interrupt-member="$emit('interruptMember', $event)"
           @resume-member="$emit('resumeMember', $event)"
           @toggle-hosting-mode="$emit('toggleHostingMode', $event)"
@@ -217,8 +225,10 @@
   import type { Channel } from "@/services/channelApi";
   import { onContextMenuOpen, openContextMenuFromEvent } from "@/services/contextMenu";
   import type { AgentRuntime, Member, RoomMessage, Session } from "@/services/roomApi";
+  import { resolveRecipientLiveActivities } from "@/domains/room/recipientLiveActivity";
   import { isAgentRuntime } from "@/services/runtimeRegistry";
   import { useSpeechPlayback } from "@/services/speechPlayback";
+  import type { LiveMemberActivityProgress } from "@/stores/memberActivity";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDate, formatMinute, sameLocalDay } from "@/utils/time";
@@ -240,6 +250,8 @@
       sessions: Session[];
       skillDescriptions?: ReadonlyMap<string, string>;
       selectedMessageId?: string;
+      activeActivityMemberId?: string;
+      liveProgressBySession?: Readonly<Record<string, LiveMemberActivityProgress>>;
       highlightKeyword?: HighlightKeywordInput;
       loading: boolean;
       skeletonVisible?: boolean;
@@ -269,6 +281,8 @@
       channelKey: undefined,
       jumpTargetMessageId: undefined,
       selectedMessageId: undefined,
+      activeActivityMemberId: undefined,
+      liveProgressBySession: () => ({}),
       highlightKeyword: undefined,
       searching: false,
       refreshing: false,
@@ -296,6 +310,7 @@
     filterMemberMessages: [member: Member];
     viewMemberDetails: [member: Member];
     openActivity: [member: Member];
+    toggleActivity: [member: Member];
     interruptMember: [member: Member];
     resumeMember: [member: Member];
     toggleHostingMode: [member: Member];
@@ -527,18 +542,56 @@
     });
   });
 
+  const recipientLiveActivities = computed(() =>
+    resolveRecipientLiveActivities({
+      directMode: props.directMode,
+      channelId: props.channelId,
+      messages: props.messages,
+      members: props.members,
+      liveProgressBySession: props.liveProgressBySession,
+    }),
+  );
+
   const rows = computed(() => {
     const selectedId = props.selectedMessageId;
+    const activeMemberId = props.activeActivityMemberId;
     const speakingId = speech.speakingMessageId.value;
     const openMenuId = openMessageMenuId.value;
     const jumpTargetId = props.jumpTargetMessageId;
     const collapsed = collapsedIds.value;
+    const liveActivitiesByMessage = recipientLiveActivities.value;
     return baseRows.value.map((base) => {
       const id = base.message.id;
       const isJumpTarget = !base.isOptimistic && id === jumpTargetId;
       const isCollapsed = base.collapsibleByContent && collapsed.has(id) && !isJumpTarget;
+      const liveForMessage = liveActivitiesByMessage.get(id);
+      let recipients = base.recipients;
+      let recipientLiveSignature = "";
+      if (liveForMessage && liveForMessage.size > 0 && base.recipients.length > 0) {
+        const signatureParts: string[] = [];
+        recipients = base.recipients.map((recipient) => {
+          const liveActivity = liveForMessage.get(recipient.id);
+          if (!liveActivity) {
+            return recipient;
+          }
+          const isActivityOpen = Boolean(
+            activeMemberId && recipient.actionMember?.id === activeMemberId,
+          );
+          signatureParts.push(
+            `${recipient.id}:${liveActivity.stepCount}@${liveActivity.startedAt}:${isActivityOpen ? 1 : 0}`,
+          );
+          return {
+            ...recipient,
+            liveActivity,
+            isActivityOpen,
+          };
+        });
+        recipientLiveSignature = signatureParts.join("|");
+      }
       return {
         ...base,
+        recipients,
+        recipientLiveSignature,
         isSelected: !base.isOptimistic && id === selectedId,
         isSpeaking: !base.isOptimistic && speakingId === id,
         isMenuOpen: !base.isOptimistic && openMenuId === id,

@@ -321,15 +321,15 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     }
   }
 
-  function openMemberActivity(member: Member): void {
+  function buildMemberActivityTarget(member: Member) {
     const roomId = currentRoomId.value;
     const channelId = currentChannelId.value;
     if (!roomId || !channelId) {
-      return;
+      return null;
     }
     const channelMeta = options.currentChannelMeta?.();
     const snap = snapshot.value;
-    memberActivityStore.open({
+    return {
       roomId,
       roomName: options.currentRoomName?.() || snap?.room.name || roomId,
       channelId,
@@ -338,7 +338,21 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
       member,
       sessionName: snap ? memberSessionName(member, snap.members, snap.sessions) : undefined,
       runtime: snap ? memberSessionRuntime(member, snap.members, snap.sessions) : undefined,
-    });
+    };
+  }
+
+  function openMemberActivity(member: Member): void {
+    const next = buildMemberActivityTarget(member);
+    if (next) {
+      memberActivityStore.open(next);
+    }
+  }
+
+  function toggleMemberActivity(member: Member): void {
+    const next = buildMemberActivityTarget(member);
+    if (next) {
+      memberActivityStore.toggle(next);
+    }
   }
 
   function selectChatMember(memberId: string, expandIfCollapsed = false): void {
@@ -710,6 +724,7 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     messageMember,
     viewMemberDetails,
     openMemberActivity,
+    toggleMemberActivity,
     selectChatMember,
     selectGroup,
     messageGroup,

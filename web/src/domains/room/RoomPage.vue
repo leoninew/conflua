@@ -430,6 +430,8 @@
               :sessions="snapshot?.sessions ?? []"
               :skill-descriptions="skillDescriptions"
               :selected-message-id="detailMessage?.id"
+              :active-activity-member-id="activeActivityMemberId"
+              :live-progress-by-session="memberActivityStore.liveProgressBySession"
               :jump-target-message-id="dataSync.jumpTargetMessageId.value"
               :highlight-keyword="search.highlightTerms.value"
               :loading="
@@ -472,6 +474,7 @@
               @filter-member-messages="filterMemberMessages"
               @view-member-details="viewMemberDetails"
               @open-activity="openMemberActivity"
+              @toggle-activity="toggleMemberActivity"
               @interrupt-member="interruptMember"
               @resume-member="resumeMember"
               @toggle-hosting-mode="mutations.toggleMemberHostingMode"
@@ -1548,6 +1551,7 @@
     messageMember,
     viewMemberDetails,
     openMemberActivity,
+    toggleMemberActivity,
     selectChatMember,
     selectGroup,
     messageGroup,
@@ -1558,6 +1562,21 @@
     cancelReply,
     sendMessage,
   } = interactions;
+
+  const activeActivityMemberId = computed(() => {
+    if (isDirectCurrentRoom.value) {
+      return undefined;
+    }
+    const activeTarget = memberActivityStore.target;
+    if (
+      !activeTarget ||
+      activeTarget.roomId !== currentRoomId.value ||
+      activeTarget.channelId !== currentChannelId.value
+    ) {
+      return undefined;
+    }
+    return activeTarget.member.id;
+  });
 
   watch(
     [active, currentRoomId, currentChannelId],

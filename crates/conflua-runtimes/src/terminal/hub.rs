@@ -1,9 +1,10 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use conflua_domain::models::{compact_persisted_steps, DirectStepSummary};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::broadcast;
 
@@ -16,6 +17,56 @@ pub const MAX_SESSION_BYTES: usize = 512 * 1024;
 pub const MAX_SESSIONS: usize = 64;
 pub const SUBSCRIBER_QUEUE_SIZE: usize = 256;
 pub const DEFAULT_MAX_SUBSCRIPTIONS: usize = 16;
+const PROGRESS_QUEUE_SIZE: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberActivityProgress {
+    pub session_id: String,
+    pub turn_id: String,
+    pub step_count: usize,
+    pub started_at: Option<String>,
+    pub is_running: bool,
+}
+
+struct ActiveTurnProgressState {
+    turn_id: String,
+    started_at: Option<String>,
+    seen_step_ids: HashSet<String>,
+    has_plan: bool,
+    is_running: bool,
+}
+
+impl ActiveTurnProgressState {
+    fn new_running(turn_id: String, started_at: Option<String>) -> Self {
+        Self {
+            turn_id,
+            started_at,
+            seen_step_ids: HashSet::new(),
+            has_plan: false,
+            is_running: true,
+        }
+    }
+
+    fn step_count(&self) -> usize {
+        self.seen_step_ids.len() + usize::from(self.has_plan)
+    }
+
+    fn to_progress(&self, session_id: &str) -> MemberActivityProgress {
+        MemberActivityProgress {
+            session_id: session_id.to_string(),
+            turn_id: self.turn_id.clone(),
+            step_count: self.step_count(),
+            started_at: self.started_at.clone(),
+            is_running: self.is_running,
+        }
+    }
+}
+
+fn non_empty_ts(ts: &str) -> Option<String> {
+    let trimmed = ts.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 #[error("terminal buffer capacity exceeded")]
@@ -68,6 +119,7 @@ struct SessionBuffer {
     ansi_renderer_synced: bool,
     bytes_tx: broadcast::Sender<Vec<u8>>,
     event_tx: broadcast::Sender<SerializedEvent>,
+    active_progress: Option<ActiveTurnProgressState>,
 }
 
 impl SessionBuffer {
@@ -84,6 +136,7 @@ impl SessionBuffer {
             ansi_renderer_synced: true,
             bytes_tx,
             event_tx,
+            active_progress: None,
         }
     }
 
@@ -93,6 +146,175 @@ impl SessionBuffer {
         self.has_live_data = false;
         self.ansi_renderer = AnsiEventStreamRenderer::new();
         self.ansi_renderer_synced = true;
+        self.active_progress = None;
+    }
+
+    fn stop_active_progress(&mut self, session_id: &str) -> Option<MemberActivityProgress> {
+        let mut state = self.active_progress.take()?;
+        if !state.is_running {
+            return None;
+        }
+        state.is_running = false;
+        Some(state.to_progress(session_id))
+    }
+
+    fn ensure_running_progress(
+        &mut self,
+        turn_id: &str,
+        ts: &str,
+    ) -> Option<(&mut ActiveTurnProgressState, bool)> {
+        let same_turn = self
+            .active_progress
+            .as_ref()
+            .is_some_and(|state| state.turn_id == turn_id);
+        if same_turn {
+            let state = self.active_progress.as_mut()?;
+            if !state.is_running {
+                return None;
+            }
+            return Some((state, false));
+        }
+        self.active_progress = Some(ActiveTurnProgressState::new_running(
+            turn_id.to_string(),
+            non_empty_ts(ts),
+        ));
+        Some((self.active_progress.as_mut()?, true))
+    }
+
+    /// Incrementally update O(1) active-turn progress and return `Some` only when
+    /// `turn_id`, `step_count`, or `is_running` actually changed.
+    fn apply_progress_event(
+        &mut self,
+        session_id: &str,
+        event: &TerminalActivityEvent,
+    ) -> Option<MemberActivityProgress> {
+        match event {
+            TerminalActivityEvent::TurnStarted { turn_id, ts, .. } => {
+                let turn_id = turn_id.trim();
+                if turn_id.is_empty() {
+                    return None;
+                }
+                if self.active_progress.as_ref().is_some_and(|state| {
+                    state.turn_id == turn_id && state.is_running && state.step_count() == 0
+                }) {
+                    return None;
+                }
+                let state =
+                    ActiveTurnProgressState::new_running(turn_id.to_string(), non_empty_ts(ts));
+                let progress = state.to_progress(session_id);
+                self.active_progress = Some(state);
+                Some(progress)
+            }
+            TerminalActivityEvent::TurnFinished { turn_id, .. } => {
+                let state = self.active_progress.as_mut()?;
+                let trimmed = turn_id.trim();
+                if !trimmed.is_empty() && state.turn_id != trimmed {
+                    return None;
+                }
+                if !state.is_running {
+                    return None;
+                }
+                state.is_running = false;
+                Some(state.to_progress(session_id))
+            }
+            TerminalActivityEvent::Error {
+                turn_id,
+                will_retry,
+                ..
+            } => {
+                if *will_retry == Some(true) {
+                    return None;
+                }
+                let state = self.active_progress.as_mut()?;
+                let matches = turn_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .is_none_or(|id| id == state.turn_id);
+                if !matches || !state.is_running {
+                    return None;
+                }
+                state.is_running = false;
+                Some(state.to_progress(session_id))
+            }
+            TerminalActivityEvent::ReasoningDelta {
+                turn_id,
+                item_id,
+                ts,
+                ..
+            }
+            | TerminalActivityEvent::ReasoningCompleted {
+                turn_id,
+                item_id,
+                ts,
+                ..
+            } => {
+                let turn_id = turn_id.trim();
+                if turn_id.is_empty() {
+                    return None;
+                }
+                let (state, mut changed) = self.ensure_running_progress(turn_id, ts)?;
+                if !item_id.is_empty() && !state.seen_step_ids.contains(item_id.as_str()) {
+                    state.seen_step_ids.insert(item_id.clone());
+                    changed = true;
+                }
+                changed.then(|| state.to_progress(session_id))
+            }
+            TerminalActivityEvent::StepStarted {
+                turn_id,
+                item_id,
+                ts,
+                conflua_summary,
+                ..
+            }
+            | TerminalActivityEvent::StepFinished {
+                turn_id,
+                item_id,
+                ts,
+                conflua_summary,
+                ..
+            } => {
+                let turn_id = turn_id.trim();
+                if turn_id.is_empty() {
+                    return None;
+                }
+                let is_self_publish = conflua_summary
+                    .as_ref()
+                    .is_some_and(|summary| summary.tool == "message_publish");
+                let (state, mut changed) = self.ensure_running_progress(turn_id, ts)?;
+                if is_self_publish {
+                    if !item_id.is_empty() && state.seen_step_ids.remove(item_id.as_str()) {
+                        changed = true;
+                    }
+                } else if !item_id.is_empty() && !state.seen_step_ids.contains(item_id.as_str()) {
+                    state.seen_step_ids.insert(item_id.clone());
+                    changed = true;
+                }
+                changed.then(|| state.to_progress(session_id))
+            }
+            TerminalActivityEvent::PlanUpdated { turn_id, ts, .. } => {
+                let turn_id = turn_id.trim();
+                if turn_id.is_empty() {
+                    return None;
+                }
+                let (state, mut changed) = self.ensure_running_progress(turn_id, ts)?;
+                if !state.has_plan {
+                    state.has_plan = true;
+                    changed = true;
+                }
+                changed.then(|| state.to_progress(session_id))
+            }
+            TerminalActivityEvent::AssistantDelta { turn_id, ts, .. }
+            | TerminalActivityEvent::AssistantCompleted { turn_id, ts, .. }
+            | TerminalActivityEvent::StepOutputDelta { turn_id, ts, .. } => {
+                let turn_id = turn_id.trim();
+                if turn_id.is_empty() {
+                    return None;
+                }
+                let (state, changed) = self.ensure_running_progress(turn_id, ts)?;
+                changed.then(|| state.to_progress(session_id))
+            }
+        }
     }
 
     fn append_entry(&mut self, entry: BufferEntry, max_bytes: usize) {
@@ -404,6 +626,7 @@ impl Drop for TerminalEventSubscription {
 #[derive(Clone)]
 pub struct TerminalHub {
     registry: Arc<Mutex<HubRegistry>>,
+    progress_tx: broadcast::Sender<MemberActivityProgress>,
 }
 
 pub type SessionTerminalHub = TerminalHub;
@@ -434,6 +657,7 @@ impl TerminalHub {
         subscriber_queue_size: usize,
         max_subscriptions: usize,
     ) -> Self {
+        let (progress_tx, _) = broadcast::channel(PROGRESS_QUEUE_SIZE);
         Self {
             registry: Arc::new(Mutex::new(HubRegistry {
                 max_session_bytes: max_session_bytes.max(1),
@@ -445,7 +669,39 @@ impl TerminalHub {
                 sessions: HashMap::new(),
                 order: VecDeque::new(),
             })),
+            progress_tx,
         }
+    }
+
+    pub fn subscribe_progress(&self) -> broadcast::Receiver<MemberActivityProgress> {
+        self.progress_tx.subscribe()
+    }
+
+    pub fn snapshot_active_turn_progress(
+        &self,
+        session_id: &str,
+    ) -> Option<MemberActivityProgress> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let (canonical_id, slot) = {
+            let reg = self.registry.lock().ok()?;
+            if let Some((key, value)) = reg.sessions.get_key_value(trimmed) {
+                (key.clone(), Arc::clone(value))
+            } else {
+                reg.sessions
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(trimmed))
+                    .map(|(key, value)| (key.clone(), Arc::clone(value)))?
+            }
+        };
+        let buffer = slot.buffer.lock().ok()?;
+        let state = buffer.active_progress.as_ref()?;
+        if !state.is_running {
+            return None;
+        }
+        Some(state.to_progress(&canonical_id))
     }
 
     pub fn with_max_subscriptions(self, max_subscriptions: usize) -> Self {
@@ -488,29 +744,36 @@ impl TerminalHub {
         // Sanitize outside all locks so regex/string work never blocks any mutex.
         let sanitized = sanitize_event(event);
         let (slot, max_bytes) = self.get_or_create_slot(session_id)?;
-        let mut buffer = slot.buffer.lock().ok()?;
-        let (stamped, wire_json, byte_size) = buffer.stamp_sanitized_event(sanitized);
-        buffer.append_entry(
-            BufferEntry::Event {
-                byte_size,
-                wire_json: Arc::clone(&wire_json),
-                event: Arc::clone(&stamped),
-            },
-            max_bytes,
-        );
-        buffer.has_live_data = true;
-        if slot.event_subscribers.load(Ordering::Acquire) > 0 {
-            let _ = buffer.event_tx.send((Arc::clone(&stamped), wire_json));
-        }
-        if slot.bytes_subscribers.load(Ordering::Acquire) > 0 {
-            let rendered = buffer.ansi_renderer.render_event(&stamped);
-            if !rendered.is_empty() {
-                let _ = buffer.bytes_tx.send(rendered);
+        let (stamped_event, progress_update) = {
+            let mut buffer = slot.buffer.lock().ok()?;
+            let (stamped, wire_json, byte_size) = buffer.stamp_sanitized_event(sanitized);
+            buffer.append_entry(
+                BufferEntry::Event {
+                    byte_size,
+                    wire_json: Arc::clone(&wire_json),
+                    event: Arc::clone(&stamped),
+                },
+                max_bytes,
+            );
+            buffer.has_live_data = true;
+            let progress_update = buffer.apply_progress_event(session_id, &stamped);
+            if slot.event_subscribers.load(Ordering::Acquire) > 0 {
+                let _ = buffer.event_tx.send((Arc::clone(&stamped), wire_json));
             }
-        } else {
-            buffer.ansi_renderer_synced = false;
+            if slot.bytes_subscribers.load(Ordering::Acquire) > 0 {
+                let rendered = buffer.ansi_renderer.render_event(&stamped);
+                if !rendered.is_empty() {
+                    let _ = buffer.bytes_tx.send(rendered);
+                }
+            } else {
+                buffer.ansi_renderer_synced = false;
+            }
+            ((*stamped).clone(), progress_update)
+        };
+        if let Some(progress) = progress_update {
+            let _ = self.progress_tx.send(progress);
         }
-        Some((*stamped).clone())
+        Some(stamped_event)
     }
 
     pub fn append_events(
@@ -527,40 +790,50 @@ impl TerminalHub {
         let Some((slot, max_bytes)) = self.get_or_create_slot(session_id) else {
             return Vec::new();
         };
-        let Ok(mut buffer) = slot.buffer.lock() else {
-            return Vec::new();
-        };
-        let mut stamped_entries = Vec::with_capacity(sanitized_batch.len());
-        for sanitized in sanitized_batch {
-            let (stamped, wire_json, byte_size) = buffer.stamp_sanitized_event(sanitized);
-            buffer.append_entry(
-                BufferEntry::Event {
-                    byte_size,
-                    wire_json: Arc::clone(&wire_json),
-                    event: Arc::clone(&stamped),
-                },
-                max_bytes,
-            );
-            stamped_entries.push((stamped, wire_json));
-        }
-        buffer.has_live_data = true;
-        let has_event_subs = slot.event_subscribers.load(Ordering::Acquire) > 0;
-        let has_bytes_subs = slot.bytes_subscribers.load(Ordering::Acquire) > 0;
-        if !has_bytes_subs {
-            buffer.ansi_renderer_synced = false;
-        }
-        let mut out = Vec::with_capacity(stamped_entries.len());
-        for (stamped, wire_json) in stamped_entries {
-            if has_event_subs {
-                let _ = buffer.event_tx.send((Arc::clone(&stamped), wire_json));
-            }
-            if has_bytes_subs {
-                let rendered = buffer.ansi_renderer.render_event(&stamped);
-                if !rendered.is_empty() {
-                    let _ = buffer.bytes_tx.send(rendered);
+        let (out, progress_updates) = {
+            let Ok(mut buffer) = slot.buffer.lock() else {
+                return Vec::new();
+            };
+            let mut stamped_entries = Vec::with_capacity(sanitized_batch.len());
+            let mut progress_updates = Vec::new();
+            for sanitized in sanitized_batch {
+                let (stamped, wire_json, byte_size) = buffer.stamp_sanitized_event(sanitized);
+                buffer.append_entry(
+                    BufferEntry::Event {
+                        byte_size,
+                        wire_json: Arc::clone(&wire_json),
+                        event: Arc::clone(&stamped),
+                    },
+                    max_bytes,
+                );
+                if let Some(progress) = buffer.apply_progress_event(session_id, &stamped) {
+                    progress_updates.push(progress);
                 }
+                stamped_entries.push((stamped, wire_json));
             }
-            out.push((*stamped).clone());
+            buffer.has_live_data = true;
+            let has_event_subs = slot.event_subscribers.load(Ordering::Acquire) > 0;
+            let has_bytes_subs = slot.bytes_subscribers.load(Ordering::Acquire) > 0;
+            if !has_bytes_subs {
+                buffer.ansi_renderer_synced = false;
+            }
+            let mut out = Vec::with_capacity(stamped_entries.len());
+            for (stamped, wire_json) in stamped_entries {
+                if has_event_subs {
+                    let _ = buffer.event_tx.send((Arc::clone(&stamped), wire_json));
+                }
+                if has_bytes_subs {
+                    let rendered = buffer.ansi_renderer.render_event(&stamped);
+                    if !rendered.is_empty() {
+                        let _ = buffer.bytes_tx.send(rendered);
+                    }
+                }
+                out.push((*stamped).clone());
+            }
+            (out, progress_updates)
+        };
+        for progress in progress_updates {
+            let _ = self.progress_tx.send(progress);
         }
         out
     }
@@ -1020,30 +1293,65 @@ impl TerminalHub {
         let Some(slot) = self.get_slot(session_id, false) else {
             return false;
         };
-        let Ok(mut buffer) = slot.buffer.lock() else {
-            return false;
+        let stopped = {
+            let Ok(mut buffer) = slot.buffer.lock() else {
+                return false;
+            };
+            let stopped = buffer.stop_active_progress(session_id);
+            buffer.clear();
+            stopped
         };
-        buffer.clear();
+        if let Some(progress) = stopped {
+            let _ = self.progress_tx.send(progress);
+        }
         true
     }
 
     /// Remove a session buffer completely, resetting its ANSI renderer state and closing subscribers.
     pub fn remove(&self, session_id: &str) -> bool {
-        let Ok(mut reg) = self.registry.lock() else {
+        let removed_slot = {
+            let Ok(mut reg) = self.registry.lock() else {
+                return false;
+            };
+            let removed_slot = reg.sessions.remove(session_id);
+            if let Some(pos) = reg.order.iter().position(|id| id == session_id) {
+                reg.order.remove(pos);
+            }
+            removed_slot
+        };
+        let Some(slot) = removed_slot else {
             return false;
         };
-        let removed = reg.sessions.remove(session_id).is_some();
-        if let Some(pos) = reg.order.iter().position(|id| id == session_id) {
-            reg.order.remove(pos);
+        let stopped = slot
+            .buffer
+            .lock()
+            .ok()
+            .and_then(|mut buffer| buffer.stop_active_progress(session_id));
+        if let Some(progress) = stopped {
+            let _ = self.progress_tx.send(progress);
         }
-        removed
+        true
     }
 
     pub fn close_all(&self) {
-        if let Ok(mut reg) = self.registry.lock() {
+        let drained = {
+            let Ok(mut reg) = self.registry.lock() else {
+                return;
+            };
             reg.closed = true;
-            reg.sessions.clear();
+            let drained: Vec<(String, Arc<SessionSlot>)> = reg.sessions.drain().collect();
             reg.order.clear();
+            drained
+        };
+        for (sid, slot) in drained {
+            let stopped = slot
+                .buffer
+                .lock()
+                .ok()
+                .and_then(|mut buffer| buffer.stop_active_progress(&sid));
+            if let Some(progress) = stopped {
+                let _ = self.progress_tx.send(progress);
+            }
         }
     }
 }
@@ -1542,5 +1850,270 @@ mod tests {
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].item_id, "cmd-1");
         assert_eq!(steps[0].kind, DirectStepKind::Command);
+    }
+
+    #[test]
+    fn member_activity_progress_tracks_dedup_steps_and_turn_lifecycle() {
+        use crate::terminal::{TerminalStepKind, TerminalStepStatus};
+        use conflua_domain::models::{
+            ConfluaMcpCategory, ConfluaMcpSummary, TerminalPlanEntry, TerminalPlanStatus,
+        };
+        use std::collections::BTreeMap;
+
+        let hub = TerminalHub::default();
+        let mut rx = hub.subscribe_progress();
+        let started_ts = "2027-01-02T14:24:41.000Z".to_string();
+
+        // 1. TurnStarted opens running progress at step_count = 0.
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::TurnStarted {
+                seq: 0,
+                ts: started_ts.clone(),
+                turn_id: "acp-turn-1".into(),
+                prompt: Some("check workspace".into()),
+                has_images: None,
+            },
+        );
+        let p0 = rx.try_recv().expect("TurnStarted emits progress");
+        assert_eq!(
+            p0,
+            MemberActivityProgress {
+                session_id: "Sess-Progress-1".into(),
+                turn_id: "acp-turn-1".into(),
+                step_count: 0,
+                started_at: Some(started_ts.clone()),
+                is_running: true,
+            }
+        );
+
+        // 2. Repeated ReasoningDelta with the same item_id increments once and does not re-broadcast.
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::ReasoningDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "acp-turn-1".into(),
+                item_id: "reason-1".into(),
+                delta: "thinking part 1 ".into(),
+            },
+        );
+        let p1 = rx.try_recv().expect("first ReasoningDelta emits progress");
+        assert_eq!(p1.step_count, 1);
+        assert!(p1.is_running);
+
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::ReasoningDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "acp-turn-1".into(),
+                item_id: "reason-1".into(),
+                delta: "thinking part 2".into(),
+            },
+        );
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::ReasoningCompleted {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "acp-turn-1".into(),
+                item_id: "reason-1".into(),
+                text: Some("thinking part 1 thinking part 2".into()),
+            },
+        );
+        assert!(rx.try_recv().is_err());
+
+        // 3. Regular StepStarted increments once; matching StepFinished and message_publish do not.
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::StepStarted {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "acp-turn-1".into(),
+                item_id: "cmd-1".into(),
+                kind: TerminalStepKind::Command,
+                title: "cargo test".into(),
+                server: None,
+                tool: None,
+                input: None,
+                conflua_summary: None,
+            },
+        );
+        let p2 = rx.try_recv().expect("StepStarted emits progress");
+        assert_eq!(p2.step_count, 2);
+
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::StepFinished {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "acp-turn-1".into(),
+                item_id: "cmd-1".into(),
+                kind: TerminalStepKind::Command,
+                status: TerminalStepStatus::Completed,
+                title: Some("cargo test".into()),
+                exit_code: Some(0),
+                duration_ms: Some(120),
+                output: Some("ok".into()),
+                truncated: Some(false),
+                error: None,
+                files: None,
+                conflua_summary: None,
+            },
+        );
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::StepStarted {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "acp-turn-1".into(),
+                item_id: "mcp-pub-1".into(),
+                kind: TerminalStepKind::Mcp,
+                title: "conflua.message_publish".into(),
+                server: Some("conflua".into()),
+                tool: Some("message_publish".into()),
+                input: None,
+                conflua_summary: Some(ConfluaMcpSummary {
+                    tool: "message_publish".into(),
+                    category: ConfluaMcpCategory::Message,
+                    action_key: "message_publish".into(),
+                    fields: BTreeMap::new(),
+                }),
+            },
+        );
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::AssistantDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "acp-turn-1".into(),
+                item_id: "msg-1".into(),
+                delta: "draft answer".into(),
+            },
+        );
+        assert!(rx.try_recv().is_err());
+
+        // 4. PlanUpdated counts as 1 step total even across multiple updates.
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::PlanUpdated {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "acp-turn-1".into(),
+                entries: vec![TerminalPlanEntry {
+                    text: "verify tests".into(),
+                    status: TerminalPlanStatus::InProgress,
+                }],
+            },
+        );
+        let p3 = rx.try_recv().expect("first PlanUpdated emits progress");
+        assert_eq!(p3.step_count, 3);
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::PlanUpdated {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "acp-turn-1".into(),
+                entries: vec![TerminalPlanEntry {
+                    text: "verify tests".into(),
+                    status: TerminalPlanStatus::Completed,
+                }],
+            },
+        );
+        // Retryable errors keep the turn running without extra broadcasts.
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::Error {
+                seq: 0,
+                ts: String::new(),
+                message: "transient network glitch".into(),
+                turn_id: Some("acp-turn-1".into()),
+                will_retry: Some(true),
+            },
+        );
+        assert!(rx.try_recv().is_err());
+
+        // 5. Case-insensitive snapshot returns current active progress while running.
+        let snap = hub
+            .snapshot_active_turn_progress("sess-progress-1")
+            .expect("active progress snapshot");
+        assert_eq!(snap, p3);
+
+        // 6. TurnFinished transitions is_running to false and hides active snapshot.
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::TurnFinished {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "acp-turn-1".into(),
+                status: TerminalTurnStatus::Completed,
+                error: None,
+                duration_ms: Some(320),
+            },
+        );
+        let p4 = rx.try_recv().expect("TurnFinished emits stopped progress");
+        assert_eq!(p4.turn_id, "acp-turn-1");
+        assert_eq!(p4.step_count, 3);
+        assert!(!p4.is_running);
+        assert!(hub
+            .snapshot_active_turn_progress("sess-progress-1")
+            .is_none());
+
+        // 7. Non-retryable Error closes an active turn cleanly.
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::TurnStarted {
+                seq: 0,
+                ts: started_ts.clone(),
+                turn_id: "acp-turn-err".into(),
+                prompt: None,
+                has_images: None,
+            },
+        );
+        let p_err_start = rx
+            .try_recv()
+            .expect("error turn TurnStarted emits progress");
+        assert!(p_err_start.is_running);
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::Error {
+                seq: 0,
+                ts: String::new(),
+                message: "upstream disconnected".into(),
+                turn_id: Some("acp-turn-err".into()),
+                will_retry: Some(false),
+            },
+        );
+        let p_err_end = rx
+            .try_recv()
+            .expect("non-retryable Error emits stopped progress");
+        assert_eq!(p_err_end.turn_id, "acp-turn-err");
+        assert!(!p_err_end.is_running);
+        assert!(hub
+            .snapshot_active_turn_progress("sess-progress-1")
+            .is_none());
+
+        // 8. Clearing an active turn emits is_running = false cleanly.
+        hub.append_event(
+            "Sess-Progress-1",
+            TerminalActivityEvent::TurnStarted {
+                seq: 0,
+                ts: started_ts,
+                turn_id: "acp-turn-2".into(),
+                prompt: None,
+                has_images: None,
+            },
+        );
+        let p5 = rx.try_recv().expect("second TurnStarted emits progress");
+        assert_eq!(p5.turn_id, "acp-turn-2");
+        assert!(p5.is_running);
+        assert!(hub.clear("Sess-Progress-1"));
+        let p6 = rx.try_recv().expect("clear emits stopped progress");
+        assert_eq!(p6.turn_id, "acp-turn-2");
+        assert!(!p6.is_running);
+        assert!(hub
+            .snapshot_active_turn_progress("sess-progress-1")
+            .is_none());
     }
 }

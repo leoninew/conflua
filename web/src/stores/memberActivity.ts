@@ -12,6 +12,7 @@ import {
   type Member,
   type RoomSnapshot,
 } from "@/services/roomApi";
+import type { MemberActivityProgressEvent } from "@/services/roomEvents";
 import { useAssistantDrawerStore } from "@/stores/assistantDrawer";
 import { useRoomsStore } from "@/stores/rooms";
 import { useToastsStore } from "@/stores/toasts";
@@ -36,6 +37,15 @@ export interface MemberActivityMessageRequest extends MemberActivityScopeRef {
   memberId: string;
 }
 
+export interface LiveMemberActivityProgress {
+  channelId: string;
+  sessionId: string;
+  turnId: string;
+  stepCount: number;
+  startedAt: string | null;
+  isRunning: boolean;
+}
+
 function makeTargetKey(roomId: string, channelId: string, memberId: string): string {
   return JSON.stringify([roomId, channelId, memberId]);
 }
@@ -49,6 +59,7 @@ export const useMemberActivityStore = defineStore("memberActivity", () => {
   const activeScope = ref<MemberActivityScopeRef | null>(null);
   const pendingInterruptKeys = ref<string[]>([]);
   const pendingMessageRequest = ref<MemberActivityMessageRequest | null>(null);
+  const liveProgressBySession = ref<Record<string, LiveMemberActivityProgress>>({});
   let generation = 0;
 
   const target = computed<MemberActivityTargetState | null>(() => {
@@ -106,6 +117,21 @@ export const useMemberActivityStore = defineStore("memberActivity", () => {
     // Strictly mutually exclusive with the global assistant drawer.
     useAssistantDrawerStore().close();
     return true;
+  }
+
+  function toggle(next: MemberActivityTargetState): boolean {
+    const current = target.value;
+    if (
+      !overrideTarget.value &&
+      current &&
+      current.roomId === next.roomId &&
+      current.channelId === next.channelId &&
+      current.member.id === next.member.id
+    ) {
+      close();
+      return false;
+    }
+    return open(next);
   }
 
   /**
@@ -302,6 +328,46 @@ export const useMemberActivityStore = defineStore("memberActivity", () => {
     }
   }
 
+  function applyLiveProgress(event: MemberActivityProgressEvent): void {
+    const key = event.sessionId.trim().toLowerCase();
+    if (!key) {
+      return;
+    }
+    if (!event.isRunning) {
+      if (!(key in liveProgressBySession.value)) {
+        return;
+      }
+      const next = { ...liveProgressBySession.value };
+      delete next[key];
+      liveProgressBySession.value = next;
+      return;
+    }
+    const existing = liveProgressBySession.value[key];
+    liveProgressBySession.value = {
+      ...liveProgressBySession.value,
+      [key]: {
+        channelId: event.channelId,
+        sessionId: event.sessionId,
+        turnId: event.turnId,
+        stepCount: Math.max(0, Math.floor(event.stepCount)),
+        startedAt:
+          event.startedAt ??
+          (existing && existing.turnId === event.turnId ? existing.startedAt : null),
+        isRunning: true,
+      },
+    };
+  }
+
+  function getLiveProgress(
+    sessionId: string | null | undefined,
+  ): LiveMemberActivityProgress | undefined {
+    const key = sessionId?.trim().toLowerCase();
+    if (!key) {
+      return undefined;
+    }
+    return liveProgressBySession.value[key];
+  }
+
   function reset(): void {
     generation += 1;
     targetsByRoom.value = {};
@@ -309,6 +375,7 @@ export const useMemberActivityStore = defineStore("memberActivity", () => {
     activeScope.value = null;
     pendingInterruptKeys.value = [];
     pendingMessageRequest.value = null;
+    liveProgressBySession.value = {};
   }
 
   return {
@@ -317,9 +384,11 @@ export const useMemberActivityStore = defineStore("memberActivity", () => {
     overrideTarget,
     activeScope,
     pendingMessageRequest,
+    liveProgressBySession,
     isOpen,
     interrupting,
     open,
+    toggle,
     openCrossScope,
     close,
     closeForMember,
@@ -328,6 +397,8 @@ export const useMemberActivityStore = defineStore("memberActivity", () => {
     setPendingMessage,
     consumePendingMessage,
     interruptTarget,
+    applyLiveProgress,
+    getLiveProgress,
     reset,
   };
 });
