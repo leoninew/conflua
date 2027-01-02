@@ -7,6 +7,9 @@ vi.mock("@/services/workspaceFilesApi", () => ({
   fetchWorkspaceGitLog: vi.fn(),
   fetchWorkspaceGitCommitDetail: vi.fn(),
   fetchWorkspaceGitCompare: vi.fn(),
+  fetchWorkspaceGitRemotes: vi.fn(),
+  fetchWorkspaceGitStashes: vi.fn(),
+  fetchWorkspaceGitStashDetail: vi.fn(),
   postWorkspaceGitFetch: vi.fn(),
   postWorkspaceGitPull: vi.fn(),
   postWorkspaceGitPush: vi.fn(),
@@ -17,6 +20,9 @@ import {
   fetchWorkspaceGitCompare,
   fetchWorkspaceGitLog,
   fetchWorkspaceGitRefs,
+  fetchWorkspaceGitRemotes,
+  fetchWorkspaceGitStashDetail,
+  fetchWorkspaceGitStashes,
   postWorkspaceGitFetch,
   postWorkspaceGitPull,
   postWorkspaceGitPush,
@@ -27,6 +33,10 @@ import type {
   WorkspaceGitCompareResponse,
   WorkspaceGitLogResponse,
   WorkspaceGitRefsResponse,
+  WorkspaceGitRemotesResponse,
+  WorkspaceGitStash,
+  WorkspaceGitStashDetailResponse,
+  WorkspaceGitStashesResponse,
   WorkspaceGitWriteResult,
   WorkspaceRoot,
 } from "@/services/workspaceFilesApi";
@@ -36,6 +46,9 @@ const mockedRefs = vi.mocked(fetchWorkspaceGitRefs);
 const mockedLog = vi.mocked(fetchWorkspaceGitLog);
 const mockedDetail = vi.mocked(fetchWorkspaceGitCommitDetail);
 const mockedCompare = vi.mocked(fetchWorkspaceGitCompare);
+const mockedRemotes = vi.mocked(fetchWorkspaceGitRemotes);
+const mockedStashes = vi.mocked(fetchWorkspaceGitStashes);
+const mockedStashDetail = vi.mocked(fetchWorkspaceGitStashDetail);
 const mockedFetch = vi.mocked(postWorkspaceGitFetch);
 const mockedPull = vi.mocked(postWorkspaceGitPull);
 const mockedPush = vi.mocked(postWorkspaceGitPush);
@@ -203,6 +216,62 @@ function makeCompareResponse(
   };
 }
 
+function makeRemotesResponse(rootId: string): WorkspaceGitRemotesResponse {
+  return {
+    rootId,
+    remotes: [
+      {
+        name: "origin",
+        fetchUrl: `https://example.com/${rootId}.git`,
+        pushUrl: `https://example.com/${rootId}.git`,
+      },
+    ],
+  };
+}
+
+function makeStash(index: number, parentSha = "c3"): WorkspaceGitStash {
+  return {
+    index,
+    selector: `stash@{${index}}`,
+    sha: `stashsha${index}000000000000000000000000000000`,
+    shortSha: `stash${index}00`,
+    parentSha,
+    branchName: "develop",
+    createdAt: "2027-01-02T16:30:00+08:00",
+    message: `On develop: wip ${index}`,
+  };
+}
+
+function makeStashesResponse(
+  rootId: string,
+  stashes: WorkspaceGitStash[] = [makeStash(0)],
+): WorkspaceGitStashesResponse {
+  return {
+    rootId,
+    stashes,
+  };
+}
+
+function makeStashDetailResponse(rootId: string, index: number): WorkspaceGitStashDetailResponse {
+  return {
+    rootId,
+    ...makeStash(index),
+    files: [
+      {
+        path: `src/stash-${index}.ts`,
+        oldPath: null,
+        status: "M",
+        insertions: 4,
+        deletions: 1,
+        isBinary: false,
+      },
+    ],
+    totalFiles: 1,
+    truncated: false,
+    stats: { insertions: 4, deletions: 1 },
+  };
+}
+
 describe("useWorkspaceGitGraph", () => {
   const scopes: EffectScope[] = [];
 
@@ -236,6 +305,15 @@ describe("useWorkspaceGitGraph", () => {
         opts.base,
         opts.head === "WORKING" ? null : opts.head,
       ),
+    );
+    mockedRemotes.mockImplementation(async (_roomId, opts) =>
+      makeRemotesResponse(opts?.rootId ?? "main"),
+    );
+    mockedStashes.mockImplementation(async (_roomId, opts) =>
+      makeStashesResponse(opts?.rootId ?? "main", []),
+    );
+    mockedStashDetail.mockImplementation(async (_roomId, opts) =>
+      makeStashDetailResponse(opts.rootId ?? "main", opts.index),
     );
   });
 
@@ -1133,5 +1211,155 @@ describe("useWorkspaceGitGraph", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("loads remotes and stashes alongside graph without blocking log on secondary failures", async () => {
+    const main = makeRoot({ rootId: "main", kind: "main" });
+    mockedRemotes.mockRejectedValueOnce(new Error("remotes unavailable"));
+    mockedStashes.mockRejectedValueOnce(new Error("stashes unavailable"));
+
+    const store = createStore({
+      roomId: "room-1",
+      roots: [main],
+      autoLoad: true,
+    });
+
+    await vi.waitFor(() => {
+      expect(store.refsLoading.value).toBe(false);
+      expect(store.logLoading.value).toBe(false);
+      expect(store.remotesLoading.value).toBe(false);
+      expect(store.stashesLoading.value).toBe(false);
+      expect(store.commits.value).toHaveLength(2);
+    });
+
+    // Main log and refs still load cleanly even when remotes / stashes fail
+    expect(store.commits.value.map((c) => c.sha)).toEqual(["c3", "c2"]);
+    expect(store.refs.value).toHaveLength(3);
+    expect(store.logError.value).toBeNull();
+    expect(store.remotes.value).toEqual([]);
+    expect(store.remotesError.value).toBeInstanceOf(Error);
+    expect((store.remotesError.value as Error).message).toContain("remotes unavailable");
+    expect(store.stashes.value).toEqual([]);
+    expect(store.stashesError.value).toBeInstanceOf(Error);
+    expect((store.stashesError.value as Error).message).toContain("stashes unavailable");
+
+    // Subsequent refresh recovers remotes and stashes
+    mockedRemotes.mockResolvedValueOnce(makeRemotesResponse("main"));
+    mockedStashes.mockResolvedValueOnce(makeStashesResponse("main", [makeStash(0), makeStash(1)]));
+
+    await store.refresh();
+    expect(store.remotes.value.map((r) => r.name)).toEqual(["origin"]);
+    expect(store.remotesError.value).toBeNull();
+    expect(store.stashes.value.map((s) => s.selector)).toEqual(["stash@{0}", "stash@{1}"]);
+    expect(store.stashesError.value).toBeNull();
+    expect(store.showStashes.value).toBe(true);
+  });
+
+  it("manages stash selection mutual exclusion, race aborts, visibility toggle, and refresh/root/room cleanup", async () => {
+    const main = makeRoot({ rootId: "main", kind: "main" });
+    const wt = makeRoot({ rootId: "channel:wt", channelId: "wt" });
+    const roomId = ref("room-1");
+
+    mockedStashes.mockResolvedValue(makeStashesResponse("main", [makeStash(0), makeStash(1)]));
+
+    const store = createStore({
+      roomId,
+      roots: [main, wt],
+      autoLoad: false,
+    });
+
+    await store.refresh();
+
+    // Mutual exclusion: selecting stash clears selectedCommitSha / compareTarget / uncommittedSelected
+    await store.selectCommit("c3");
+    expect(store.selectedCommitSha.value).toBe("c3");
+
+    await store.selectStash(0);
+    expect(store.selectedCommitSha.value).toBeNull();
+    expect(store.compareTarget.value).toBeNull();
+    expect(store.uncommittedSelected.value).toBe(false);
+    expect(store.selectedStashIndex.value).toBe(0);
+    expect(store.selectedStash.value?.selector).toBe("stash@{0}");
+    expect(store.stashDetail.value?.files[0]?.path).toBe("src/stash-0.ts");
+    expect(mockedStashDetail).toHaveBeenCalledTimes(1);
+
+    // Re-selecting same already-loaded stash skips duplicate fetch
+    await store.selectStash(0);
+    expect(mockedStashDetail).toHaveBeenCalledTimes(1);
+
+    // Race protection: slow stash@{1} fetch is aborted when switching rapidly to stash@{0}
+    const slowDetail = createDeferred<WorkspaceGitStashDetailResponse>();
+    let slowSignal: AbortSignal | undefined;
+    mockedStashDetail.mockImplementationOnce(async (_roomId, opts) => {
+      slowSignal = opts.signal;
+      return slowDetail.promise;
+    });
+    const pendingStash1 = store.selectStash(1);
+    const fastStash0 = store.selectStash(0);
+    expect(slowSignal?.aborted).toBe(true);
+    await fastStash0;
+    slowDetail.resolve(makeStashDetailResponse("main", 1));
+    await pendingStash1;
+    expect(store.selectedStashIndex.value).toBe(0);
+    expect(store.stashDetail.value?.index).toBe(0);
+
+    // Selecting a commit, compare target, or uncommitted row clears stash selection
+    await store.selectCommit("c2");
+    expect(store.selectedStashIndex.value).toBeNull();
+    expect(store.stashDetail.value).toBeNull();
+
+    await store.selectStash(1);
+    await store.startCompare("c2", "c3");
+    expect(store.selectedStashIndex.value).toBeNull();
+    expect(store.stashDetail.value).toBeNull();
+
+    await store.selectStash(0);
+    store.selectUncommitted(true);
+    expect(store.selectedStashIndex.value).toBeNull();
+    expect(store.stashDetail.value).toBeNull();
+
+    // Hiding stashes clears active stash selection & detail
+    await store.selectStash(0);
+    expect(store.selectedStashIndex.value).toBe(0);
+    store.setShowStashes(false);
+    expect(store.showStashes.value).toBe(false);
+    expect(store.selectedStashIndex.value).toBeNull();
+    expect(store.stashDetail.value).toBeNull();
+
+    // Refresh clears active stash selection if that stash was dropped/popped without fetching stale detail (no 404 race)
+    store.setShowStashes(true);
+    await store.selectStash(1);
+    mockedStashDetail.mockClear();
+    mockedStashes.mockResolvedValueOnce(makeStashesResponse("main", [makeStash(0)]));
+    await store.refresh();
+    expect(store.selectedStashIndex.value).toBeNull();
+    expect(store.stashDetail.value).toBeNull();
+    expect(mockedStashDetail).not.toHaveBeenCalled();
+
+    // Refresh reloads stash detail after stashes list confirms selected stash still exists
+    await store.selectStash(0);
+    mockedStashDetail.mockClear();
+    mockedStashes.mockResolvedValueOnce(makeStashesResponse("main", [makeStash(0)]));
+    await store.refresh();
+    expect(store.selectedStashIndex.value).toBe(0);
+    expect(mockedStashDetail).toHaveBeenCalledTimes(1);
+
+    // Root switch clears remotes/stashes/stashDetail and reloads for new root
+    await store.selectStash(0);
+    mockedRemotes.mockResolvedValueOnce(makeRemotesResponse("channel:wt"));
+    mockedStashes.mockResolvedValueOnce(makeStashesResponse("channel:wt", []));
+    await store.selectRoot("channel:wt");
+    expect(store.selectedStashIndex.value).toBeNull();
+    expect(store.stashDetail.value).toBeNull();
+    expect(store.stashes.value).toEqual([]);
+    expect(store.remotes.value[0]?.fetchUrl).toContain("channel:wt");
+
+    // Room switch aborts & wipes remotes/stashes/stashDetail
+    roomId.value = "room-2";
+    await nextTick();
+    expect(store.remotes.value).toEqual([]);
+    expect(store.stashes.value).toEqual([]);
+    expect(store.selectedStashIndex.value).toBeNull();
+    expect(store.stashDetail.value).toBeNull();
   });
 });

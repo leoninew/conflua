@@ -16,20 +16,40 @@ import {
   fetchWorkspaceGitDiff,
   fetchWorkspaceGitLog,
   fetchWorkspaceGitRefs,
+  fetchWorkspaceGitRemotes,
+  fetchWorkspaceGitStashDetail,
+  fetchWorkspaceGitStashDiff,
+  fetchWorkspaceGitStashes,
+  fetchWorkspaceGitTagDetail,
   fetchWorkspaceRoots,
   fetchWorkspaceTree,
   postWorkspaceGitAbort,
-  postWorkspaceGitCherryPick,
   postWorkspaceGitCheckout,
+  postWorkspaceGitCherryPick,
   postWorkspaceGitCommit,
+  postWorkspaceGitContinue,
   postWorkspaceGitCreateBranch,
+  postWorkspaceGitCreateTag,
   postWorkspaceGitDeleteBranch,
+  postWorkspaceGitDeleteRemoteBranch,
+  postWorkspaceGitDeleteTag,
   postWorkspaceGitDiscard,
   postWorkspaceGitFetch,
   postWorkspaceGitMerge,
   postWorkspaceGitPull,
   postWorkspaceGitPush,
+  postWorkspaceGitPushBranch,
+  postWorkspaceGitPushTag,
+  postWorkspaceGitRebase,
+  postWorkspaceGitRenameBranch,
+  postWorkspaceGitReset,
+  postWorkspaceGitRevert,
   postWorkspaceGitStage,
+  postWorkspaceGitStashApply,
+  postWorkspaceGitStashBranch,
+  postWorkspaceGitStashDrop,
+  postWorkspaceGitStashPop,
+  postWorkspaceGitStashPush,
   postWorkspaceGitUnstage,
   searchWorkspaceFiles,
 } from "@/services/workspaceFilesApi";
@@ -44,6 +64,11 @@ import type {
   WorkspaceGitDiffResponse,
   WorkspaceGitLogResponse,
   WorkspaceGitRefsResponse,
+  WorkspaceGitRemotesResponse,
+  WorkspaceGitStashDetailResponse,
+  WorkspaceGitStashDiffResponse,
+  WorkspaceGitStashesResponse,
+  WorkspaceGitTagDetailResponse,
   WorkspaceGitWriteResult,
   WorkspaceRootsResponse,
   WorkspaceSearchResponse,
@@ -359,6 +384,96 @@ const GIT_COMPARE_DIFF_FIXTURE: WorkspaceGitCompareDiffResponse = {
   isBinary: false,
   truncated: false,
   unifiedDiff: "@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;\n",
+};
+
+const GIT_REMOTES_FIXTURE: WorkspaceGitRemotesResponse = {
+  rootId: "main",
+  remotes: [
+    {
+      name: "origin",
+      fetchUrl: "https://example.com/org/conflua.git",
+      pushUrl: "https://example.com/org/conflua.git",
+    },
+    {
+      name: "upstream",
+      fetchUrl: "git@example.com:upstream/conflua.git",
+      pushUrl: "git@example.com:upstream/conflua.git",
+    },
+  ],
+};
+
+const GIT_STASHES_FIXTURE: WorkspaceGitStashesResponse = {
+  rootId: "main",
+  stashes: [
+    {
+      index: 0,
+      selector: "stash@{0}",
+      sha: "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
+      shortSha: "aaaa1111",
+      parentSha: "5f88f5900123456789abcdef0123456789abcdef",
+      branchName: "develop",
+      createdAt: "2027-01-02T16:30:00+08:00",
+      message: "On develop: wip work",
+    },
+  ],
+};
+
+const GIT_STASH_DETAIL_FIXTURE: WorkspaceGitStashDetailResponse = {
+  rootId: "main",
+  ...GIT_STASHES_FIXTURE.stashes[0]!,
+  files: [
+    {
+      path: "src/app.ts",
+      oldPath: null,
+      status: "M",
+      insertions: 6,
+      deletions: 2,
+      isBinary: false,
+    },
+    {
+      path: "scratch.txt",
+      oldPath: null,
+      status: "?",
+      insertions: 3,
+      deletions: 0,
+      isBinary: false,
+    },
+  ],
+  totalFiles: 2,
+  truncated: false,
+  stats: { insertions: 9, deletions: 2 },
+};
+
+const GIT_STASH_DIFF_FIXTURE: WorkspaceGitStashDiffResponse = {
+  rootId: "main",
+  index: 0,
+  selector: "stash@{0}",
+  sha: "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
+  parentSha: "5f88f5900123456789abcdef0123456789abcdef",
+  path: "src/app.ts",
+  oldPath: "src/legacy.ts",
+  status: "R",
+  languageHint: "typescript",
+  originalExists: true,
+  modifiedExists: true,
+  originalContent: "const oldVal = 1;\n",
+  modifiedContent: "const newVal = 2;\n",
+  isBinary: false,
+  truncated: false,
+  unifiedDiff: "@@ -1 +1 @@\n-const oldVal = 1;\n+const newVal = 2;\n",
+};
+
+const GIT_TAG_DETAIL_FIXTURE: WorkspaceGitTagDetailResponse = {
+  rootId: "main",
+  name: "release/v1.0.0",
+  fullName: "refs/tags/release/v1.0.0",
+  isAnnotated: true,
+  targetSha: "d571d62c0123456789abcdef0123456789abcdef",
+  targetShortSha: "d571d62c",
+  taggerName: "Leon",
+  taggerEmail: "leon@example.com",
+  taggedAt: "2027-01-02T16:30:00+08:00",
+  message: "Release v1.0.0",
 };
 
 describe("workspaceFilesApi", () => {
@@ -1455,5 +1570,493 @@ describe("workspaceFilesApi", () => {
     await expect(
       fetchWorkspaceGitCompareDiff("room-1", { base: "5f88f590", head: "WORKING", path: "a.ts" }),
     ).rejects.toMatchObject({ kind: "contract_mismatch" });
+  });
+
+  it("fetches Stage 2 remotes, stashes, stash detail/diff, and tag detail with strict guards and proxy routing", async () => {
+    const controller = new AbortController();
+
+    // 1. Remotes
+    let transport = respond(GIT_REMOTES_FIXTURE);
+    await expect(
+      fetchWorkspaceGitRemotes("room-1", { rootId: "channel:ch-wb", signal: controller.signal }),
+    ).resolves.toEqual(GIT_REMOTES_FIXTURE);
+    const remotesUrl = new URL(
+      apiClient.getUri(transport.mock.calls[0][0]),
+      "https://example.test",
+    );
+    expect(remotesUrl.pathname).toBe("/api/room/room-1/workspace/git/remotes");
+    expect(Object.fromEntries(remotesUrl.searchParams)).toEqual({ root_id: "channel:ch-wb" });
+
+    // 2. Stashes list
+    transport = respond(GIT_STASHES_FIXTURE);
+    await expect(
+      fetchWorkspaceGitStashes("room-1", { rootId: "main", signal: controller.signal }),
+    ).resolves.toEqual(GIT_STASHES_FIXTURE);
+    const stashesUrl = new URL(
+      apiClient.getUri(transport.mock.calls[0][0]),
+      "https://example.test",
+    );
+    expect(stashesUrl.pathname).toBe("/api/room/room-1/workspace/git/stashes");
+    expect(Object.fromEntries(stashesUrl.searchParams)).toEqual({ root_id: "main" });
+
+    // 3. Stash detail
+    transport = respond(GIT_STASH_DETAIL_FIXTURE);
+    await expect(
+      fetchWorkspaceGitStashDetail("room-1", {
+        rootId: "main",
+        index: 0,
+        signal: controller.signal,
+      }),
+    ).resolves.toEqual(GIT_STASH_DETAIL_FIXTURE);
+    const stashDetailUrl = new URL(
+      apiClient.getUri(transport.mock.calls[0][0]),
+      "https://example.test",
+    );
+    expect(stashDetailUrl.pathname).toBe("/api/room/room-1/workspace/git/stashes/0");
+    expect(Object.fromEntries(stashDetailUrl.searchParams)).toEqual({ root_id: "main" });
+
+    // 4. Stash diff (with optional old_path)
+    transport = respond(GIT_STASH_DIFF_FIXTURE);
+    await expect(
+      fetchWorkspaceGitStashDiff("room-1", {
+        rootId: "main",
+        index: 0,
+        path: "src/app.ts",
+        oldPath: "src/legacy.ts",
+        signal: controller.signal,
+      }),
+    ).resolves.toEqual(GIT_STASH_DIFF_FIXTURE);
+    const stashDiffUrl = new URL(
+      apiClient.getUri(transport.mock.calls[0][0]),
+      "https://example.test",
+    );
+    expect(stashDiffUrl.pathname).toBe("/api/room/room-1/workspace/git/stashes/0/diff");
+    expect(Object.fromEntries(stashDiffUrl.searchParams)).toEqual({
+      root_id: "main",
+      path: "src/app.ts",
+      old_path: "src/legacy.ts",
+    });
+
+    // 5. Tag detail (supports slash in tag name via query parameter + lightweight nullable fields)
+    transport = respond(GIT_TAG_DETAIL_FIXTURE);
+    await expect(
+      fetchWorkspaceGitTagDetail("room-1", {
+        rootId: "main",
+        name: "release/v1.0.0",
+        signal: controller.signal,
+      }),
+    ).resolves.toEqual(GIT_TAG_DETAIL_FIXTURE);
+    const tagUrl = new URL(apiClient.getUri(transport.mock.calls[0][0]), "https://example.test");
+    expect(tagUrl.pathname).toBe("/api/room/room-1/workspace/git/tag");
+    expect(Object.fromEntries(tagUrl.searchParams)).toEqual({
+      root_id: "main",
+      name: "release/v1.0.0",
+    });
+
+    const lightweightTag: WorkspaceGitTagDetailResponse = {
+      ...GIT_TAG_DETAIL_FIXTURE,
+      isAnnotated: false,
+      taggerName: null,
+      taggerEmail: null,
+      taggedAt: null,
+      message: "",
+    };
+    respond(lightweightTag);
+    await expect(fetchWorkspaceGitTagDetail("room-1", { name: "v0.1.0" })).resolves.toEqual(
+      lightweightTag,
+    );
+
+    // Remote proxy routing for Stage 2 GET endpoints
+    selectDesktopPeer(desktopPeer({ targetId: "peer-remote-4" }));
+    const remoteProxy = respond(GIT_REMOTES_FIXTURE);
+    await fetchWorkspaceGitRemotes("room/4");
+    expect(remoteProxy.mock.calls[0][0].url).toBe(
+      "/local/remote-proxy/peer-remote-4/api/room/room%2F4/workspace/git/remotes",
+    );
+
+    const stashProxy = respond(GIT_STASH_DETAIL_FIXTURE);
+    await fetchWorkspaceGitStashDetail("room/4", { index: 2 });
+    expect(stashProxy.mock.calls[0][0].url).toBe(
+      "/local/remote-proxy/peer-remote-4/api/room/room%2F4/workspace/git/stashes/2",
+    );
+
+    const tagProxy = respond(GIT_TAG_DETAIL_FIXTURE);
+    await fetchWorkspaceGitTagDetail("room/4", { name: "release/v1.0.0" });
+    expect(tagProxy.mock.calls[0][0].url).toBe(
+      "/local/remote-proxy/peer-remote-4/api/room/room%2F4/workspace/git/tag",
+    );
+
+    resetRemoteContextForTest();
+
+    // Client-side guards (index bounds 0..=999, required path/name)
+    await expect(fetchWorkspaceGitStashDetail("room-1", { index: -1 })).rejects.toMatchObject({
+      kind: "contract_mismatch",
+    });
+    await expect(fetchWorkspaceGitStashDetail("room-1", { index: 1000 })).rejects.toMatchObject({
+      kind: "contract_mismatch",
+    });
+    await expect(fetchWorkspaceGitStashDetail("room-1", { index: 1.5 })).rejects.toMatchObject({
+      kind: "contract_mismatch",
+    });
+    await expect(
+      fetchWorkspaceGitStashDiff("room-1", { index: 0, path: "  " }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+    await expect(fetchWorkspaceGitTagDetail("room-1", { name: "   " })).rejects.toMatchObject({
+      kind: "contract_mismatch",
+    });
+
+    // Server-side contract guard mismatches
+    respond({ rootId: "main", remotes: [{ name: "", fetchUrl: "a", pushUrl: "b" }] });
+    await expect(fetchWorkspaceGitRemotes("room-1")).rejects.toMatchObject({
+      kind: "contract_mismatch",
+    });
+
+    respond({
+      ...GIT_STASHES_FIXTURE,
+      stashes: [{ ...GIT_STASHES_FIXTURE.stashes[0], index: -1 }],
+    });
+    await expect(fetchWorkspaceGitStashes("room-1")).rejects.toMatchObject({
+      kind: "contract_mismatch",
+    });
+
+    respond({ ...GIT_STASH_DETAIL_FIXTURE, totalFiles: -1 });
+    await expect(fetchWorkspaceGitStashDetail("room-1", { index: 0 })).rejects.toMatchObject({
+      kind: "contract_mismatch",
+    });
+
+    respond({ ...GIT_STASH_DIFF_FIXTURE, parentSha: "" });
+    await expect(
+      fetchWorkspaceGitStashDiff("room-1", { index: 0, path: "src/app.ts" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+
+    respond({ ...GIT_TAG_DETAIL_FIXTURE, isAnnotated: "yes" });
+    await expect(fetchWorkspaceGitTagDetail("room-1", { name: "v1.0.0" })).rejects.toMatchObject({
+      kind: "contract_mismatch",
+    });
+  });
+
+  it("supports Stage 2 backward-compatible extensions on commit, checkout, delete branch, and push", async () => {
+    const okResult: WorkspaceGitWriteResult = {
+      rootId: "main",
+      operation: "commit",
+      summary: "ok",
+      output: "",
+      headBranch: "develop",
+      headSha: "d571d62c",
+      upstream: "origin/develop",
+      ahead: 1,
+      behind: 0,
+      inProgressOp: null,
+      conflictedFiles: [],
+    };
+
+    // commit --amend
+    let transport = respond(okResult);
+    await postWorkspaceGitCommit("room-1", {
+      rootId: "main",
+      message: "fix: amend message",
+      amend: true,
+    });
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      message: "fix: amend message",
+      amend: true,
+    });
+
+    // checkout --detach
+    transport = respond({ ...okResult, operation: "checkout", headBranch: null });
+    await postWorkspaceGitCheckout("room-1", {
+      rootId: "channel:ch-wb",
+      ref: "d571d62c",
+      detach: true,
+    });
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "channel:ch-wb",
+      ref: "d571d62c",
+      detach: true,
+    });
+
+    // delete branch -D (force: true)
+    transport = respond({ ...okResult, operation: "branch-delete" });
+    await postWorkspaceGitDeleteBranch("room-1", {
+      rootId: "main",
+      name: "feat/unmerged",
+      force: true,
+    });
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      name: "feat/unmerged",
+      force: true,
+    });
+
+    // push --force-with-lease (never bare force) with runtime timeout
+    transport = respond({ ...okResult, operation: "push" });
+    await postWorkspaceGitPush("room-1", {
+      rootId: "main",
+      remote: "origin",
+      setUpstream: true,
+      forceWithLease: true,
+    });
+    const pushBody = JSON.parse(String(transport.mock.calls[0][0].data)) as Record<string, unknown>;
+    expect(pushBody).toEqual({
+      rootId: "main",
+      remote: "origin",
+      setUpstream: true,
+      forceWithLease: true,
+    });
+    expect(pushBody).not.toHaveProperty("force");
+    expect(transport.mock.calls[0][0].timeout).toBe(HTTP_TIMEOUT_MS.runtime);
+  });
+
+  it("sends Stage 2 stash, tag, branch, revert, rebase, reset, and continue POST contracts with timeouts and guards", async () => {
+    const makeResult = (operation: string): WorkspaceGitWriteResult => ({
+      rootId: "main",
+      operation,
+      summary: `completed ${operation}`,
+      output: "",
+      headBranch: "develop",
+      headSha: "d571d62c",
+      upstream: "origin/develop",
+      ahead: 0,
+      behind: 0,
+      inProgressOp: null,
+      conflictedFiles: [],
+    });
+
+    // Stash write endpoints
+    let transport = respond(makeResult("stash-push"));
+    await postWorkspaceGitStashPush("room-1", {
+      rootId: "main",
+      message: "  wip feature  ",
+      includeUntracked: true,
+    });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/stash/push");
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      message: "wip feature",
+      includeUntracked: true,
+    });
+
+    transport = respond(makeResult("stash-apply"));
+    await postWorkspaceGitStashApply("room-1", { rootId: "main", index: 0 });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/stash/apply");
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      index: 0,
+    });
+
+    transport = respond(makeResult("stash-pop"));
+    await postWorkspaceGitStashPop("room-1", { index: 1 });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/stash/pop");
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      index: 1,
+    });
+
+    transport = respond(makeResult("stash-drop"));
+    await postWorkspaceGitStashDrop("room-1", { index: 2 });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/stash/drop");
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      index: 2,
+    });
+
+    transport = respond(makeResult("stash-branch"));
+    await postWorkspaceGitStashBranch("room-1", { index: 0, name: "feat/from-stash" });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/stash/branch");
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      index: 0,
+      name: "feat/from-stash",
+    });
+
+    // Tag write endpoints (all remote-capable -> runtime timeout)
+    transport = respond(makeResult("tag-create"));
+    await postWorkspaceGitCreateTag("room-1", {
+      name: "release/v1.0.0",
+      targetSha: "d571d62c",
+      annotated: true,
+      message: "Release notes",
+      push: true,
+      remote: "origin",
+    });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/tags");
+    expect(transport.mock.calls[0][0].timeout).toBe(HTTP_TIMEOUT_MS.runtime);
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      name: "release/v1.0.0",
+      targetSha: "d571d62c",
+      annotated: true,
+      message: "Release notes",
+      push: true,
+      remote: "origin",
+    });
+
+    transport = respond(makeResult("tag-delete"));
+    await postWorkspaceGitDeleteTag("room-1", {
+      name: "release/v1.0.0",
+      deleteRemote: true,
+      remote: "origin",
+    });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/tag/delete");
+    expect(transport.mock.calls[0][0].timeout).toBe(HTTP_TIMEOUT_MS.runtime);
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      name: "release/v1.0.0",
+      deleteRemote: true,
+      remote: "origin",
+    });
+
+    transport = respond(makeResult("tag-push"));
+    await postWorkspaceGitPushTag("room-1", { name: "release/v1.0.0", remote: "upstream" });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/tag/push");
+    expect(transport.mock.calls[0][0].timeout).toBe(HTTP_TIMEOUT_MS.runtime);
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      name: "release/v1.0.0",
+      remote: "upstream",
+    });
+
+    // Branch rename / push / delete remote
+    transport = respond(makeResult("branch-rename"));
+    await postWorkspaceGitRenameBranch("room-1", {
+      oldName: "feat/old",
+      newName: "feat/new",
+    });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/branch/rename");
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      oldName: "feat/old",
+      newName: "feat/new",
+    });
+
+    transport = respond(makeResult("branch-push"));
+    await postWorkspaceGitPushBranch("room-1", {
+      name: "feat/new",
+      remote: "origin",
+      setUpstream: true,
+      forceWithLease: true,
+    });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/branch/push");
+    expect(transport.mock.calls[0][0].timeout).toBe(HTTP_TIMEOUT_MS.runtime);
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      name: "feat/new",
+      remote: "origin",
+      setUpstream: true,
+      forceWithLease: true,
+    });
+
+    transport = respond(makeResult("remote-branch-delete"));
+    await postWorkspaceGitDeleteRemoteBranch("room-1", {
+      remote: "origin",
+      branch: "feat/stale",
+    });
+    expect(transport.mock.calls[0][0].url).toBe(
+      "/api/room/room-1/workspace/git/remote-branch/delete",
+    );
+    expect(transport.mock.calls[0][0].timeout).toBe(HTTP_TIMEOUT_MS.runtime);
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      remote: "origin",
+      branch: "feat/stale",
+    });
+
+    // Revert, Rebase, Reset, Continue
+    transport = respond(makeResult("revert"));
+    await postWorkspaceGitRevert("room-1", { sha: "d571d62c" });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/revert");
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      sha: "d571d62c",
+    });
+
+    transport = respond(makeResult("rebase"));
+    await postWorkspaceGitRebase("room-1", { ref: "origin/develop" });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/rebase");
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      ref: "origin/develop",
+    });
+
+    transport = respond(makeResult("reset"));
+    await postWorkspaceGitReset("room-1", { sha: "5f88f590", mode: "mixed" });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/reset");
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "main",
+      sha: "5f88f590",
+      mode: "mixed",
+    });
+
+    transport = respond(makeResult("continue"));
+    await postWorkspaceGitContinue("room-1", { rootId: "channel:ch-wb" });
+    expect(transport.mock.calls[0][0].url).toBe("/api/room/room-1/workspace/git/continue");
+    expect(JSON.parse(String(transport.mock.calls[0][0].data))).toEqual({
+      rootId: "channel:ch-wb",
+    });
+
+    // Client-side validation guards
+    await expect(postWorkspaceGitStashApply("room-1", { index: -1 })).rejects.toMatchObject({
+      kind: "contract_mismatch",
+    });
+    await expect(
+      postWorkspaceGitStashBranch("room-1", { index: 0, name: "  " }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+    await expect(
+      postWorkspaceGitCreateTag("room-1", { name: "v1.0.0", annotated: true, message: "   " }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+    await expect(
+      postWorkspaceGitRenameBranch("room-1", { oldName: "a", newName: "" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+    await expect(
+      postWorkspaceGitDeleteRemoteBranch("room-1", { remote: " ", branch: "feat" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+    await expect(
+      postWorkspaceGitReset("room-1", {
+        sha: "5f88f590",
+        mode: "invalid" as unknown as "soft",
+      }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+
+    // Semantic error propagation for new Stage 2 error codes
+    apiClient.defaults.adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      throw new axios.AxiosError("Not Found", "ERR_BAD_REQUEST", config, undefined, {
+        config,
+        data: {
+          code: "workspace_git_stash_not_found",
+          error: "Stash stash@{9} was not found.",
+          requestId: "req_stash_404",
+        },
+        status: 404,
+        statusText: "",
+        headers: { "content-type": "application/json" },
+      });
+    }) as AxiosAdapter;
+    await expect(postWorkspaceGitStashPop("room-1", { index: 9 })).rejects.toMatchObject({
+      kind: "http_error",
+      status: 404,
+      code: "workspace_git_stash_not_found",
+      requestId: "req_stash_404",
+    });
+
+    apiClient.defaults.adapter = vi.fn(async (config: InternalAxiosRequestConfig) => {
+      throw new axios.AxiosError("Conflict", "ERR_BAD_REQUEST", config, undefined, {
+        config,
+        data: {
+          code: "workspace_git_tag_exists",
+          error: "Tag v1.0.0 already exists.",
+          requestId: "req_tag_409",
+        },
+        status: 409,
+        statusText: "",
+        headers: { "content-type": "application/json" },
+      });
+    }) as AxiosAdapter;
+    await expect(postWorkspaceGitCreateTag("room-1", { name: "v1.0.0" })).rejects.toMatchObject({
+      kind: "http_error",
+      status: 409,
+      code: "workspace_git_tag_exists",
+      requestId: "req_tag_409",
+    });
   });
 });

@@ -80,7 +80,7 @@ export function formatWorkspacePathReference(rawPath: string): string {
 
 export interface BuildWorkspaceTabContextMenuParams {
   tab: Pick<WorkspaceTab, "key" | "path" | "viewKind" | "loading" | "error" | "diffData"> &
-    Partial<Pick<WorkspaceTab, "commitDiffData" | "compareDiffData">>;
+    Partial<Pick<WorkspaceTab, "commitDiffData" | "compareDiffData" | "stashDiffData">>;
   tabIndex: number;
   tabCount: number;
   canQuoteToChat: boolean;
@@ -108,7 +108,8 @@ export function buildWorkspaceTabContextMenuItems(
   const isDeletedDiff =
     (tab.viewKind === "diff" && tab.diffData?.modifiedExists === false) ||
     (tab.viewKind === "commit-diff" && tab.commitDiffData?.modifiedExists === false) ||
-    (tab.viewKind === "commit-compare-diff" && tab.compareDiffData?.modifiedExists === false);
+    (tab.viewKind === "commit-compare-diff" && tab.compareDiffData?.modifiedExists === false) ||
+    (tab.viewKind === "stash-diff" && tab.stashDiffData?.modifiedExists === false);
   const hasError = Boolean(tab.error);
   const canCloseRight = params.tabIndex >= 0 && params.tabIndex < params.tabCount - 1;
 
@@ -172,7 +173,8 @@ export function buildWorkspaceTabContextMenuItems(
   } else if (
     (tab.viewKind === "diff" ||
       tab.viewKind === "commit-diff" ||
-      tab.viewKind === "commit-compare-diff") &&
+      tab.viewKind === "commit-compare-diff" ||
+      tab.viewKind === "stash-diff") &&
     params.onViewSourceFile
   ) {
     items.push({

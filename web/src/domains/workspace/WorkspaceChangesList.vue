@@ -16,7 +16,7 @@
       </button>
     </div>
 
-    <div v-else-if="isGloballyClean" class="ws-changes-empty">
+    <div v-else-if="workspace.rootChanges.value.length === 0" class="ws-changes-empty">
       <span class="ws-changes-empty-icon">
         <CheckCircle2 :size="18" aria-hidden="true" />
       </span>
@@ -89,12 +89,37 @@
                 rows="2"
                 :value="commitMessage(group.rootId)"
                 :disabled="isRootBusy(group.rootId)"
-                :placeholder="t('workspace.changes.commitPlaceholder')"
+                :placeholder="
+                  amendLoadingRoots.has(group.rootId)
+                    ? t('workspace.changes.amendLoading')
+                    : t('workspace.changes.commitPlaceholder')
+                "
                 :aria-label="t('workspace.changes.commitPlaceholder')"
                 data-testid="ws-changes-commit-input"
                 @input="onCommitInput($event, group.rootId)"
                 @keydown="onCommitKeydown($event, group)"
               />
+              <label
+                class="ws-amend-row"
+                :class="{ 'is-disabled': !group.headSha || isRootBusy(group.rootId) }"
+                :title="!group.headSha ? t('workspace.changes.amendNoHeadHint') : undefined"
+              >
+                <input
+                  type="checkbox"
+                  class="ws-amend-checkbox"
+                  :checked="isAmend(group.rootId)"
+                  :disabled="!group.headSha || isRootBusy(group.rootId)"
+                  data-testid="ws-changes-amend-checkbox"
+                  @change="onToggleAmend($event, group)"
+                />
+                <span>{{ t("workspace.changes.amendLabel") }}</span>
+                <LoaderCircle
+                  v-if="amendLoadingRoots.has(group.rootId)"
+                  class="ws-spin ws-amend-spinner"
+                  :size="11"
+                  aria-hidden="true"
+                />
+              </label>
               <button
                 type="button"
                 class="ws-commit-btn"
@@ -110,14 +135,34 @@
                 />
                 <span>
                   {{
-                    sections(group).staged.length > 0
-                      ? t("workspace.changes.commitWithCount", {
-                          count: sections(group).staged.length,
-                        })
-                      : t("workspace.changes.commit")
+                    isAmend(group.rootId)
+                      ? sections(group).staged.length > 0
+                        ? t("workspace.changes.amendCommitWithCount", {
+                            count: sections(group).staged.length,
+                          })
+                        : t("workspace.changes.amendCommit")
+                      : sections(group).staged.length > 0
+                        ? t("workspace.changes.commitWithCount", {
+                            count: sections(group).staged.length,
+                          })
+                        : t("workspace.changes.commit")
                   }}
                 </span>
               </button>
+            </div>
+
+            <div
+              v-if="group.files.length === 0"
+              class="ws-changes-empty"
+              data-testid="ws-changes-clean-root"
+            >
+              <span class="ws-changes-empty-icon">
+                <CheckCircle2 :size="18" aria-hidden="true" />
+              </span>
+              <div class="ws-changes-empty-copy">
+                <p class="ws-changes-empty-title">{{ t("workspace.sidebar.changesEmptyTitle") }}</p>
+                <p class="ws-changes-empty-hint">{{ t("workspace.sidebar.changesEmptyHint") }}</p>
+              </div>
             </div>
 
             <div
@@ -129,6 +174,17 @@
                 <AlertTriangle :size="12" aria-hidden="true" />
                 <span class="ws-section-title">{{ t("workspace.changes.sectionConflicted") }}</span>
                 <span class="ws-section-count">{{ sections(group).conflicted.length }}</span>
+                <button
+                  type="button"
+                  class="ws-section-action-btn"
+                  :disabled="isRootBusy(group.rootId)"
+                  :title="t('workspace.changes.stageAll')"
+                  :aria-label="t('workspace.changes.stageAll')"
+                  data-testid="ws-changes-stage-conflicted-all"
+                  @click.stop="onRequestStageConflictedAll(group)"
+                >
+                  <Plus :size="12" aria-hidden="true" />
+                </button>
               </div>
               <ul class="ws-change-files">
                 <li
@@ -161,6 +217,21 @@
                         t("workspace.changes.conflictBadge")
                       }}</span>
                     </button>
+                    <div class="ws-change-actions">
+                      <button
+                        type="button"
+                        class="ws-row-action-btn"
+                        :disabled="isRootBusy(group.rootId)"
+                        :title="t('workspace.changes.stageFile', { name: fileBaseName(file.path) })"
+                        :aria-label="
+                          t('workspace.changes.stageFile', { name: fileBaseName(file.path) })
+                        "
+                        data-testid="ws-changes-stage-conflicted-file"
+                        @click.stop="onRequestStageFile(group, file)"
+                      >
+                        <Plus :size="12" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
                 </li>
               </ul>
@@ -395,11 +466,12 @@
     Plus,
     Undo2,
   } from "@lucide/vue";
-  import { computed, reactive, ref, watch } from "vue";
+  import { computed, getCurrentScope, onScopeDispose, reactive, ref, watch } from "vue";
 
   import { ApiClientError } from "@/services/api";
   import { openContextMenuFromEvent, openContextMenuFromKeyboard } from "@/services/contextMenu";
   import {
+    fetchWorkspaceGitCommitDetail,
     postWorkspaceGitCommit,
     postWorkspaceGitDiscard,
     postWorkspaceGitStage,
@@ -467,7 +539,10 @@
   );
 
   const commitMessages = reactive<Record<string, string>>({});
+  const amendRoots = reactive<Record<string, boolean>>({});
+  const amendLoadingRoots = reactive(new Set<string>());
   const busyRootIds = reactive(new Set<string>());
+  const amendPrefillControllers = new Map<string, AbortController>();
 
   type ChangeActionKind = "stage" | "unstage" | "discard" | "commit";
   type ActionDialogState = {
@@ -503,14 +578,6 @@
   }
 
   const actionDialog = ref<ActionDialogState>(emptyDialogState());
-
-  const isGloballyClean = computed(() => {
-    const groups = props.workspace.rootChanges.value;
-    if (groups.length === 0) {
-      return false;
-    }
-    return groups.every((group) => group.isGitRepo && group.files.length === 0);
-  });
 
   const isAnyDialogRootBusy = computed(
     () => Boolean(actionDialog.value.rootId) && busyRootIds.has(actionDialog.value.rootId),
@@ -555,16 +622,90 @@
     return commitMessages[rootId] ?? "";
   }
 
+  function isAmend(rootId: string): boolean {
+    return Boolean(amendRoots[rootId]);
+  }
+
+  function abortAmendPrefill(rootId?: string): void {
+    if (rootId !== undefined) {
+      const existing = amendPrefillControllers.get(rootId);
+      if (existing) {
+        existing.abort();
+        amendPrefillControllers.delete(rootId);
+      }
+      amendLoadingRoots.delete(rootId);
+      return;
+    }
+    for (const controller of amendPrefillControllers.values()) {
+      controller.abort();
+    }
+    amendPrefillControllers.clear();
+    amendLoadingRoots.clear();
+  }
+
+  async function setAmend(group: WorkspaceRootChanges, enabled: boolean): Promise<void> {
+    if (enabled && !group.headSha) {
+      amendRoots[group.rootId] = false;
+      return;
+    }
+    amendRoots[group.rootId] = enabled;
+    if (!enabled) {
+      abortAmendPrefill(group.rootId);
+      return;
+    }
+    const roomId = props.workspace.roomId.value;
+    if (!roomId || !group.headSha || commitMessage(group.rootId).trim().length > 0) {
+      return;
+    }
+    abortAmendPrefill(group.rootId);
+    const controller = new AbortController();
+    amendPrefillControllers.set(group.rootId, controller);
+    amendLoadingRoots.add(group.rootId);
+    try {
+      const detail = await fetchWorkspaceGitCommitDetail(roomId, {
+        rootId: group.rootId,
+        sha: group.headSha,
+        signal: controller.signal,
+      });
+      if (
+        controller.signal.aborted ||
+        props.workspace.roomId.value !== roomId ||
+        !amendRoots[group.rootId] ||
+        commitMessage(group.rootId).trim().length > 0
+      ) {
+        return;
+      }
+      const fullMessage = detail.body.trim()
+        ? `${detail.subject}\n\n${detail.body}`
+        : detail.subject;
+      commitMessages[group.rootId] = fullMessage;
+    } catch {
+      // Prefill is best-effort; user can still type message manually.
+    } finally {
+      if (amendPrefillControllers.get(group.rootId) === controller) {
+        amendPrefillControllers.delete(group.rootId);
+        amendLoadingRoots.delete(group.rootId);
+      }
+    }
+  }
+
+  function onToggleAmend(event: Event, group: WorkspaceRootChanges): void {
+    const checked = Boolean((event.target as HTMLInputElement | null)?.checked);
+    void setAmend(group, checked);
+  }
+
   function canCommit(group: WorkspaceRootChanges): boolean {
     if (isRootBusy(group.rootId)) {
       return false;
     }
     const grouped = sections(group);
-    return (
-      grouped.conflicted.length === 0 &&
-      grouped.staged.length > 0 &&
-      commitMessage(group.rootId).trim().length > 0
-    );
+    if (grouped.conflicted.length > 0 || commitMessage(group.rootId).trim().length === 0) {
+      return false;
+    }
+    if (isAmend(group.rootId)) {
+      return Boolean(group.headSha);
+    }
+    return grouped.staged.length > 0;
   }
 
   function isSelected(rootId: string, path: string): boolean {
@@ -754,6 +895,26 @@
     );
   }
 
+  function onRequestStageConflictedAll(group: WorkspaceRootChanges): void {
+    if (isRootBusy(group.rootId)) {
+      return;
+    }
+    const paths = sections(group).conflicted.map((file) => file.path);
+    if (paths.length === 0) {
+      return;
+    }
+    confirmIfBusyThenRun(group, "stage", () =>
+      executeRootWrite(
+        group.rootId,
+        "stage",
+        async (roomId) => {
+          await postWorkspaceGitStage(roomId, { rootId: group.rootId, paths });
+        },
+        { refreshDiffPaths: paths },
+      ),
+    );
+  }
+
   function onRequestUnstageFile(group: WorkspaceRootChanges, file: WorkspaceChangedFile): void {
     if (isRootBusy(group.rootId)) {
       return;
@@ -825,14 +986,21 @@
       return;
     }
     const message = commitMessage(group.rootId);
+    const amend = isAmend(group.rootId);
     confirmIfBusyThenRun(group, "commit", () =>
       executeRootWrite(
         group.rootId,
         "commit",
         async (roomId) => {
-          await postWorkspaceGitCommit(roomId, { rootId: group.rootId, message });
+          await postWorkspaceGitCommit(roomId, {
+            rootId: group.rootId,
+            message,
+            ...(amend ? { amend: true } : {}),
+          });
           if (props.workspace.roomId.value === roomId) {
             commitMessages[group.rootId] = "";
+            amendRoots[group.rootId] = false;
+            abortAmendPrefill(group.rootId);
           }
         },
         { notifyGraph: true },
@@ -941,16 +1109,27 @@
     () => props.workspace.roomId.value,
     () => {
       closeDialog();
+      abortAmendPrefill();
       busyRootIds.clear();
       for (const key of Object.keys(commitMessages)) {
         delete commitMessages[key];
       }
+      for (const key of Object.keys(amendRoots)) {
+        delete amendRoots[key];
+      }
     },
   );
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      abortAmendPrefill();
+    });
+  }
 
   defineExpose({
     onRequestStageFile,
     onRequestStageAll,
+    onRequestStageConflictedAll,
     onRequestUnstageFile,
     onRequestUnstageAll,
     onRequestDiscardFile,
@@ -958,7 +1137,10 @@
     onConfirmDialog,
     onChangeRootContextMenu,
     onChangeFileContextMenu,
+    setAmend,
+    canCommit,
     commitMessages,
+    amendRoots,
   });
 </script>
 
@@ -1205,6 +1387,32 @@
 
   .ws-commit-input:disabled {
     opacity: 0.55;
+  }
+
+  .ws-amend-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    line-height: 1.3;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .ws-amend-row.is-disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .ws-amend-checkbox {
+    width: 13px;
+    height: 13px;
+    accent-color: hsl(var(--primary-button));
+  }
+
+  .ws-amend-spinner {
+    color: hsl(var(--primary));
   }
 
   .ws-commit-btn {

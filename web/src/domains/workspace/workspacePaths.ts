@@ -7,7 +7,8 @@ export type WorkspaceTabViewKind =
   | "git-graph"
   | "commit-diff"
   | "commit-file"
-  | "commit-compare-diff";
+  | "commit-compare-diff"
+  | "stash-diff";
 
 export const GIT_GRAPH_TAB_KEY = "__git-graph__";
 
@@ -354,6 +355,11 @@ export function makeCommitCompareDiffTabKey(
   path: string,
 ): string {
   return `${rootId}\0${baseSha.trim()}\0${headKey.trim()}\0${normalizeRelativePath(path)}\0commit-compare-diff`;
+}
+
+export function makeStashDiffTabKey(rootId: string, stashIndex: number, path: string): string {
+  const safeIndex = Number.isInteger(stashIndex) && stashIndex >= 0 ? stashIndex : 0;
+  return `${rootId}\0stash@${safeIndex}\0${normalizeRelativePath(path)}\0stash-diff`;
 }
 
 export function makeDirKey(rootId: string, path: string): string {

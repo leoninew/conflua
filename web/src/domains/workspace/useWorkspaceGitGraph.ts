@@ -7,6 +7,9 @@ import {
   fetchWorkspaceGitCompare,
   fetchWorkspaceGitLog,
   fetchWorkspaceGitRefs,
+  fetchWorkspaceGitRemotes,
+  fetchWorkspaceGitStashDetail,
+  fetchWorkspaceGitStashes,
   postWorkspaceGitFetch,
   postWorkspaceGitPull,
   postWorkspaceGitPush,
@@ -22,6 +25,9 @@ import type {
   WorkspaceGitInProgressOp,
   WorkspaceGitLogOrder,
   WorkspaceGitRef,
+  WorkspaceGitRemote,
+  WorkspaceGitStash,
+  WorkspaceGitStashDetailResponse,
   WorkspaceGitWriteResult,
   WorkspaceRoot,
 } from "@/services/workspaceFilesApi";
@@ -247,6 +253,27 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
 
   const uncommittedSelected = ref(false);
 
+  const remotes = ref<WorkspaceGitRemote[]>([]);
+  const remotesLoading = ref(false);
+  const remotesError = ref<unknown>(null);
+
+  const stashes = ref<WorkspaceGitStash[]>([]);
+  const stashesLoading = ref(false);
+  const stashesError = ref<unknown>(null);
+  const showStashes = ref(true);
+
+  const selectedStashIndex = ref<number | null>(null);
+  const stashDetail = shallowRef<WorkspaceGitStashDetailResponse | null>(null);
+  const stashDetailLoading = ref(false);
+  const stashDetailError = ref<unknown>(null);
+
+  const selectedStash = computed<WorkspaceGitStash | null>(() => {
+    if (selectedStashIndex.value === null) {
+      return null;
+    }
+    return stashes.value.find((item) => item.index === selectedStashIndex.value) ?? null;
+  });
+
   const localBranches = computed(() => refs.value.filter((item) => item.kind === "local"));
   const remoteBranches = computed(() => refs.value.filter((item) => item.kind === "remote"));
   const tags = computed(() => refs.value.filter((item) => item.kind === "tag"));
@@ -278,11 +305,17 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
   let logRequestSeq = 0;
   let detailRequestSeq = 0;
   let compareRequestSeq = 0;
+  let remotesRequestSeq = 0;
+  let stashesRequestSeq = 0;
+  let stashDetailRequestSeq = 0;
 
   let refsController: AbortController | null = null;
   let logController: AbortController | null = null;
   let detailController: AbortController | null = null;
   let compareController: AbortController | null = null;
+  let remotesController: AbortController | null = null;
+  let stashesController: AbortController | null = null;
+  let stashDetailController: AbortController | null = null;
   let syncController: AbortController | null = null;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let authorTimer: ReturnType<typeof setTimeout> | null = null;
@@ -328,6 +361,21 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     compareController = null;
   }
 
+  function abortRemotes(): void {
+    remotesController?.abort();
+    remotesController = null;
+  }
+
+  function abortStashes(): void {
+    stashesController?.abort();
+    stashesController = null;
+  }
+
+  function abortStashDetail(): void {
+    stashDetailController?.abort();
+    stashDetailController = null;
+  }
+
   function abortSync(): void {
     syncController?.abort();
     syncController = null;
@@ -341,6 +389,9 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     abortLog();
     abortDetail();
     abortCompare();
+    abortRemotes();
+    abortStashes();
+    abortStashDetail();
     abortSync();
   }
 
@@ -366,6 +417,31 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
   function clearCompare(): void {
     clearCompareActiveState();
     compareAnchorSha.value = null;
+  }
+
+  function clearRemotesData(): void {
+    abortRemotes();
+    remotesRequestSeq += 1;
+    remotes.value = [];
+    remotesLoading.value = false;
+    remotesError.value = null;
+  }
+
+  function clearStashesData(): void {
+    abortStashes();
+    stashesRequestSeq += 1;
+    stashes.value = [];
+    stashesLoading.value = false;
+    stashesError.value = null;
+  }
+
+  function clearStashDetailState(): void {
+    abortStashDetail();
+    stashDetailRequestSeq += 1;
+    selectedStashIndex.value = null;
+    stashDetail.value = null;
+    stashDetailLoading.value = false;
+    stashDetailError.value = null;
   }
 
   function clearDetailCache(): void {
@@ -430,8 +506,12 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     clearLogData();
     clearDetailState();
     clearCompare();
+    clearRemotesData();
+    clearStashesData();
+    clearStashDetailState();
     clearDetailCache();
     uncommittedSelected.value = false;
+    showStashes.value = true;
     selectedBranches.value = [];
     commitOrder.value = "topo";
     firstParent.value = false;
@@ -716,6 +796,202 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     }
   }
 
+  async function loadRemotes(): Promise<void> {
+    const roomId = activeRoomId.value;
+    const rootId = selectedRootId.value;
+    if (disposed || !roomId || !rootId || !isSelectedRootGitRepo.value) {
+      clearRemotesData();
+      return;
+    }
+
+    abortRemotes();
+    const controller = new AbortController();
+    remotesController = controller;
+    const seq = ++remotesRequestSeq;
+    remotesLoading.value = true;
+    remotesError.value = null;
+
+    try {
+      const response = await fetchWorkspaceGitRemotes(roomId, {
+        rootId,
+        signal: controller.signal,
+      });
+      if (
+        disposed ||
+        seq !== remotesRequestSeq ||
+        controller.signal.aborted ||
+        activeRoomId.value !== roomId ||
+        selectedRootId.value !== rootId
+      ) {
+        return;
+      }
+      remotes.value = Array.isArray(response?.remotes) ? response.remotes : [];
+    } catch (error) {
+      if (
+        disposed ||
+        seq !== remotesRequestSeq ||
+        controller.signal.aborted ||
+        isWorkspaceRequestCanceledError(error)
+      ) {
+        return;
+      }
+      remotesError.value = error;
+    } finally {
+      if (seq === remotesRequestSeq) {
+        remotesLoading.value = false;
+        if (remotesController === controller) {
+          remotesController = null;
+        }
+      }
+    }
+  }
+
+  async function loadStashes(): Promise<void> {
+    const roomId = activeRoomId.value;
+    const rootId = selectedRootId.value;
+    if (disposed || !roomId || !rootId || !isSelectedRootGitRepo.value) {
+      clearStashesData();
+      clearStashDetailState();
+      return;
+    }
+
+    abortStashes();
+    const controller = new AbortController();
+    stashesController = controller;
+    const seq = ++stashesRequestSeq;
+    stashesLoading.value = true;
+    stashesError.value = null;
+
+    try {
+      const response = await fetchWorkspaceGitStashes(roomId, {
+        rootId,
+        signal: controller.signal,
+      });
+      if (
+        disposed ||
+        seq !== stashesRequestSeq ||
+        controller.signal.aborted ||
+        activeRoomId.value !== roomId ||
+        selectedRootId.value !== rootId
+      ) {
+        return;
+      }
+      const nextStashes = Array.isArray(response?.stashes) ? response.stashes : [];
+      stashes.value = nextStashes;
+      if (
+        selectedStashIndex.value !== null &&
+        !nextStashes.some((item) => item.index === selectedStashIndex.value)
+      ) {
+        clearStashDetailState();
+      }
+    } catch (error) {
+      if (
+        disposed ||
+        seq !== stashesRequestSeq ||
+        controller.signal.aborted ||
+        isWorkspaceRequestCanceledError(error)
+      ) {
+        return;
+      }
+      stashesError.value = error;
+    } finally {
+      if (seq === stashesRequestSeq) {
+        stashesLoading.value = false;
+        if (stashesController === controller) {
+          stashesController = null;
+        }
+      }
+    }
+  }
+
+  async function loadStashDetail(index: number, force = false): Promise<void> {
+    const roomId = activeRoomId.value;
+    const rootId = selectedRootId.value;
+    if (
+      disposed ||
+      !Number.isInteger(index) ||
+      index < 0 ||
+      !roomId ||
+      !rootId ||
+      !isSelectedRootGitRepo.value
+    ) {
+      return;
+    }
+
+    if (
+      !force &&
+      stashDetail.value &&
+      stashDetail.value.rootId === rootId &&
+      stashDetail.value.index === index &&
+      !stashDetailError.value
+    ) {
+      return;
+    }
+
+    abortStashDetail();
+    const controller = new AbortController();
+    stashDetailController = controller;
+    const seq = ++stashDetailRequestSeq;
+    stashDetail.value = null;
+    stashDetailLoading.value = true;
+    stashDetailError.value = null;
+
+    try {
+      const detail = await fetchWorkspaceGitStashDetail(roomId, {
+        rootId,
+        index,
+        signal: controller.signal,
+      });
+      if (
+        disposed ||
+        seq !== stashDetailRequestSeq ||
+        controller.signal.aborted ||
+        activeRoomId.value !== roomId ||
+        selectedRootId.value !== rootId ||
+        selectedStashIndex.value !== index
+      ) {
+        return;
+      }
+      stashDetail.value = detail;
+    } catch (error) {
+      if (
+        disposed ||
+        seq !== stashDetailRequestSeq ||
+        controller.signal.aborted ||
+        isWorkspaceRequestCanceledError(error)
+      ) {
+        return;
+      }
+      stashDetailError.value = error;
+    } finally {
+      if (seq === stashDetailRequestSeq) {
+        stashDetailLoading.value = false;
+        if (stashDetailController === controller) {
+          stashDetailController = null;
+        }
+      }
+    }
+  }
+
+  async function selectStash(index: number | null): Promise<void> {
+    if (index === null || !Number.isInteger(index) || index < 0) {
+      clearStashDetailState();
+      return;
+    }
+    clearDetailState();
+    clearCompareActiveState();
+    uncommittedSelected.value = false;
+    selectedStashIndex.value = index;
+    await loadStashDetail(index, false);
+  }
+
+  function setShowStashes(value: boolean): void {
+    showStashes.value = value;
+    if (!value && selectedStashIndex.value !== null) {
+      clearStashDetailState();
+    }
+  }
+
   async function selectCommit(sha: string | null, parentIndex = 0): Promise<void> {
     const trimmed = sha?.trim() || null;
     if (!trimmed) {
@@ -723,6 +999,7 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
       return;
     }
     clearCompareActiveState();
+    clearStashDetailState();
     uncommittedSelected.value = false;
     const normalizedParentIndex = normalizeParentIndex(parentIndex);
     selectedCommitSha.value = trimmed;
@@ -833,6 +1110,7 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     };
 
     clearDetailState();
+    clearStashDetailState();
     uncommittedSelected.value = false;
     compareAnchorSha.value = null;
 
@@ -919,6 +1197,7 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     }
     clearDetailState();
     clearCompareActiveState();
+    clearStashDetailState();
     uncommittedSelected.value = true;
   }
 
@@ -927,12 +1206,15 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     if (!activeRoomId.value || !selectedRootId.value || !isSelectedRootGitRepo.value) {
       clearDetailState();
       clearCompare();
+      clearRemotesData();
+      clearStashesData();
+      clearStashDetailState();
       uncommittedSelected.value = false;
       clearRefsData();
       clearLogData();
       return;
     }
-    await Promise.all([loadRefs(), loadLog({ append: false })]);
+    await Promise.all([loadRefs(), loadLog({ append: false }), loadRemotes(), loadStashes()]);
   }
 
   async function refresh(): Promise<void> {
@@ -941,6 +1223,7 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     const pendingSha = selectedCommitSha.value;
     const pendingParentIndex = selectedParentIndex.value;
     const pendingCompare = compareTarget.value ? { ...compareTarget.value } : null;
+    const hadSelectedStash = selectedStashIndex.value !== null;
     const tasks: Promise<void>[] = [loadCurrentRootData()];
     if (activeRoomId.value && selectedRootId.value && isSelectedRootGitRepo.value) {
       if (pendingSha) {
@@ -950,6 +1233,16 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
       }
     }
     await Promise.all(tasks);
+    if (
+      !disposed &&
+      hadSelectedStash &&
+      selectedStashIndex.value !== null &&
+      activeRoomId.value &&
+      selectedRootId.value &&
+      isSelectedRootGitRepo.value
+    ) {
+      await loadStashDetail(selectedStashIndex.value, true);
+    }
   }
 
   function applyWriteResultStatus(result: WorkspaceGitWriteResult): void {
@@ -1046,6 +1339,9 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     uncommittedSelected.value = false;
     clearDetailState();
     clearCompare();
+    clearRemotesData();
+    clearStashesData();
+    clearStashDetailState();
     clearRefsData();
     clearLogData();
     await loadCurrentRootData();
@@ -1208,6 +1504,9 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
       uncommittedSelected.value = false;
       clearDetailState();
       clearCompare();
+      clearRemotesData();
+      clearStashesData();
+      clearStashDetailState();
       clearRefsData();
       clearLogData();
       await loadCurrentRootData();
@@ -1244,6 +1543,9 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
       uncommittedSelected.value = false;
       clearDetailState();
       clearCompare();
+      clearRemotesData();
+      clearStashesData();
+      clearStashDetailState();
       clearRefsData();
       clearLogData();
       lastLoadedContextKey = null;
@@ -1260,6 +1562,9 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
       abortSync();
       clearDetailState();
       clearCompare();
+      clearRemotesData();
+      clearStashesData();
+      clearStashDetailState();
       uncommittedSelected.value = false;
       clearDetailCache();
       clearRefsData();
@@ -1271,6 +1576,9 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     flushPendingFilterInputs();
     clearDetailState();
     clearCompare();
+    clearRemotesData();
+    clearStashesData();
+    clearStashDetailState();
     uncommittedSelected.value = false;
     clearDetailCache();
     clearRefsData();
@@ -1299,6 +1607,9 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     uncommittedSelected.value = false;
     clearDetailState();
     clearCompare();
+    clearRemotesData();
+    clearStashesData();
+    clearStashDetailState();
     clearRefsData();
     clearLogData();
     if (options.autoLoad !== false && activeRoomId.value && preferredId) {
@@ -1373,9 +1684,26 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     compareError,
     isComparing,
     uncommittedSelected,
+    remotes,
+    remotesLoading,
+    remotesError,
+    stashes,
+    stashesLoading,
+    stashesError,
+    showStashes,
+    selectedStashIndex,
+    selectedStash,
+    stashDetail,
+    stashDetailLoading,
+    stashDetailError,
     selectRoot,
     loadRefs,
     loadLog,
+    loadRemotes,
+    loadStashes,
+    loadStashDetail,
+    selectStash,
+    setShowStashes,
     loadMore,
     refresh,
     setBranch,

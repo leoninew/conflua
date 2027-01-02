@@ -3,8 +3,10 @@ use crate::dto::{
     WorkspaceGitCommitDiffResponse, WorkspaceGitCommitFileResponse,
     WorkspaceGitCompareDiffResponse, WorkspaceGitCompareResponse, WorkspaceGitDiffResponse,
     WorkspaceGitLogOptions, WorkspaceGitLogResponse, WorkspaceGitPullMode,
-    WorkspaceGitRefsResponse, WorkspaceGitRootChanges, WorkspaceGitWriteResult, WorkspaceRootItem,
-    WorkspaceRootsResponse, WorkspaceSearchResponse, WorkspaceTreeResponse,
+    WorkspaceGitRefsResponse, WorkspaceGitRemotesResponse, WorkspaceGitResetMode,
+    WorkspaceGitRootChanges, WorkspaceGitStashDetailResponse, WorkspaceGitStashDiffResponse,
+    WorkspaceGitStashesResponse, WorkspaceGitTagDetailResponse, WorkspaceGitWriteResult,
+    WorkspaceRootItem, WorkspaceRootsResponse, WorkspaceSearchResponse, WorkspaceTreeResponse,
 };
 use crate::errors::WorkspaceFilesError;
 use crate::local_files::LocalWorkspaceFileReader;
@@ -328,6 +330,64 @@ impl WorkspaceFilesService {
         )
     }
 
+    pub fn git_remotes(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+    ) -> Result<WorkspaceGitRemotesResponse, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_remotes(root)
+    }
+
+    pub fn git_stashes(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+    ) -> Result<WorkspaceGitStashesResponse, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_stashes(root)
+    }
+
+    pub fn git_stash_detail(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        index: usize,
+    ) -> Result<WorkspaceGitStashDetailResponse, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader
+            .git_stash_detail(root, index, self.max_git_files, self.max_file_bytes)
+    }
+
+    pub fn git_stash_diff(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        index: usize,
+        path: &str,
+        old_path: Option<&str>,
+    ) -> Result<WorkspaceGitStashDiffResponse, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_stash_diff(
+            root,
+            index,
+            path,
+            old_path,
+            self.max_file_bytes,
+            self.max_unified_diff_chars,
+        )
+    }
+
+    pub fn git_tag_detail(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        name: &str,
+    ) -> Result<WorkspaceGitTagDetailResponse, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_tag_detail(root, name)
+    }
+
     pub fn git_fetch(
         &self,
         roots: &[WorkspaceRoot],
@@ -355,9 +415,11 @@ impl WorkspaceFilesService {
         root_id: &str,
         remote: Option<&str>,
         set_upstream: bool,
+        force_with_lease: bool,
     ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
         let root = resolve_workspace_root(roots, root_id)?;
-        self.git_reader.git_push(root, remote, set_upstream)
+        self.git_reader
+            .git_push(root, remote, set_upstream, force_with_lease)
     }
 
     pub fn git_stage(
@@ -397,9 +459,10 @@ impl WorkspaceFilesService {
         roots: &[WorkspaceRoot],
         root_id: &str,
         message: &str,
+        amend: bool,
     ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
         let root = resolve_workspace_root(roots, root_id)?;
-        self.git_reader.git_commit(root, message)
+        self.git_reader.git_commit(root, message, amend)
     }
 
     pub fn git_checkout(
@@ -407,9 +470,10 @@ impl WorkspaceFilesService {
         roots: &[WorkspaceRoot],
         root_id: &str,
         target_ref: &str,
+        detach: bool,
     ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
         let root = resolve_workspace_root(roots, root_id)?;
-        self.git_reader.git_checkout(root, target_ref)
+        self.git_reader.git_checkout(root, target_ref, detach)
     }
 
     pub fn git_create_branch(
@@ -430,9 +494,10 @@ impl WorkspaceFilesService {
         roots: &[WorkspaceRoot],
         root_id: &str,
         name: &str,
+        force: bool,
     ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
         let root = resolve_workspace_root(roots, root_id)?;
-        self.git_reader.git_delete_branch(root, name)
+        self.git_reader.git_delete_branch(root, name, force)
     }
 
     pub fn git_merge(
@@ -462,5 +527,176 @@ impl WorkspaceFilesService {
     ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
         let root = resolve_workspace_root(roots, root_id)?;
         self.git_reader.git_abort(root)
+    }
+
+    pub fn git_stash_push(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        message: Option<&str>,
+        include_untracked: bool,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader
+            .git_stash_push(root, message, include_untracked)
+    }
+
+    pub fn git_stash_apply(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        index: usize,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_stash_apply(root, index)
+    }
+
+    pub fn git_stash_pop(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        index: usize,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_stash_pop(root, index)
+    }
+
+    pub fn git_stash_drop(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        index: usize,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_stash_drop(root, index)
+    }
+
+    pub fn git_stash_branch(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        index: usize,
+        name: &str,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_stash_branch(root, index, name)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn git_create_tag(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        name: &str,
+        target_sha: Option<&str>,
+        annotated: bool,
+        message: Option<&str>,
+        push: bool,
+        remote: Option<&str>,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader
+            .git_create_tag(root, name, target_sha, annotated, message, push, remote)
+    }
+
+    pub fn git_delete_tag(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        name: &str,
+        delete_remote: bool,
+        remote: Option<&str>,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader
+            .git_delete_tag(root, name, delete_remote, remote)
+    }
+
+    pub fn git_push_tag(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        name: &str,
+        remote: Option<&str>,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_push_tag(root, name, remote)
+    }
+
+    pub fn git_rename_branch(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_rename_branch(root, old_name, new_name)
+    }
+
+    pub fn git_push_branch(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        name: &str,
+        remote: Option<&str>,
+        set_upstream: bool,
+        force_with_lease: bool,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader
+            .git_push_branch(root, name, remote, set_upstream, force_with_lease)
+    }
+
+    pub fn git_delete_remote_branch(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        remote: &str,
+        branch: &str,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader
+            .git_delete_remote_branch(root, remote, branch)
+    }
+
+    pub fn git_revert(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        sha: &str,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_revert(root, sha)
+    }
+
+    pub fn git_rebase(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        target_ref: &str,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_rebase(root, target_ref)
+    }
+
+    pub fn git_reset(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        sha: &str,
+        mode: WorkspaceGitResetMode,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_reset(root, sha, mode)
+    }
+
+    pub fn git_continue(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_continue(root)
     }
 }

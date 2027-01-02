@@ -1,7 +1,7 @@
 <template>
   <AppDialog
     :open="open"
-    :title="t('workspace.gitGraph.createBranchTitle')"
+    :title="dialogTitle"
     :busy="busy"
     content-class="ws-git-branch-dialog"
     :initial-focus="initialFocusSelector"
@@ -11,7 +11,7 @@
     <form class="ws-git-branch-form" data-testid="ws-gg-branch-dialog" @submit.prevent="onSubmit">
       <div class="ws-git-branch-meta">
         <span class="ws-git-branch-meta-label">
-          {{ t("workspace.gitGraph.createBranchStartPoint") }}
+          {{ metaLabel }}
         </span>
         <code class="ws-git-branch-start-sha" :title="startPoint">{{ startPointLabel }}</code>
       </div>
@@ -38,7 +38,10 @@
       </div>
 
       <label class="ws-git-branch-field">
-        <span class="ws-git-branch-label">{{ t("workspace.gitGraph.createBranchNameLabel") }}</span>
+        <span class="ws-git-branch-label">
+          <span>{{ inputLabel }}</span>
+          <span class="ws-git-branch-required" aria-hidden="true">*</span>
+        </span>
         <input
           ref="inputRef"
           v-model="branchName"
@@ -65,7 +68,7 @@
         </span>
       </label>
 
-      <label class="ws-git-branch-checkbox-row">
+      <label v-if="mode === 'create'" class="ws-git-branch-checkbox-row">
         <input
           v-model="checkoutAfterCreate"
           type="checkbox"
@@ -115,7 +118,7 @@
           @click="onSubmit"
         >
           <LoaderCircle v-if="busy" class="ws-git-branch-spin" :size="13" aria-hidden="true" />
-          <span>{{ t("workspace.gitGraph.createBranchConfirm") }}</span>
+          <span>{{ submitLabel }}</span>
         </button>
       </footer>
     </form>
@@ -131,11 +134,15 @@
   import type { WorkspaceBusyAgent } from "@/services/workspaceFilesApi";
   import { useWorkspaceText } from "./workspaceI18n";
 
+  export type WorkspaceGitBranchDialogMode = "create" | "rename" | "stash-branch";
+
   const props = withDefaults(
     defineProps<{
       open: boolean;
+      mode?: WorkspaceGitBranchDialogMode;
       startPoint: string;
       startPointLabel: string;
+      initialName?: string;
       busy?: boolean;
       busyAgents?: readonly WorkspaceBusyAgent[];
       serverError?: string;
@@ -143,6 +150,8 @@
       serverErrorRequestId?: string;
     }>(),
     {
+      mode: "create",
+      initialName: "",
       busy: false,
       busyAgents: () => [],
       serverError: "",
@@ -160,10 +169,46 @@
   const t = useWorkspaceText();
   const initialFocusSelector = '[data-field="branchName"]';
   const errorId = "ws-gg-branch-name-error";
-  const branchName = ref("");
+  const branchName = ref(props.initialName);
   const checkoutAfterCreate = ref(true);
   const touched = ref(false);
   const inputRef = ref<HTMLInputElement | null>(null);
+
+  const dialogTitle = computed(() => {
+    if (props.mode === "rename") {
+      return t("workspace.gitGraph.renameBranchTitle");
+    }
+    if (props.mode === "stash-branch") {
+      return t("workspace.gitGraph.stashBranchDialogTitle");
+    }
+    return t("workspace.gitGraph.createBranchTitle");
+  });
+
+  const metaLabel = computed(() => {
+    if (props.mode === "rename") {
+      return t("workspace.gitGraph.renameBranchCurrentLabel");
+    }
+    if (props.mode === "stash-branch") {
+      return t("workspace.gitGraph.stashBranchSourceLabel");
+    }
+    return t("workspace.gitGraph.createBranchStartPoint");
+  });
+
+  const inputLabel = computed(() =>
+    props.mode === "rename"
+      ? t("workspace.gitGraph.renameBranchNewLabel")
+      : t("workspace.gitGraph.createBranchNameLabel"),
+  );
+
+  const submitLabel = computed(() => {
+    if (props.mode === "rename") {
+      return t("workspace.gitGraph.renameBranchConfirm");
+    }
+    if (props.mode === "stash-branch") {
+      return t("workspace.gitGraph.stashBranchConfirm");
+    }
+    return t("workspace.gitGraph.createBranchConfirm");
+  });
 
   const validationError = computed(() => {
     const trimmed = branchName.value.trim();
@@ -173,11 +218,21 @@
     if (trimmed === "HEAD" || trimmed.startsWith("refs/") || validateWorktreeBaseBranch(trimmed)) {
       return t("workspace.gitGraph.createBranchNameInvalid");
     }
+    if (props.mode === "rename" && trimmed === props.initialName.trim()) {
+      return t("workspace.gitGraph.renameBranchSameError");
+    }
     return "";
   });
 
   const displayedError = computed(() => {
     if (!touched.value && !branchName.value.trim()) {
+      return "";
+    }
+    if (
+      props.mode === "rename" &&
+      !touched.value &&
+      branchName.value.trim() === props.initialName.trim()
+    ) {
       return "";
     }
     return validationError.value;
@@ -187,7 +242,7 @@
     () => props.open,
     (open) => {
       if (open) {
-        branchName.value = "";
+        branchName.value = props.mode === "rename" ? props.initialName : "";
         checkoutAfterCreate.value = true;
         touched.value = false;
       }
@@ -264,9 +319,16 @@
   }
 
   .ws-git-branch-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
     color: hsl(var(--foreground));
     font-size: var(--font-size-caption);
     font-weight: 500;
+  }
+
+  .ws-git-branch-required {
+    color: hsl(var(--destructive));
   }
 
   .ws-git-branch-input {

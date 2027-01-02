@@ -12,6 +12,7 @@ vi.mock("@/services/workspaceFilesApi", () => ({
   fetchWorkspaceGitCommitDiff: vi.fn(),
   fetchWorkspaceGitCommitFile: vi.fn(),
   fetchWorkspaceGitCompareDiff: vi.fn(),
+  fetchWorkspaceGitStashDiff: vi.fn(),
 }));
 
 import {
@@ -21,6 +22,7 @@ import {
   fetchWorkspaceGitCommitFile,
   fetchWorkspaceGitCompareDiff,
   fetchWorkspaceGitDiff,
+  fetchWorkspaceGitStashDiff,
   fetchWorkspaceRoots,
   fetchWorkspaceTree,
   searchWorkspaceFiles,
@@ -31,6 +33,7 @@ import {
   makeCommitCompareDiffTabKey,
   makeCommitDiffTabKey,
   makeCommitFileTabKey,
+  makeStashDiffTabKey,
 } from "@/domains/workspace/workspacePaths";
 
 const mockedRoots = vi.mocked(fetchWorkspaceRoots);
@@ -42,6 +45,7 @@ const mockedDiff = vi.mocked(fetchWorkspaceGitDiff);
 const mockedCommitDiff = vi.mocked(fetchWorkspaceGitCommitDiff);
 const mockedCommitFile = vi.mocked(fetchWorkspaceGitCommitFile);
 const mockedCompareDiff = vi.mocked(fetchWorkspaceGitCompareDiff);
+const mockedStashDiff = vi.mocked(fetchWorkspaceGitStashDiff);
 
 describe("useWorkspaceMultiRoot", () => {
   const scopes: EffectScope[] = [];
@@ -192,6 +196,24 @@ describe("useWorkspaceMultiRoot", () => {
       isBinary: false,
       truncated: false,
       unifiedDiff: "@@ -1 +1 @@\n-const base = 1;\n+const head = 2;\n",
+    }));
+    mockedStashDiff.mockImplementation(async (_roomId, opts) => ({
+      rootId: opts.rootId ?? "main",
+      index: opts.index,
+      selector: `stash@{${opts.index}}`,
+      sha: "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
+      parentSha: "5f88f5900123456789abcdef0123456789abcdef",
+      path: opts.path,
+      oldPath: opts.oldPath ?? null,
+      status: opts.oldPath ? "R" : "M",
+      languageHint: "typescript",
+      originalExists: true,
+      modifiedExists: true,
+      originalContent: "const before = 1;\n",
+      modifiedContent: "const stashed = 2;\n",
+      isBinary: false,
+      truncated: false,
+      unifiedDiff: "@@ -1 +1 @@\n-const before = 1;\n+const stashed = 2;\n",
     }));
     mockedSearch.mockResolvedValue({
       query: "README",
@@ -675,5 +697,75 @@ describe("useWorkspaceMultiRoot", () => {
     roomId.value = "room-2";
     await Promise.resolve();
     expect(store.gitGraphNavigationRequest.value).toBeNull();
+  });
+
+  it("opens, deduplicates, refreshes, and aborts stash-diff tabs cleanly", async () => {
+    const roomId = ref("room-1");
+    const store = createStore({
+      roomId,
+      autoLoad: false,
+      searchDebounceMs: 0,
+    });
+    await store.loadRoots(true);
+
+    const expectedKey = makeStashDiffTabKey("main", 0, "src/app.ts");
+    expect(expectedKey).toBe("main\0stash@0\0src/app.ts\0stash-diff");
+
+    const tab = store.openStashDiff("main", 0, "./src/app.ts", {
+      oldPath: "src/legacy.ts",
+      selector: "stash@{0}",
+    });
+    expect(tab.key).toBe(expectedKey);
+    expect(tab.viewKind).toBe("stash-diff");
+    expect(tab.stashIndex).toBe(0);
+    expect(tab.stashSelector).toBe("stash@{0}");
+    expect(tab.oldPath).toBe("src/legacy.ts");
+    expect(store.activeTabKey.value).toBe(expectedKey);
+
+    await vi.waitFor(() => {
+      expect(tab.loading).toBe(false);
+    });
+    expect(mockedStashDiff).toHaveBeenCalledWith(
+      "room-1",
+      expect.objectContaining({
+        rootId: "main",
+        index: 0,
+        path: "src/app.ts",
+        oldPath: "src/legacy.ts",
+      }),
+    );
+    expect(tab.stashDiffData?.selector).toBe("stash@{0}");
+    expect(tab.stashDiffData?.modifiedContent).toBe("const stashed = 2;\n");
+
+    // Re-opening same stash diff tab focuses without triggering a redundant request
+    mockedStashDiff.mockClear();
+    const again = store.openStashDiff("main", 0, "src/app.ts");
+    expect(again).toBe(tab);
+    expect(mockedStashDiff).not.toHaveBeenCalled();
+
+    // refreshTab forces reload of stash-diff
+    await store.refreshTab(expectedKey);
+    expect(mockedStashDiff).toHaveBeenCalledTimes(1);
+
+    // Closing an in-flight stash-diff tab aborts its AbortController
+    let aborted = false;
+    mockedStashDiff.mockImplementationOnce(
+      (_roomId, opts) =>
+        new Promise((_resolve, reject) => {
+          opts.signal?.addEventListener("abort", () => {
+            aborted = true;
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }),
+    );
+    const secondTab = store.openStashDiff("channel:ch-wb", 2, "README.md");
+    store.closeTab(secondTab.key);
+    expect(aborted).toBe(true);
+    expect(store.tabs.value.some((t) => t.key === secondTab.key)).toBe(false);
+
+    // Switching rooms clears stash-diff tabs
+    roomId.value = "room-2";
+    await Promise.resolve();
+    expect(store.tabs.value).toEqual([]);
   });
 });

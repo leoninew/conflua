@@ -28,7 +28,8 @@
             v-else-if="
               tab.viewKind === 'diff' ||
               tab.viewKind === 'commit-diff' ||
-              tab.viewKind === 'commit-compare-diff'
+              tab.viewKind === 'commit-compare-diff' ||
+              tab.viewKind === 'stash-diff'
             "
             class="ws-tab-icon"
             :size="14"
@@ -210,6 +211,35 @@
                 t("workspace.gitGraph.commitDiffRenameLabel", {
                   oldPath: activeTab.compareDiffData.oldPath,
                   path: activeTab.compareDiffData.path,
+                })
+              }}
+            </span>
+          </template>
+          <template v-else-if="activeTab.viewKind === 'stash-diff'">
+            <span
+              class="ws-commit-diff-chip"
+              data-testid="ws-stash-diff-meta"
+              :title="activeStashDiffRangeTitle"
+            >
+              <span v-if="activeTab.stashDiffData?.status" class="ws-commit-diff-status">
+                {{ formatStatusLetter(activeTab.stashDiffData.status) }}
+              </span>
+              <span>{{ activeStashDiffRangeText }}</span>
+            </span>
+            <span
+              v-if="activeTab.stashDiffData?.oldPath"
+              class="ws-commit-diff-rename"
+              :title="
+                t('workspace.gitGraph.commitDiffRenameLabel', {
+                  oldPath: activeTab.stashDiffData.oldPath,
+                  path: activeTab.stashDiffData.path,
+                })
+              "
+            >
+              {{
+                t("workspace.gitGraph.commitDiffRenameLabel", {
+                  oldPath: activeTab.stashDiffData.oldPath,
+                  path: activeTab.stashDiffData.path,
                 })
               }}
             </span>
@@ -688,7 +718,8 @@
     () =>
       activeTab.value?.viewKind === "diff" ||
       activeTab.value?.viewKind === "commit-diff" ||
-      activeTab.value?.viewKind === "commit-compare-diff",
+      activeTab.value?.viewKind === "commit-compare-diff" ||
+      activeTab.value?.viewKind === "stash-diff",
   );
   const activeDiffData = computed(() => {
     const tab = activeTab.value;
@@ -700,6 +731,9 @@
     }
     if (tab.viewKind === "commit-compare-diff") {
       return tab.compareDiffData ?? null;
+    }
+    if (tab.viewKind === "stash-diff") {
+      return tab.stashDiffData ?? null;
     }
     if (tab.viewKind === "diff") {
       return tab.diffData;
@@ -737,6 +771,12 @@
         ? t("workspace.gitGraph.compareDiffBaseLabel", { sha: baseShort })
         : undefined;
     }
+    if (tab.viewKind === "stash-diff") {
+      const parentShort = tab.stashDiffData?.parentSha.slice(0, 8) || "";
+      return parentShort
+        ? t("workspace.gitGraph.stashDiffBaseLabel", { sha: parentShort })
+        : undefined;
+    }
     return undefined;
   });
   const activeDiffModifiedLabel = computed(() => {
@@ -760,6 +800,13 @@
       return headShort
         ? t("workspace.gitGraph.compareDiffHeadLabel", { sha: headShort })
         : undefined;
+    }
+    if (tab.viewKind === "stash-diff") {
+      return (
+        tab.stashSelector ||
+        tab.stashDiffData?.selector ||
+        (tab.stashIndex !== undefined ? `stash@{${tab.stashIndex}}` : undefined)
+      );
     }
     return undefined;
   });
@@ -819,6 +866,30 @@
         ? t("workspace.gitGraph.compareDiffWorkingLabel")
         : (tab.compareDiffData?.headSha ?? tab.compareHeadSha ?? "");
     return `${baseFull} → ${headFull}`;
+  });
+  const activeStashDiffRangeText = computed(() => {
+    const tab = activeTab.value;
+    if (!tab || tab.viewKind !== "stash-diff") {
+      return "";
+    }
+    const selector =
+      tab.stashSelector ||
+      tab.stashDiffData?.selector ||
+      (tab.stashIndex !== undefined ? `stash@{${tab.stashIndex}}` : "");
+    const parentShort = tab.stashDiffData?.parentSha.slice(0, 8) || "";
+    return parentShort ? `${parentShort} → ${selector}` : selector;
+  });
+  const activeStashDiffRangeTitle = computed(() => {
+    const tab = activeTab.value;
+    if (!tab || tab.viewKind !== "stash-diff") {
+      return "";
+    }
+    const selector =
+      tab.stashSelector ||
+      tab.stashDiffData?.selector ||
+      (tab.stashIndex !== undefined ? `stash@{${tab.stashIndex}}` : "");
+    const parentFull = tab.stashDiffData?.parentSha ?? "";
+    return parentFull ? `${parentFull} → ${selector}` : selector;
   });
   const hasActiveTabContentActions = computed(
     () => activeTab.value !== null && activeTab.value.viewKind !== "git-graph",
@@ -915,11 +986,13 @@
         ? tab.commitDiffData?.languageHint
         : tab.viewKind === "commit-compare-diff"
           ? tab.compareDiffData?.languageHint
-          : tab.viewKind === "commit-file"
-            ? tab.commitFileData?.languageHint
-            : tab.viewKind === "diff"
-              ? tab.diffData?.languageHint
-              : tab.fileData?.languageHint;
+          : tab.viewKind === "stash-diff"
+            ? tab.stashDiffData?.languageHint
+            : tab.viewKind === "commit-file"
+              ? tab.commitFileData?.languageHint
+              : tab.viewKind === "diff"
+                ? tab.diffData?.languageHint
+                : tab.fileData?.languageHint;
     return formatLanguageLabel(tab.path, hint);
   });
 
@@ -937,6 +1010,13 @@
         ? t("workspace.gitGraph.compareDiffWorkingLabel")
         : tab.compareHeadShortSha || tab.compareHeadSha?.slice(0, 8) || "";
       return `${tab.path} (${baseShort} → ${headLabel})`;
+    }
+    if (tab.viewKind === "stash-diff") {
+      const selector =
+        tab.stashSelector ||
+        tab.stashDiffData?.selector ||
+        (tab.stashIndex !== undefined ? `stash@{${tab.stashIndex}}` : "");
+      return selector ? `${tab.path} (${selector})` : tab.path;
     }
     return tab.path;
   }
@@ -968,6 +1048,15 @@
             base: baseShort,
             head: headLabel,
           })
+        : tab.name;
+    }
+    if (tab.viewKind === "stash-diff") {
+      const selector =
+        tab.stashSelector ||
+        tab.stashDiffData?.selector ||
+        (tab.stashIndex !== undefined ? `stash@{${tab.stashIndex}}` : "");
+      return selector
+        ? t("workspace.gitGraph.tabStashDiff", { name: tab.name, selector })
         : tab.name;
     }
     if (tab.viewKind === "preview") {
@@ -1004,6 +1093,9 @@
     if (tab.viewKind === "commit-compare-diff") {
       return tab.compareDiffData ?? null;
     }
+    if (tab.viewKind === "stash-diff") {
+      return tab.stashDiffData ?? null;
+    }
     if (tab.viewKind === "diff") {
       return tab.diffData;
     }
@@ -1011,7 +1103,12 @@
   }
 
   function isDiffTabKind(viewKind: WorkspaceTab["viewKind"]): boolean {
-    return viewKind === "diff" || viewKind === "commit-diff" || viewKind === "commit-compare-diff";
+    return (
+      viewKind === "diff" ||
+      viewKind === "commit-diff" ||
+      viewKind === "commit-compare-diff" ||
+      viewKind === "stash-diff"
+    );
   }
 
   function canOpenExternalIdeForTab(tab: WorkspaceTab): boolean {

@@ -25,6 +25,9 @@ pub const MAX_GIT_BRANCH_LEN: usize = 256;
 pub const MAX_GIT_SEARCH_LEN: usize = 200;
 pub const MAX_GIT_AUTHOR_LEN: usize = 200;
 pub const MAX_GIT_PATH_LEN: usize = 2000;
+pub const MAX_GIT_STASH_INDEX: usize = 999;
+pub const MAX_GIT_STASH_MESSAGE_LEN: usize = 512;
+pub const MAX_GIT_TAG_MESSAGE_LEN: usize = 16_384;
 pub const DEFAULT_UNIFIED_DIFF_MAX_CHARS: usize = 512 * 1024;
 pub const BINARY_SNIFF_BYTES: usize = 8192;
 

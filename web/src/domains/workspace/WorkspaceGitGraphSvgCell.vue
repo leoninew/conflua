@@ -39,8 +39,22 @@
       fill="none"
     />
 
+    <g v-if="row.isStash" class="ws-git-node-stash">
+      <rect
+        :x="nodeX - 4.8"
+        :y="nodeY - 4.8"
+        width="9.6"
+        height="9.6"
+        rx="2"
+        fill="var(--ws-git-node-bg, hsl(var(--card)))"
+        :stroke="nodeColor"
+        stroke-width="1.8"
+      />
+      <rect :x="nodeX - 2" :y="nodeY - 2" width="4" height="4" rx="0.8" :fill="nodeColor" />
+    </g>
+
     <circle
-      v-if="row.isUncommitted"
+      v-else-if="row.isUncommitted"
       class="ws-git-node-uncommitted"
       :cx="nodeX"
       :cy="nodeY"

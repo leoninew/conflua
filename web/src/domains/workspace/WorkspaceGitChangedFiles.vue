@@ -313,7 +313,7 @@
       truncated?: boolean;
       stats?: { insertions: number; deletions: number } | null;
       emptyText?: string;
-      mode?: "commit" | "compare" | "uncommitted";
+      mode?: "commit" | "compare" | "uncommitted" | "stash";
       showContextMenu?: boolean;
       canViewSnapshot?: boolean;
       canViewFileHistory?: boolean;

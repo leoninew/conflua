@@ -15,6 +15,11 @@ vi.mock("@/services/workspaceFilesApi", () => ({
   fetchWorkspaceGitLog: vi.fn(),
   fetchWorkspaceGitCommitDetail: vi.fn(),
   fetchWorkspaceGitCompare: vi.fn(),
+  fetchWorkspaceGitRemotes: vi.fn(),
+  fetchWorkspaceGitStashes: vi.fn(),
+  fetchWorkspaceGitStashDetail: vi.fn(),
+  fetchWorkspaceGitStashDiff: vi.fn(),
+  fetchWorkspaceGitTagDetail: vi.fn(),
   postWorkspaceGitFetch: vi.fn(),
   postWorkspaceGitPull: vi.fn(),
   postWorkspaceGitPush: vi.fn(),
@@ -24,6 +29,21 @@ vi.mock("@/services/workspaceFilesApi", () => ({
   postWorkspaceGitMerge: vi.fn(),
   postWorkspaceGitCherryPick: vi.fn(),
   postWorkspaceGitAbort: vi.fn(),
+  postWorkspaceGitContinue: vi.fn(),
+  postWorkspaceGitStashPush: vi.fn(),
+  postWorkspaceGitStashApply: vi.fn(),
+  postWorkspaceGitStashPop: vi.fn(),
+  postWorkspaceGitStashDrop: vi.fn(),
+  postWorkspaceGitStashBranch: vi.fn(),
+  postWorkspaceGitCreateTag: vi.fn(),
+  postWorkspaceGitDeleteTag: vi.fn(),
+  postWorkspaceGitPushTag: vi.fn(),
+  postWorkspaceGitRenameBranch: vi.fn(),
+  postWorkspaceGitPushBranch: vi.fn(),
+  postWorkspaceGitDeleteRemoteBranch: vi.fn(),
+  postWorkspaceGitRevert: vi.fn(),
+  postWorkspaceGitRebase: vi.fn(),
+  postWorkspaceGitReset: vi.fn(),
 }));
 
 vi.mock("@/domains/workspace/useWorkspaceGitGraph", async (importOriginal) => {
@@ -42,6 +62,9 @@ import {
   fetchWorkspaceGitCompare,
   fetchWorkspaceGitLog,
   fetchWorkspaceGitRefs,
+  fetchWorkspaceGitRemotes,
+  fetchWorkspaceGitStashDetail,
+  fetchWorkspaceGitStashes,
   postWorkspaceGitFetch,
   postWorkspaceGitPull,
   postWorkspaceGitPush,
@@ -51,12 +74,14 @@ import type {
   WorkspaceGitCompareResponse,
   WorkspaceGitLogResponse,
   WorkspaceGitRefsResponse,
+  WorkspaceGitStashDetailResponse,
   WorkspaceRoot,
 } from "@/services/workspaceFilesApi";
 import { createAppI18n } from "@/i18n";
 import { ApiClientError } from "@/services/api";
 import {
   GIT_GRAPH_DEFAULT_GEOMETRY,
+  buildStashGraphRowLayout,
   buildUncommittedGraphRowLayout,
   computeGitGraphLayout,
   gitGraphRowSvgWidth,
@@ -72,6 +97,9 @@ const mockedRefs = vi.mocked(fetchWorkspaceGitRefs);
 const mockedLog = vi.mocked(fetchWorkspaceGitLog);
 const mockedDetail = vi.mocked(fetchWorkspaceGitCommitDetail);
 const mockedCompare = vi.mocked(fetchWorkspaceGitCompare);
+const mockedRemotes = vi.mocked(fetchWorkspaceGitRemotes);
+const mockedStashes = vi.mocked(fetchWorkspaceGitStashes);
+const mockedStashDetail = vi.mocked(fetchWorkspaceGitStashDetail);
 const mockedFetch = vi.mocked(postWorkspaceGitFetch);
 const mockedPull = vi.mocked(postWorkspaceGitPull);
 const mockedPush = vi.mocked(postWorkspaceGitPush);
@@ -248,6 +276,17 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
     injectedGitGraphStore = null;
     mockedRefs.mockResolvedValue(SAMPLE_REFS);
     mockedLog.mockResolvedValue(SAMPLE_LOG);
+    mockedRemotes.mockResolvedValue({
+      rootId: "channel:ch-gg",
+      remotes: [
+        {
+          name: "origin",
+          fetchUrl: "https://example.com/org/conflua.git",
+          pushUrl: "https://example.com/org/conflua.git",
+        },
+      ],
+    });
+    mockedStashes.mockResolvedValue({ rootId: "channel:ch-gg", stashes: [] });
     mockedDetail.mockResolvedValue({
       rootId: "channel:ch-gg",
       sha: SAMPLE_COMMITS[0]!.sha,
@@ -340,6 +379,22 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
     expect(uncommittedHtml).toContain('stroke-dasharray="2.4 1.8"');
     expect(uncommittedHtml).toContain("ws-git-edge-dashed");
     expect(uncommittedHtml).toContain('stroke-dasharray="3 2"');
+
+    // Stash row renders dedicated square node, dashed edge, and preserved pass-through rails
+    const stashRow = buildStashGraphRowLayout(1, 2, 3, {
+      sha: "__stash__0",
+      parentSha: "h",
+      passThroughRails: [{ lane: 0, colorIndex: 0 }],
+    });
+    const stashHtml = await renderToString(
+      createSSRApp({
+        render: () => h(WorkspaceGitGraphSvgCell, { row: stashRow, maxLanes: 3 }),
+      }),
+    );
+    expect(stashHtml).toContain("ws-git-node-stash");
+    expect(stashHtml).toContain("<rect");
+    expect(stashHtml).toContain("ws-git-edge-dashed");
+    expect(stashHtml).toContain('stroke-dasharray="3 2"');
   });
 
   it("renders toolbar, empty-roots, non-git, and initial loading states via default autoLoad store", async () => {
@@ -952,6 +1007,248 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
       );
       expect(gitGraph.selectedRootId.value).toBe("main");
       expect(workspace.gitGraphNavigationRequest.value).toBeNull();
+    } finally {
+      app.unmount();
+      injectedGitGraphStore = null;
+    }
+  });
+
+  it("renders Stash toolbar toggle, interleaved stash rows, stash detail panel, multi-remote selector, and --force-with-lease push retry", async () => {
+    const workspace = createWorkspaceStore(SAMPLE_ROOTS, "ch-gg");
+    const openStashDiffSpy = vi.spyOn(workspace, "openStashDiff");
+    const loadChangesSpy = vi.spyOn(workspace, "loadChanges").mockResolvedValue(undefined);
+    const loadRootsSpy = vi.spyOn(workspace, "loadRoots").mockResolvedValue(undefined);
+    const gitGraph = await createRealGitGraphStore(workspace);
+    const refreshSpy = vi.spyOn(gitGraph, "refresh").mockResolvedValue(undefined);
+
+    const stashDetailFixture: WorkspaceGitStashDetailResponse = {
+      rootId: "channel:ch-gg",
+      index: 0,
+      selector: "stash@{0}",
+      sha: "eeee0000eeee0000eeee0000eeee0000eeee0000",
+      shortSha: "eeee0000",
+      parentSha: SAMPLE_COMMITS[1]!.sha,
+      branchName: "conflua/git-graph",
+      createdAt: "2027-01-02T16:30:00+08:00",
+      message: "WIP on conflua/git-graph: draft stash",
+      files: [
+        {
+          path: "web/src/stashed.ts",
+          oldPath: null,
+          status: "M",
+          insertions: 7,
+          deletions: 2,
+          isBinary: false,
+        },
+      ],
+      totalFiles: 1,
+      truncated: false,
+      stats: { insertions: 7, deletions: 2 },
+    };
+
+    mockedRemotes.mockResolvedValue({
+      rootId: "channel:ch-gg",
+      remotes: [
+        {
+          name: "origin",
+          fetchUrl: "https://example.com/a.git",
+          pushUrl: "https://example.com/a.git",
+        },
+        {
+          name: "upstream",
+          fetchUrl: "https://example.com/b.git",
+          pushUrl: "https://example.com/b.git",
+        },
+      ],
+    });
+    mockedStashes.mockResolvedValue({
+      rootId: "channel:ch-gg",
+      stashes: [
+        {
+          index: 0,
+          selector: "stash@{0}",
+          sha: stashDetailFixture.sha,
+          shortSha: stashDetailFixture.shortSha,
+          parentSha: SAMPLE_COMMITS[1]!.sha,
+          branchName: "conflua/git-graph",
+          createdAt: stashDetailFixture.createdAt,
+          message: stashDetailFixture.message,
+        },
+        {
+          index: 1,
+          selector: "stash@{1}",
+          sha: "ffff1111ffff1111ffff1111ffff1111ffff1111",
+          shortSha: "ffff1111",
+          parentSha: "9999999999999999999999999999999999999999",
+          branchName: "other",
+          createdAt: "2027-01-02T15:00:00+08:00",
+          message: "Orphan stash",
+        },
+      ],
+    });
+    mockedStashDetail.mockResolvedValue(stashDetailFixture);
+
+    await Promise.all([
+      gitGraph.loadRefs(),
+      gitGraph.loadLog(),
+      gitGraph.loadRemotes(),
+      gitGraph.loadStashes(),
+    ]);
+    await gitGraph.selectStash(0);
+
+    const html = await renderView(workspace, gitGraph);
+    expect(html).toContain('data-testid="ws-gg-show-stashes"');
+    expect(html).toContain('data-testid="ws-gg-stash-count"');
+    expect(html).toContain('data-testid="ws-gg-stash-row"');
+    expect(html).toContain("stash@{0}");
+    expect(html).toContain("WIP on conflua/git-graph: draft stash");
+    expect(html).toContain("ws-git-node-stash");
+    expect(html).toContain('data-testid="ws-gg-stash-panel"');
+    expect(html).toContain("stashed.ts");
+
+    // Verify orphan stash@{1} is placed before first commit and stash@{0} right before parent commit[1]
+    const idxOrphan = html.indexOf('data-stash-index="1"');
+    const idxCommit0 = html.indexOf(`data-commit-sha="${SAMPLE_COMMITS[0]!.sha}"`);
+    const idxStash0 = html.indexOf('data-stash-index="0"');
+    const idxCommit1 = html.indexOf(`data-commit-sha="${SAMPLE_COMMITS[1]!.sha}"`);
+    expect(idxOrphan).toBeGreaterThan(-1);
+    expect(idxOrphan).toBeLessThan(idxCommit0);
+    expect(idxCommit0).toBeLessThan(idxStash0);
+    expect(idxStash0).toBeLessThan(idxCommit1);
+
+    // Mount harness to test openStashDiff, multi-remote fetch/push, and --force-with-lease retry
+    type Stage2Exposed = {
+      actionDialog: {
+        open: boolean;
+        confirmTone: string;
+        confirmLabel: string;
+        showRemoteSelector: boolean;
+        selectedRemote: string;
+      };
+      onOpenStashFileDiff: (file: {
+        path: string;
+        oldPath: string | null;
+        status: string;
+        insertions: number | null;
+        deletions: number | null;
+        isBinary: boolean;
+      }) => void;
+      onClickFetch: () => void;
+      onClickPush: () => void;
+      onUpdateActionDialogRemote: (remote: string) => void;
+      onConfirmActionDialog: () => Promise<void>;
+    };
+    let exposed: Stage2Exposed | null = null;
+    type NoopNode = { tag: string };
+    const renderer = createRenderer<NoopNode, NoopNode>({
+      createElement: () => ({ tag: "div" }),
+      createText: () => ({ tag: "#text" }),
+      createComment: () => ({ tag: "#comment" }),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      insert: () => undefined,
+      remove: () => undefined,
+      parentNode: () => null,
+      nextSibling: () => null,
+      patchProp: () => undefined,
+    });
+    injectedGitGraphStore = gitGraph;
+    const ViewHarness = { ...WorkspaceGitGraphView, render: () => null } as Component;
+    const app = renderer.createApp({
+      render: () =>
+        h(ViewHarness, {
+          workspace,
+          ref: (inst: unknown) => {
+            exposed = inst as Stage2Exposed | null;
+          },
+        }),
+    });
+    app.use(createAppI18n());
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.mount({ tag: "root" });
+
+    try {
+      // Clicking file in stash detail opens stash-diff tab
+      exposed!.onOpenStashFileDiff(stashDetailFixture.files[0]!);
+      expect(openStashDiffSpy).toHaveBeenCalledWith(
+        "channel:ch-gg",
+        0,
+        "web/src/stashed.ts",
+        expect.objectContaining({ selector: "stash@{0}" }),
+      );
+
+      // Multi-remote fetch opens selector dialog and forwards selected remote
+      mockedFetch.mockResolvedValueOnce({
+        rootId: "channel:ch-gg",
+        operation: "fetch",
+        summary: "Fetched upstream",
+        output: "",
+        headBranch: "conflua/git-graph",
+        headSha: SAMPLE_COMMITS[0]!.sha,
+        upstream: "origin/conflua/git-graph",
+        ahead: 0,
+        behind: 0,
+        inProgressOp: null,
+        conflictedFiles: [],
+      });
+      exposed!.onClickFetch();
+      expect(exposed!.actionDialog.open).toBe(true);
+      expect(exposed!.actionDialog.showRemoteSelector).toBe(true);
+      exposed!.onUpdateActionDialogRemote("upstream");
+      await exposed!.onConfirmActionDialog();
+      expect(mockedFetch).toHaveBeenCalledWith(
+        "room-1",
+        expect.objectContaining({ rootId: "channel:ch-gg", prune: true, remote: "upstream" }),
+      );
+
+      // Push non-fast-forward opens destructive --force-with-lease confirmation and retries safely
+      gitGraph.upstream.value = "origin/conflua/git-graph";
+      mockedPush
+        .mockRejectedValueOnce(
+          new ApiClientError("Rejected", "http_error", {
+            code: "workspace_git_non_fast_forward",
+            status: 409,
+            gitStderr: "! [rejected] non-fast-forward",
+          }),
+        )
+        .mockResolvedValueOnce({
+          rootId: "channel:ch-gg",
+          operation: "push",
+          summary: "Force pushed with lease",
+          output: "",
+          headBranch: "conflua/git-graph",
+          headSha: SAMPLE_COMMITS[0]!.sha,
+          upstream: "origin/conflua/git-graph",
+          ahead: 0,
+          behind: 0,
+          inProgressOp: null,
+          conflictedFiles: [],
+        });
+
+      exposed!.onClickPush();
+      expect(exposed!.actionDialog.open).toBe(true);
+      exposed!.onUpdateActionDialogRemote("origin");
+      await exposed!.onConfirmActionDialog();
+      await nextTick();
+      expect(exposed!.actionDialog.open).toBe(true);
+      expect(exposed!.actionDialog.confirmTone).toBe("destructive");
+      expect(exposed!.actionDialog.confirmLabel).toContain("--force-with-lease");
+
+      refreshSpy.mockClear();
+      loadChangesSpy.mockClear();
+      loadRootsSpy.mockClear();
+      await exposed!.onConfirmActionDialog();
+      expect(mockedPush).toHaveBeenLastCalledWith(
+        "room-1",
+        expect.objectContaining({
+          rootId: "channel:ch-gg",
+          remote: "origin",
+          forceWithLease: true,
+        }),
+      );
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+      expect(loadChangesSpy).toHaveBeenCalledTimes(1);
+      expect(loadRootsSpy).toHaveBeenCalledWith(true);
     } finally {
       app.unmount();
       injectedGitGraphStore = null;

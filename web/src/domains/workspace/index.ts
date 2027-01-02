@@ -12,6 +12,10 @@ export { default as WorkspaceGitChangedFiles } from "./WorkspaceGitChangedFiles.
 export { default as WorkspaceGitCommitDetail } from "./WorkspaceGitCommitDetail.vue";
 export { default as WorkspaceGitActionConfirmDialog } from "./WorkspaceGitActionConfirmDialog.vue";
 export { default as WorkspaceGitBranchDialog } from "./WorkspaceGitBranchDialog.vue";
+export type { WorkspaceGitBranchDialogMode } from "./WorkspaceGitBranchDialog.vue";
+export { default as WorkspaceGitStashDialog } from "./WorkspaceGitStashDialog.vue";
+export { default as WorkspaceGitTagDialog } from "./WorkspaceGitTagDialog.vue";
+export { default as WorkspaceGitResetDialog } from "./WorkspaceGitResetDialog.vue";
 export { default as WorkspaceGitConflictBanner } from "./WorkspaceGitConflictBanner.vue";
 export { default as MobileWorkspaceBrowser } from "./MobileWorkspaceBrowser.vue";
 export { default as MobileWorkspaceViewer } from "./MobileWorkspaceViewer.vue";
@@ -27,6 +31,7 @@ export type {
   WorkspaceOpenCommitDiffOptions,
   WorkspaceOpenCommitFileOptions,
   WorkspaceOpenFileOptions,
+  WorkspaceOpenStashDiffOptions,
   WorkspaceSidebarMode,
   WorkspaceTab,
   WorkspaceTabTarget,
@@ -68,6 +73,7 @@ export {
   makeCommitDiffTabKey,
   makeCommitFileTabKey,
   makeDirKey,
+  makeStashDiffTabKey,
   makeTabKey,
   normalizeRelativePath,
   parseMarkdownLineFragment,
@@ -95,12 +101,15 @@ export type { MonacoModule, MonacoReadOnlyViewOptions, MonacoThemeName } from ".
 export {
   GIT_GRAPH_DEFAULT_GEOMETRY,
   GIT_GRAPH_PALETTE_SIZE,
+  GIT_GRAPH_STASH_PREFIX,
   GIT_GRAPH_UNCOMMITTED_SHA,
   appendGitGraphLayout,
   buildGitGraphIncomingPath,
   buildGitGraphOutgoingPath,
   buildGitGraphPassThroughPath,
+  buildStashGraphRowLayout,
   buildUncommittedGraphRowLayout,
+  collectIncomingRailsForRow,
   computeGitGraphLayout,
   createGitGraphLayoutState,
   gitGraphLaneCenterX,
@@ -117,6 +126,7 @@ export type {
   GitGraphLayoutState,
   GitGraphRail,
   GitGraphRowLayout,
+  StashGraphRowOptions,
   UncommittedGraphRowOptions,
 } from "./gitGraphLayout";
 

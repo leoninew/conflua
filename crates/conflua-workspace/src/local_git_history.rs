@@ -1,11 +1,13 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::dto::{
     WorkspaceGitCommitDetailResponse, WorkspaceGitCommitDiffResponse, WorkspaceGitCommitFileChange,
     WorkspaceGitCommitFileResponse, WorkspaceGitCommitRef, WorkspaceGitCommitStats,
     WorkspaceGitCommitSummary, WorkspaceGitCompareDiffResponse, WorkspaceGitCompareResponse,
     WorkspaceGitLogOptions, WorkspaceGitLogResponse, WorkspaceGitRefItem, WorkspaceGitRefKind,
-    WorkspaceGitRefsResponse,
+    WorkspaceGitRefsResponse, WorkspaceGitRemoteItem, WorkspaceGitRemotesResponse,
+    WorkspaceGitStashDetailResponse, WorkspaceGitStashDiffResponse, WorkspaceGitStashItem,
+    WorkspaceGitStashesResponse, WorkspaceGitTagDetailResponse,
 };
 use crate::errors::WorkspaceFilesError;
 use crate::local_git::{
@@ -16,7 +18,7 @@ use crate::models::{WorkspaceGitFileStatus, WorkspaceLineEnding, WorkspaceRoot};
 use crate::path_policy::{
     detect_binary, detect_line_ending, infer_language_hint, normalize_relative_path,
     resolve_sandboxed_path, MAX_GIT_AUTHOR_LEN, MAX_GIT_BRANCH_LEN, MAX_GIT_LOG_BRANCHES,
-    MAX_GIT_LOG_LIMIT, MAX_GIT_LOG_SKIP, MAX_GIT_PATH_LEN, MAX_GIT_SEARCH_LEN,
+    MAX_GIT_LOG_LIMIT, MAX_GIT_LOG_SKIP, MAX_GIT_PATH_LEN, MAX_GIT_SEARCH_LEN, MAX_GIT_STASH_INDEX,
 };
 use crate::worktree::normalize_git_ref_name;
 
@@ -38,9 +40,111 @@ const LOG_SUMMARY_FORMAT: &str =
     "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s";
 const LOG_DETAIL_FORMAT: &str =
     "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%b";
+const STASH_LIST_FORMAT: &str = "--format=%gd%x1f%H%x1f%P%x1f%aI%x1f%gs";
+const TAG_DETAIL_FORMAT: &str = concat!(
+    "--format=",
+    "%(refname)%1f",
+    "%(objecttype)%1f",
+    "%(objectname)%1f",
+    "%(*objecttype)%1f",
+    "%(*objectname)%1f",
+    "%(taggername)%1f",
+    "%(taggeremail)%1f",
+    "%(taggerdate:iso-strict)%1f",
+    "%(contents)%1e",
+);
 
 const SHORT_SHA_LEN: usize = 8;
 const COMPARE_WORKING_SENTINEL: &str = "WORKING";
+
+#[derive(Debug, Clone)]
+struct ParsedStashRecord {
+    index: usize,
+    selector: String,
+    sha: String,
+    short_sha: String,
+    parents: Vec<String>,
+    branch_name: Option<String>,
+    created_at: String,
+    message: String,
+}
+
+fn parse_stash_selector_index(selector: &str) -> Option<usize> {
+    selector
+        .trim()
+        .strip_prefix("stash@{")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .and_then(|num| num.parse::<usize>().ok())
+}
+
+fn extract_stash_branch_name(message: &str) -> Option<String> {
+    let rest = message
+        .strip_prefix("WIP on ")
+        .or_else(|| message.strip_prefix("On "))?;
+    let (branch, _) = rest.split_once(':')?;
+    let trimmed = branch.trim();
+    if trimmed.is_empty() || trimmed == "(no branch)" {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn parse_stash_list_z(payload: &[u8]) -> Vec<ParsedStashRecord> {
+    let mut records = Vec::new();
+    for (seq, raw_record) in payload.split(|&b| b == 0).enumerate() {
+        let trimmed = raw_record.strip_prefix(b"\n").unwrap_or(raw_record);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(trimmed);
+        let mut fields = text.splitn(5, '\x1f');
+        let (Some(raw_selector), Some(sha), Some(parents_raw), Some(created_at), Some(message)) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        let sha_clean = sha.trim();
+        if sha_clean.is_empty() {
+            continue;
+        }
+        let index = parse_stash_selector_index(raw_selector).unwrap_or(seq);
+        let selector = format!("stash@{{{index}}}");
+        let parents: Vec<String> = parents_raw
+            .split_whitespace()
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let message_clean = message.trim_end_matches(['\r', '\n']).to_string();
+        let branch_name = extract_stash_branch_name(&message_clean);
+        records.push(ParsedStashRecord {
+            index,
+            selector,
+            short_sha: short_sha(sha_clean),
+            sha: sha_clean.to_string(),
+            parents,
+            branch_name,
+            created_at: created_at.trim().to_string(),
+            message: message_clean,
+        });
+    }
+    records
+}
+
+pub(crate) fn validate_short_ref_name(
+    raw: &str,
+    err_message: &str,
+) -> Result<String, WorkspaceFilesError> {
+    let valid = validate_git_ref_name(raw)?;
+    if valid == "HEAD" || valid.starts_with("refs/") {
+        return Err(WorkspaceFilesError::invalid_git_ref(err_message));
+    }
+    Ok(valid)
+}
 
 fn select_parent_sha(
     parents: &[String],
@@ -1640,6 +1744,493 @@ impl LocalWorkspaceGitReader {
             truncated: diff_truncated,
             unified_diff,
         })
+    }
+
+    pub fn git_remotes(
+        &self,
+        root: &WorkspaceRoot,
+    ) -> Result<WorkspaceGitRemotesResponse, WorkspaceFilesError> {
+        self.ensure_git_repo(&root.path)?;
+        let out = self.run_git(&root.path, &["-c", "core.quotepath=false", "remote", "-v"])?;
+        if out.status_code != Some(0) {
+            return Err(WorkspaceFilesError::git_failed(
+                "Failed to read Git remotes",
+            ));
+        }
+
+        let mut map: BTreeMap<String, (Option<String>, Option<String>)> = BTreeMap::new();
+        for raw_line in String::from_utf8_lossy(&out.stdout).lines() {
+            let line = raw_line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Some((raw_name, rest)) = line.split_once('\t') else {
+                continue;
+            };
+            let name = raw_name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let rest = rest.trim();
+            let entry = map.entry(name.to_string()).or_insert((None, None));
+            if let Some(url) = rest.strip_suffix(" (fetch)") {
+                entry.0.get_or_insert_with(|| url.trim().to_string());
+            } else if let Some(url) = rest.strip_suffix(" (push)") {
+                entry.1.get_or_insert_with(|| url.trim().to_string());
+            } else if !rest.is_empty() {
+                entry.0.get_or_insert_with(|| rest.to_string());
+                entry.1.get_or_insert_with(|| rest.to_string());
+            }
+        }
+
+        let remotes = map
+            .into_iter()
+            .map(|(name, (fetch, push))| {
+                let fetch_url = fetch.clone().or_else(|| push.clone()).unwrap_or_default();
+                let push_url = push.or(fetch).unwrap_or_default();
+                WorkspaceGitRemoteItem {
+                    name,
+                    fetch_url,
+                    push_url,
+                }
+            })
+            .collect();
+
+        Ok(WorkspaceGitRemotesResponse {
+            root_id: root.root_id.clone(),
+            remotes,
+        })
+    }
+
+    fn read_stash_records(
+        &self,
+        root_path: &str,
+    ) -> Result<Vec<ParsedStashRecord>, WorkspaceFilesError> {
+        let out = self.run_git(
+            root_path,
+            &[
+                "-c",
+                "core.quotepath=false",
+                "stash",
+                "list",
+                "-z",
+                STASH_LIST_FORMAT,
+            ],
+        )?;
+        if out.status_code != Some(0) {
+            return Err(WorkspaceFilesError::git_failed(
+                "Failed to read Git stashes",
+            ));
+        }
+        Ok(parse_stash_list_z(&out.stdout))
+    }
+
+    pub fn git_stashes(
+        &self,
+        root: &WorkspaceRoot,
+    ) -> Result<WorkspaceGitStashesResponse, WorkspaceFilesError> {
+        self.ensure_git_repo(&root.path)?;
+        let records = self.read_stash_records(&root.path)?;
+        let stashes = records
+            .into_iter()
+            .map(|rec| WorkspaceGitStashItem {
+                index: rec.index,
+                selector: rec.selector,
+                sha: rec.sha,
+                short_sha: rec.short_sha,
+                parent_sha: rec.parents.first().cloned().unwrap_or_default(),
+                branch_name: rec.branch_name,
+                created_at: rec.created_at,
+                message: rec.message,
+            })
+            .collect();
+        Ok(WorkspaceGitStashesResponse {
+            root_id: root.root_id.clone(),
+            stashes,
+        })
+    }
+
+    pub fn git_stash_detail(
+        &self,
+        root: &WorkspaceRoot,
+        index: usize,
+        max_files: usize,
+        max_file_bytes: usize,
+    ) -> Result<WorkspaceGitStashDetailResponse, WorkspaceFilesError> {
+        if index > MAX_GIT_STASH_INDEX {
+            return Err(WorkspaceFilesError::validation_error("Validation error"));
+        }
+        self.ensure_git_repo(&root.path)?;
+        let rec = self
+            .read_stash_records(&root.path)?
+            .into_iter()
+            .find(|item| item.index == index)
+            .ok_or_else(|| WorkspaceFilesError::git_stash_not_found("Git stash not found"))?;
+
+        let parent_sha = rec.parents.first().cloned().unwrap_or_default();
+        let parent_opt = (!parent_sha.is_empty()).then_some(parent_sha.as_str());
+
+        let entries = self.read_commit_diff_tree_entries(&root.path, &rec.sha, parent_opt)?;
+        let numstat_out =
+            self.run_commit_diff_tree(&root.path, &rec.sha, parent_opt, "--numstat")?;
+        let numstat = if numstat_out.status_code == Some(0) {
+            parse_numstat_z(&numstat_out.stdout)
+        } else {
+            HashMap::new()
+        };
+
+        let mut total_insertions = 0i64;
+        let mut total_deletions = 0i64;
+        let mut all_files: Vec<WorkspaceGitCommitFileChange> = entries
+            .into_iter()
+            .map(|entry| {
+                let (insertions, deletions, is_binary) = match numstat.get(&entry.path).copied() {
+                    Some((None, _)) | Some((_, None)) => (None, None, true),
+                    Some((Some(ins), Some(del))) => {
+                        total_insertions = total_insertions.saturating_add(ins);
+                        total_deletions = total_deletions.saturating_add(del);
+                        (Some(ins), Some(del), false)
+                    }
+                    None => (None, None, false),
+                };
+                WorkspaceGitCommitFileChange {
+                    path: entry.path,
+                    old_path: entry.old_path,
+                    status: entry.status,
+                    insertions,
+                    deletions,
+                    is_binary,
+                }
+            })
+            .collect();
+
+        if let Some(untracked_parent) = rec.parents.get(2) {
+            let mut seen_paths: HashSet<String> =
+                all_files.iter().map(|f| f.path.clone()).collect();
+            let ls_out = self.run_git(
+                &root.path,
+                &[
+                    "-c",
+                    "core.quotepath=false",
+                    "ls-tree",
+                    "-r",
+                    "-z",
+                    "--name-only",
+                    untracked_parent,
+                ],
+            )?;
+            if ls_out.status_code == Some(0) {
+                for raw_path in ls_out.stdout.split(|&b| b == 0) {
+                    if raw_path.is_empty() {
+                        continue;
+                    }
+                    let rel_path = normalize_git_path(&String::from_utf8_lossy(raw_path));
+                    if rel_path.is_empty()
+                        || is_git_internal_path(&rel_path)
+                        || !seen_paths.insert(rel_path.clone())
+                    {
+                        continue;
+                    }
+                    let (insertions, deletions, is_binary) = match self.read_rev_blob_with_size(
+                        &root.path,
+                        untracked_parent,
+                        &rel_path,
+                        max_file_bytes,
+                    )? {
+                        Some((bytes, _size, truncated)) => {
+                            if detect_binary(&bytes, truncated) {
+                                (None, None, true)
+                            } else if truncated {
+                                (None, None, false)
+                            } else {
+                                let text =
+                                    String::from_utf8(bytes).expect("detect_binary verified UTF-8");
+                                let lines = count_text_lines(&text);
+                                total_insertions = total_insertions.saturating_add(lines);
+                                (Some(lines), Some(0), false)
+                            }
+                        }
+                        None => (None, None, false),
+                    };
+                    all_files.push(WorkspaceGitCommitFileChange {
+                        path: rel_path,
+                        old_path: None,
+                        status: WorkspaceGitFileStatus::Untracked,
+                        insertions,
+                        deletions,
+                        is_binary,
+                    });
+                }
+            }
+        }
+
+        all_files.sort_by(|a, b| {
+            a.path
+                .to_lowercase()
+                .cmp(&b.path.to_lowercase())
+                .then_with(|| a.path.cmp(&b.path))
+        });
+
+        let total_files = all_files.len();
+        let truncated = total_files > max_files;
+        let files = all_files.into_iter().take(max_files).collect();
+
+        Ok(WorkspaceGitStashDetailResponse {
+            root_id: root.root_id.clone(),
+            index: rec.index,
+            selector: rec.selector,
+            sha: rec.sha,
+            short_sha: rec.short_sha,
+            parent_sha,
+            branch_name: rec.branch_name,
+            created_at: rec.created_at,
+            message: rec.message,
+            files,
+            total_files,
+            truncated,
+            stats: WorkspaceGitCommitStats {
+                insertions: total_insertions,
+                deletions: total_deletions,
+            },
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn git_stash_diff(
+        &self,
+        root: &WorkspaceRoot,
+        index: usize,
+        path: &str,
+        old_path: Option<&str>,
+        max_bytes: usize,
+        max_unified_chars: usize,
+    ) -> Result<WorkspaceGitStashDiffResponse, WorkspaceFilesError> {
+        if index > MAX_GIT_STASH_INDEX {
+            return Err(WorkspaceFilesError::validation_error("Validation error"));
+        }
+        self.ensure_git_repo(&root.path)?;
+        let rel_path = normalize_relative_path(path, false)?;
+        let requested_old_path = match old_path {
+            Some(raw) if !raw.is_empty() => Some(normalize_relative_path(raw, false)?),
+            _ => None,
+        };
+
+        let rec = self
+            .read_stash_records(&root.path)?
+            .into_iter()
+            .find(|item| item.index == index)
+            .ok_or_else(|| WorkspaceFilesError::git_stash_not_found("Git stash not found"))?;
+
+        let parent_sha = rec.parents.first().cloned().unwrap_or_default();
+        let parent_opt = (!parent_sha.is_empty()).then_some(parent_sha.as_str());
+        let untracked_parent = rec.parents.get(2).map(String::as_str);
+
+        let diff_entries = self.read_commit_diff_tree_entries(&root.path, &rec.sha, parent_opt)?;
+        let matched_entry = diff_entries.iter().find(|entry| entry.path == rel_path);
+        let effective_old_path =
+            requested_old_path.or_else(|| matched_entry.and_then(|entry| entry.old_path.clone()));
+
+        let (original_exists, original_bytes, original_truncated) = match parent_opt {
+            Some(p_sha) => self.read_rev_blob(
+                &root.path,
+                p_sha,
+                effective_old_path.as_deref().unwrap_or(&rel_path),
+                max_bytes,
+            )?,
+            None => (false, Vec::new(), false),
+        };
+
+        let (mut modified_exists, mut modified_bytes, mut modified_truncated) =
+            self.read_rev_blob(&root.path, &rec.sha, &rel_path, max_bytes)?;
+        let mut from_untracked_tree = false;
+        if !modified_exists {
+            if let Some(u_sha) = untracked_parent {
+                let (u_exists, u_bytes, u_trunc) =
+                    self.read_rev_blob(&root.path, u_sha, &rel_path, max_bytes)?;
+                if u_exists {
+                    modified_exists = true;
+                    modified_bytes = u_bytes;
+                    modified_truncated = u_trunc;
+                    from_untracked_tree = true;
+                }
+            }
+        }
+
+        if !original_exists && !modified_exists {
+            return Err(WorkspaceFilesError::not_found(
+                "File not found in stash or its parent commit",
+            ));
+        }
+
+        let status = if from_untracked_tree && !original_exists {
+            WorkspaceGitFileStatus::Untracked
+        } else if let Some(entry) = matched_entry {
+            entry.status
+        } else if !original_exists && modified_exists {
+            WorkspaceGitFileStatus::Added
+        } else if original_exists && !modified_exists {
+            WorkspaceGitFileStatus::Deleted
+        } else if effective_old_path.is_some() {
+            WorkspaceGitFileStatus::Renamed
+        } else {
+            WorkspaceGitFileStatus::Modified
+        };
+
+        let language_hint = infer_language_hint(&rel_path).to_string();
+        let truncated = original_truncated || modified_truncated;
+        let is_binary = (original_exists && detect_binary(&original_bytes, original_truncated))
+            || (modified_exists && detect_binary(&modified_bytes, modified_truncated));
+
+        if is_binary || truncated {
+            return Ok(WorkspaceGitStashDiffResponse {
+                root_id: root.root_id.clone(),
+                index: rec.index,
+                selector: rec.selector,
+                sha: rec.sha,
+                parent_sha,
+                path: rel_path,
+                old_path: effective_old_path,
+                status,
+                language_hint,
+                original_exists,
+                modified_exists,
+                original_content: String::new(),
+                modified_content: String::new(),
+                is_binary,
+                truncated,
+                unified_diff: String::new(),
+            });
+        }
+
+        let original_content = if original_exists {
+            String::from_utf8(original_bytes).expect("detect_binary verified UTF-8")
+        } else {
+            String::new()
+        };
+        let modified_content = if modified_exists {
+            String::from_utf8(modified_bytes).expect("detect_binary verified UTF-8")
+        } else {
+            String::new()
+        };
+        let (unified_diff, diff_truncated) = build_unified_diff(
+            &rel_path,
+            effective_old_path.as_deref(),
+            original_exists,
+            modified_exists,
+            &original_content,
+            &modified_content,
+            max_unified_chars,
+        );
+
+        Ok(WorkspaceGitStashDiffResponse {
+            root_id: root.root_id.clone(),
+            index: rec.index,
+            selector: rec.selector,
+            sha: rec.sha,
+            parent_sha,
+            path: rel_path,
+            old_path: effective_old_path,
+            status,
+            language_hint,
+            original_exists,
+            modified_exists,
+            original_content,
+            modified_content,
+            is_binary: false,
+            truncated: diff_truncated,
+            unified_diff,
+        })
+    }
+
+    pub fn git_tag_detail(
+        &self,
+        root: &WorkspaceRoot,
+        name: &str,
+    ) -> Result<WorkspaceGitTagDetailResponse, WorkspaceFilesError> {
+        let stripped = name.strip_prefix("refs/tags/").unwrap_or(name);
+        let valid_name = validate_short_ref_name(stripped, "Invalid Git tag name")?;
+        self.ensure_git_repo(&root.path)?;
+
+        let full_name = format!("refs/tags/{valid_name}");
+        let out = self.run_git(
+            &root.path,
+            &[
+                "-c",
+                "core.quotepath=false",
+                "for-each-ref",
+                TAG_DETAIL_FORMAT,
+                &full_name,
+            ],
+        )?;
+        if out.status_code != Some(0) {
+            return Err(WorkspaceFilesError::git_failed(
+                "Failed to read Git tag details",
+            ));
+        }
+
+        for raw_record in out.stdout.split(|&b| b == 0x1e) {
+            let trimmed = String::from_utf8_lossy(raw_record);
+            let record = trimmed.trim_start_matches(['\r', '\n']);
+            if record.is_empty() {
+                continue;
+            }
+            let fields: Vec<&str> = record.splitn(9, '\x1f').collect();
+            if fields.len() < 9 || fields[0].trim() != full_name {
+                continue;
+            }
+            let obj_type = fields[1].trim();
+            let obj_name = fields[2].trim();
+            let peeled_type = fields[3].trim();
+            let peeled_name = fields[4].trim();
+            let raw_tagger_name = fields[5].trim();
+            let raw_tagger_email = fields[6]
+                .trim()
+                .trim_start_matches('<')
+                .trim_end_matches('>')
+                .trim();
+            let raw_tagged_at = fields[7].trim();
+            let raw_contents = fields[8].trim_end_matches(['\r', '\n']);
+
+            let is_annotated = obj_type == "tag";
+            let target_sha = if is_annotated {
+                if !peeled_name.is_empty() && peeled_type == "commit" {
+                    peeled_name.to_string()
+                } else {
+                    self.peel_ref_to_commit(&root.path, &full_name)?
+                        .or_else(|| (!peeled_name.is_empty()).then(|| peeled_name.to_string()))
+                        .unwrap_or_else(|| obj_name.to_string())
+                }
+            } else {
+                obj_name.to_string()
+            };
+            let target_short_sha = short_sha(&target_sha);
+
+            let (tagger_name, tagger_email, tagged_at, message) = if is_annotated {
+                (
+                    (!raw_tagger_name.is_empty()).then(|| raw_tagger_name.to_string()),
+                    (!raw_tagger_email.is_empty()).then(|| raw_tagger_email.to_string()),
+                    (!raw_tagged_at.is_empty()).then(|| raw_tagged_at.to_string()),
+                    raw_contents.to_string(),
+                )
+            } else {
+                (None, None, None, String::new())
+            };
+
+            return Ok(WorkspaceGitTagDetailResponse {
+                root_id: root.root_id.clone(),
+                name: valid_name,
+                full_name,
+                is_annotated,
+                target_sha,
+                target_short_sha,
+                tagger_name,
+                tagger_email,
+                tagged_at,
+                message,
+            });
+        }
+
+        Err(WorkspaceFilesError::git_ref_not_found("Git tag not found"))
     }
 }
 

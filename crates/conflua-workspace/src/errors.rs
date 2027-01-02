@@ -74,6 +74,14 @@ impl WorkspaceFilesError {
         Self::new(message, "workspace_git_commit_not_found", 404)
     }
 
+    pub fn git_stash_not_found(message: impl Into<String>) -> Self {
+        Self::new(message, "workspace_git_stash_not_found", 404)
+    }
+
+    pub fn git_tag_exists(message: impl Into<String>) -> Self {
+        Self::new(message, "workspace_git_tag_exists", 409)
+    }
+
     pub fn git_conflict(message: impl Into<String>) -> Self {
         Self::new(message, "workspace_git_conflict", 409)
     }

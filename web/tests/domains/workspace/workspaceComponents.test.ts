@@ -1604,5 +1604,54 @@ describe("workspace components and monaco config", () => {
     expect(compareDiffHtml).toContain("Base (bbbb2222)");
     expect(compareDiffHtml).toContain("Working Tree");
     expect(compareDiffHtml).toContain("src/old.ts → src/app.ts");
+
+    // Stash diff tab renders stash@{N} badge and Base (<parentShort>) -> stash@{N} labels
+    store.tabs.value.push({
+      key: "main\0stash@0\0src/stashed.ts\0stash-diff",
+      rootId: "main",
+      path: "src/stashed.ts",
+      viewKind: "stash-diff",
+      name: "stashed.ts",
+      oldPath: "src/before.ts",
+      stashIndex: 0,
+      stashSelector: "stash@{0}",
+      loading: false,
+      error: null,
+      fileData: null,
+      diffData: null,
+      commitDiffData: null,
+      commitFileData: null,
+      compareDiffData: null,
+      stashDiffData: {
+        rootId: "main",
+        index: 0,
+        selector: "stash@{0}",
+        sha: "eeee111122223333444455556666777788889999",
+        parentSha: "cccc333344445555666677778888999900001111",
+        path: "src/stashed.ts",
+        oldPath: "src/before.ts",
+        status: "R",
+        languageHint: "typescript",
+        originalExists: true,
+        modifiedExists: true,
+        originalContent: "const a = 1;\n",
+        modifiedContent: "const a = 3;\n",
+        isBinary: false,
+        truncated: false,
+        unifiedDiff: "@@ -1 +1 @@\n-const a = 1;\n+const a = 3;\n",
+      },
+      requestSeq: 1,
+    });
+    store.activeTabKey.value = store.tabs.value[2]!.key;
+
+    const stashDiffHtml = await renderToString(
+      createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
+    );
+    expect(stashDiffHtml).toContain('data-view-kind="stash-diff"');
+    expect(stashDiffHtml).toContain('data-testid="ws-stash-diff-meta"');
+    expect(stashDiffHtml).toContain("cccc3333 → stash@{0}");
+    expect(stashDiffHtml).toContain("Base (cccc3333)");
+    expect(stashDiffHtml).toContain("stashed.ts (stash@{0})");
+    expect(stashDiffHtml).toContain("src/before.ts → src/stashed.ts");
   });
 });

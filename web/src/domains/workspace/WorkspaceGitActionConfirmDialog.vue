@@ -10,6 +10,35 @@
     <div class="ws-git-dialog-body" data-testid="ws-git-action-dialog">
       <p class="ws-git-dialog-desc">{{ description }}</p>
 
+      <label v-if="checkboxLabel" class="ws-git-dialog-checkbox-row">
+        <input
+          type="checkbox"
+          class="ws-git-dialog-checkbox"
+          :checked="checkboxChecked"
+          :disabled="busy"
+          data-testid="ws-git-dialog-checkbox"
+          @change="onCheckboxChange"
+        />
+        <span>{{ checkboxLabel }}</span>
+      </label>
+
+      <label v-if="remoteOptions.length > 1" class="ws-git-dialog-remote-field">
+        <span class="ws-git-dialog-remote-label">
+          {{ remoteLabel || t("workspace.gitGraph.remoteSelectLabel") }}
+        </span>
+        <select
+          class="ws-git-dialog-select"
+          :value="selectedRemote"
+          :disabled="busy"
+          data-testid="ws-git-dialog-remote-select"
+          @change="onRemoteChange"
+        >
+          <option v-for="remote in remoteOptions" :key="remote.name" :value="remote.name">
+            {{ remote.name }}
+          </option>
+        </select>
+      </label>
+
       <div
         v-if="busyAgents.length > 0"
         class="ws-git-dialog-callout is-warning"
@@ -94,7 +123,7 @@
   import { computed } from "vue";
 
   import AppDialog from "@/components/AppDialog.vue";
-  import type { WorkspaceBusyAgent } from "@/services/workspaceFilesApi";
+  import type { WorkspaceBusyAgent, WorkspaceGitRemote } from "@/services/workspaceFilesApi";
   import { useWorkspaceText } from "./workspaceI18n";
 
   const props = withDefaults(
@@ -111,6 +140,11 @@
       conflictedFiles?: readonly string[];
       requestId?: string;
       expandErrorByDefault?: boolean;
+      checkboxLabel?: string;
+      checkboxChecked?: boolean;
+      remoteOptions?: readonly WorkspaceGitRemote[];
+      selectedRemote?: string;
+      remoteLabel?: string;
     }>(),
     {
       confirmLabel: "",
@@ -122,6 +156,11 @@
       conflictedFiles: () => [],
       requestId: "",
       expandErrorByDefault: false,
+      checkboxLabel: "",
+      checkboxChecked: false,
+      remoteOptions: () => [],
+      selectedRemote: "",
+      remoteLabel: "",
     },
   );
 
@@ -129,7 +168,19 @@
     close: [];
     confirm: [];
     "update:open": [open: boolean];
+    "update:checkboxChecked": [checked: boolean];
+    "update:selectedRemote": [remote: string];
   }>();
+
+  function onCheckboxChange(event: Event): void {
+    const checked = Boolean((event.target as HTMLInputElement | null)?.checked);
+    emit("update:checkboxChecked", checked);
+  }
+
+  function onRemoteChange(event: Event): void {
+    const value = (event.target as HTMLSelectElement | null)?.value ?? "";
+    emit("update:selectedRemote", value);
+  }
 
   const t = useWorkspaceText();
 
@@ -166,6 +217,50 @@
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
     font-weight: 400;
+  }
+
+  .ws-git-dialog-checkbox-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-caption);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .ws-git-dialog-checkbox {
+    width: 14px;
+    height: 14px;
+    accent-color: hsl(var(--primary-button));
+  }
+
+  .ws-git-dialog-remote-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .ws-git-dialog-remote-label {
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-caption);
+    font-weight: 500;
+  }
+
+  .ws-git-dialog-select {
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--background));
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+  }
+
+  .ws-git-dialog-select:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: -1px;
   }
 
   .ws-git-dialog-callout {

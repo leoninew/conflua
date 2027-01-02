@@ -307,6 +307,75 @@ export type WorkspaceGitCompareDiffResponse = {
   unifiedDiff: string;
 };
 
+export type WorkspaceGitRemote = {
+  name: string;
+  fetchUrl: string;
+  pushUrl: string;
+};
+
+export type WorkspaceGitRemotesResponse = {
+  rootId: string;
+  remotes: WorkspaceGitRemote[];
+};
+
+export type WorkspaceGitStash = {
+  index: number;
+  selector: string;
+  sha: string;
+  shortSha: string;
+  parentSha: string;
+  branchName: string | null;
+  createdAt: string;
+  message: string;
+};
+
+export type WorkspaceGitStashesResponse = {
+  rootId: string;
+  stashes: WorkspaceGitStash[];
+};
+
+export type WorkspaceGitStashDetailResponse = WorkspaceGitStash & {
+  rootId: string;
+  files: WorkspaceGitCommitFile[];
+  totalFiles: number;
+  truncated: boolean;
+  stats: WorkspaceGitCommitStats;
+};
+
+export type WorkspaceGitStashDiffResponse = {
+  rootId: string;
+  index: number;
+  selector: string;
+  sha: string;
+  parentSha: string;
+  path: string;
+  oldPath: string | null;
+  status: string;
+  languageHint: string;
+  originalExists: boolean;
+  modifiedExists: boolean;
+  originalContent: string;
+  modifiedContent: string;
+  isBinary: boolean;
+  truncated: boolean;
+  unifiedDiff: string;
+};
+
+export type WorkspaceGitTagDetailResponse = {
+  rootId: string;
+  name: string;
+  fullName: string;
+  isAnnotated: boolean;
+  targetSha: string;
+  targetShortSha: string;
+  taggerName: string | null;
+  taggerEmail: string | null;
+  taggedAt: string | null;
+  message: string;
+};
+
+export type WorkspaceGitResetMode = "soft" | "mixed" | "hard";
+
 export type WorkspaceRequestOptions = {
   signal?: AbortSignal;
 };
@@ -390,6 +459,31 @@ export type FetchWorkspaceGitCompareDiffOptions = WorkspaceRequestOptions & {
   oldPath?: string | null;
 };
 
+export type FetchWorkspaceGitRemotesOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+};
+
+export type FetchWorkspaceGitStashesOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+};
+
+export type FetchWorkspaceGitStashDetailOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  index: number;
+};
+
+export type FetchWorkspaceGitStashDiffOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  index: number;
+  path: string;
+  oldPath?: string | null;
+};
+
+export type FetchWorkspaceGitTagDetailOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  name: string;
+};
+
 export type PostWorkspaceGitFetchOptions = WorkspaceRequestOptions & {
   rootId?: string;
   remote?: string;
@@ -407,6 +501,7 @@ export type PostWorkspaceGitPushOptions = WorkspaceRequestOptions & {
   rootId?: string;
   remote?: string;
   setUpstream?: boolean;
+  forceWithLease?: boolean;
 };
 
 export type PostWorkspaceGitStageOptions = WorkspaceRequestOptions & {
@@ -429,11 +524,13 @@ export type PostWorkspaceGitDiscardOptions = WorkspaceRequestOptions & {
 export type PostWorkspaceGitCommitOptions = WorkspaceRequestOptions & {
   rootId?: string;
   message: string;
+  amend?: boolean;
 };
 
 export type PostWorkspaceGitCheckoutOptions = WorkspaceRequestOptions & {
   rootId?: string;
   ref: string;
+  detach?: boolean;
 };
 
 export type PostWorkspaceGitCreateBranchOptions = WorkspaceRequestOptions & {
@@ -446,6 +543,7 @@ export type PostWorkspaceGitCreateBranchOptions = WorkspaceRequestOptions & {
 export type PostWorkspaceGitDeleteBranchOptions = WorkspaceRequestOptions & {
   rootId?: string;
   name: string;
+  force?: boolean;
 };
 
 export type PostWorkspaceGitMergeOptions = WorkspaceRequestOptions & {
@@ -459,6 +557,86 @@ export type PostWorkspaceGitCherryPickOptions = WorkspaceRequestOptions & {
 };
 
 export type PostWorkspaceGitAbortOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+};
+
+export type PostWorkspaceGitStashPushOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  message?: string;
+  includeUntracked?: boolean;
+};
+
+export type PostWorkspaceGitStashIndexOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  index: number;
+};
+
+export type PostWorkspaceGitStashBranchOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  index: number;
+  name: string;
+};
+
+export type PostWorkspaceGitCreateTagOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  name: string;
+  targetSha?: string;
+  annotated?: boolean;
+  message?: string;
+  push?: boolean;
+  remote?: string;
+};
+
+export type PostWorkspaceGitDeleteTagOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  name: string;
+  deleteRemote?: boolean;
+  remote?: string;
+};
+
+export type PostWorkspaceGitPushTagOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  name: string;
+  remote?: string;
+};
+
+export type PostWorkspaceGitRenameBranchOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  oldName: string;
+  newName: string;
+};
+
+export type PostWorkspaceGitPushBranchOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  name: string;
+  remote?: string;
+  setUpstream?: boolean;
+  forceWithLease?: boolean;
+};
+
+export type PostWorkspaceGitDeleteRemoteBranchOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  remote: string;
+  branch: string;
+};
+
+export type PostWorkspaceGitRevertOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  sha: string;
+};
+
+export type PostWorkspaceGitRebaseOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  ref: string;
+};
+
+export type PostWorkspaceGitResetOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  sha: string;
+  mode: WorkspaceGitResetMode;
+};
+
+export type PostWorkspaceGitContinueOptions = WorkspaceRequestOptions & {
   rootId?: string;
 };
 
@@ -968,6 +1146,128 @@ function isWorkspaceGitCompareDiffResponse(
   );
 }
 
+function isWorkspaceGitRemote(value: unknown): value is WorkspaceGitRemote {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.name) &&
+    typeof value.fetchUrl === "string" &&
+    typeof value.pushUrl === "string"
+  );
+}
+
+function isWorkspaceGitRemotesResponse(value: unknown): value is WorkspaceGitRemotesResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.rootId) &&
+    Array.isArray(value.remotes) &&
+    value.remotes.every(isWorkspaceGitRemote)
+  );
+}
+
+function isWorkspaceGitStash(value: unknown): value is WorkspaceGitStash {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonNegativeInteger(value.index) &&
+    isNonEmptyString(value.selector) &&
+    isNonEmptyString(value.sha) &&
+    isNonEmptyString(value.shortSha) &&
+    isNonEmptyString(value.parentSha) &&
+    isNullableString(value.branchName) &&
+    typeof value.createdAt === "string" &&
+    typeof value.message === "string"
+  );
+}
+
+function isWorkspaceGitStashesResponse(value: unknown): value is WorkspaceGitStashesResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.rootId) &&
+    Array.isArray(value.stashes) &&
+    value.stashes.every(isWorkspaceGitStash)
+  );
+}
+
+function isWorkspaceGitStashDetailResponse(
+  value: unknown,
+): value is WorkspaceGitStashDetailResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.rootId) &&
+    Array.isArray(value.files) &&
+    value.files.every(isWorkspaceGitCommitFile) &&
+    isNonNegativeInteger(value.totalFiles) &&
+    typeof value.truncated === "boolean" &&
+    isWorkspaceGitCommitStats(value.stats) &&
+    isWorkspaceGitStash(value)
+  );
+}
+
+function isWorkspaceGitStashDiffResponse(value: unknown): value is WorkspaceGitStashDiffResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.rootId) &&
+    isNonNegativeInteger(value.index) &&
+    isNonEmptyString(value.selector) &&
+    isNonEmptyString(value.sha) &&
+    isNonEmptyString(value.parentSha) &&
+    isNonEmptyString(value.path) &&
+    isNullableString(value.oldPath) &&
+    isNonEmptyString(value.status) &&
+    typeof value.languageHint === "string" &&
+    typeof value.originalExists === "boolean" &&
+    typeof value.modifiedExists === "boolean" &&
+    typeof value.originalContent === "string" &&
+    typeof value.modifiedContent === "string" &&
+    typeof value.isBinary === "boolean" &&
+    typeof value.truncated === "boolean" &&
+    typeof value.unifiedDiff === "string"
+  );
+}
+
+function isWorkspaceGitTagDetailResponse(value: unknown): value is WorkspaceGitTagDetailResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.rootId) &&
+    isNonEmptyString(value.name) &&
+    isNonEmptyString(value.fullName) &&
+    typeof value.isAnnotated === "boolean" &&
+    isNonEmptyString(value.targetSha) &&
+    isNonEmptyString(value.targetShortSha) &&
+    isNullableString(value.taggerName) &&
+    isNullableString(value.taggerEmail) &&
+    isNullableString(value.taggedAt) &&
+    typeof value.message === "string"
+  );
+}
+
+function isWorkspaceGitResetMode(value: unknown): value is WorkspaceGitResetMode {
+  return value === "soft" || value === "mixed" || value === "hard";
+}
+
+function requireStashIndex(index: number): number {
+  if (!isNonNegativeInteger(index) || index > 999) {
+    throw new ApiClientError(
+      "Stash index must be an integer between 0 and 999.",
+      "contract_mismatch",
+    );
+  }
+  return index;
+}
+
 function responseRequestId(headers: unknown): string | undefined {
   const value = axios.AxiosHeaders.from(headers as RawAxiosHeaders | undefined).get("X-Request-Id");
   return typeof value === "string" ? value : undefined;
@@ -1377,6 +1677,117 @@ export async function fetchWorkspaceGitCompareDiff(
   );
 }
 
+export async function fetchWorkspaceGitRemotes(
+  roomId: string,
+  options: FetchWorkspaceGitRemotesOptions = {},
+): Promise<WorkspaceGitRemotesResponse> {
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.get<unknown>(`${workspaceBaseUrl(roomId)}/git/remotes`, {
+    signal: options.signal,
+    params: {
+      root_id: rootId,
+    },
+  });
+  return ensureContract(
+    response.data,
+    isWorkspaceGitRemotesResponse,
+    "Unexpected workspace git remotes response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function fetchWorkspaceGitStashes(
+  roomId: string,
+  options: FetchWorkspaceGitStashesOptions = {},
+): Promise<WorkspaceGitStashesResponse> {
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.get<unknown>(`${workspaceBaseUrl(roomId)}/git/stashes`, {
+    signal: options.signal,
+    params: {
+      root_id: rootId,
+    },
+  });
+  return ensureContract(
+    response.data,
+    isWorkspaceGitStashesResponse,
+    "Unexpected workspace git stashes response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function fetchWorkspaceGitStashDetail(
+  roomId: string,
+  options: FetchWorkspaceGitStashDetailOptions,
+): Promise<WorkspaceGitStashDetailResponse> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const index = requireStashIndex(options.index);
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.get<unknown>(`${baseUrl}/git/stashes/${index}`, {
+    signal: options.signal,
+    params: {
+      root_id: rootId,
+    },
+  });
+  return ensureContract(
+    response.data,
+    isWorkspaceGitStashDetailResponse,
+    "Unexpected workspace git stash detail response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function fetchWorkspaceGitStashDiff(
+  roomId: string,
+  options: FetchWorkspaceGitStashDiffOptions,
+): Promise<WorkspaceGitStashDiffResponse> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const index = requireStashIndex(options.index);
+  const path = requireNonEmptyParam(options.path, "File path is required.");
+  const rootId = options.rootId?.trim() || "main";
+  const oldPath = options.oldPath?.trim();
+  const response = await apiClient.get<unknown>(`${baseUrl}/git/stashes/${index}/diff`, {
+    signal: options.signal,
+    params: {
+      root_id: rootId,
+      path,
+      ...(oldPath ? { old_path: oldPath } : {}),
+    },
+  });
+  return ensureContract(
+    response.data,
+    isWorkspaceGitStashDiffResponse,
+    "Unexpected workspace git stash diff response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function fetchWorkspaceGitTagDetail(
+  roomId: string,
+  options: FetchWorkspaceGitTagDetailOptions,
+): Promise<WorkspaceGitTagDetailResponse> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const name = requireNonEmptyParam(options.name, "Tag name is required.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.get<unknown>(`${baseUrl}/git/tag`, {
+    signal: options.signal,
+    params: {
+      root_id: rootId,
+      name,
+    },
+  });
+  return ensureContract(
+    response.data,
+    isWorkspaceGitTagDetailResponse,
+    "Unexpected workspace git tag detail response.",
+    response.headers,
+    response.status,
+  );
+}
+
 export async function postWorkspaceGitFetch(
   roomId: string,
   options: PostWorkspaceGitFetchOptions = {},
@@ -1441,6 +1852,7 @@ export async function postWorkspaceGitPush(
       rootId,
       ...(remote ? { remote } : {}),
       ...(options.setUpstream !== undefined ? { setUpstream: options.setUpstream } : {}),
+      ...(options.forceWithLease !== undefined ? { forceWithLease: options.forceWithLease } : {}),
     },
     {
       signal: options.signal,
@@ -1555,6 +1967,7 @@ export async function postWorkspaceGitCommit(
     {
       rootId,
       message: options.message,
+      ...(options.amend !== undefined ? { amend: options.amend } : {}),
     },
     {
       signal: options.signal,
@@ -1581,6 +1994,7 @@ export async function postWorkspaceGitCheckout(
     {
       rootId,
       ref: targetRef,
+      ...(options.detach !== undefined ? { detach: options.detach } : {}),
     },
     {
       signal: options.signal,
@@ -1636,6 +2050,7 @@ export async function postWorkspaceGitDeleteBranch(
     {
       rootId,
       name,
+      ...(options.force !== undefined ? { force: options.force } : {}),
     },
     {
       signal: options.signal,
@@ -1720,6 +2135,430 @@ export async function postWorkspaceGitAbort(
     response.data,
     isWorkspaceGitWriteResult,
     "Unexpected workspace git abort response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitStashPush(
+  roomId: string,
+  options: PostWorkspaceGitStashPushOptions = {},
+): Promise<WorkspaceGitWriteResult> {
+  const rootId = options.rootId?.trim() || "main";
+  const message = options.message?.trim();
+  const response = await apiClient.post<unknown>(
+    `${workspaceBaseUrl(roomId)}/git/stash/push`,
+    {
+      rootId,
+      ...(message ? { message } : {}),
+      ...(options.includeUntracked !== undefined
+        ? { includeUntracked: options.includeUntracked }
+        : {}),
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git stash push response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitStashApply(
+  roomId: string,
+  options: PostWorkspaceGitStashIndexOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const index = requireStashIndex(options.index);
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/stash/apply`,
+    {
+      rootId,
+      index,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git stash apply response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitStashPop(
+  roomId: string,
+  options: PostWorkspaceGitStashIndexOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const index = requireStashIndex(options.index);
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/stash/pop`,
+    {
+      rootId,
+      index,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git stash pop response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitStashDrop(
+  roomId: string,
+  options: PostWorkspaceGitStashIndexOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const index = requireStashIndex(options.index);
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/stash/drop`,
+    {
+      rootId,
+      index,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git stash drop response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitStashBranch(
+  roomId: string,
+  options: PostWorkspaceGitStashBranchOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const index = requireStashIndex(options.index);
+  const name = requireNonEmptyParam(options.name, "Branch name is required.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/stash/branch`,
+    {
+      rootId,
+      index,
+      name,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git stash branch response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitCreateTag(
+  roomId: string,
+  options: PostWorkspaceGitCreateTagOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const name = requireNonEmptyParam(options.name, "Tag name is required.");
+  const targetSha = options.targetSha?.trim();
+  const remote = options.remote?.trim();
+  const hasMessage = typeof options.message === "string" && options.message.trim().length > 0;
+  if (options.annotated && !hasMessage) {
+    throw new ApiClientError("Annotated tag message is required.", "contract_mismatch");
+  }
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/tags`,
+    {
+      rootId,
+      name,
+      ...(targetSha ? { targetSha } : {}),
+      ...(options.annotated !== undefined ? { annotated: options.annotated } : {}),
+      ...(hasMessage ? { message: options.message } : {}),
+      ...(options.push !== undefined ? { push: options.push } : {}),
+      ...(remote ? { remote } : {}),
+    },
+    {
+      signal: options.signal,
+      timeout: HTTP_TIMEOUT_MS.runtime,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git create tag response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitDeleteTag(
+  roomId: string,
+  options: PostWorkspaceGitDeleteTagOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const name = requireNonEmptyParam(options.name, "Tag name is required to delete.");
+  const remote = options.remote?.trim();
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/tag/delete`,
+    {
+      rootId,
+      name,
+      ...(options.deleteRemote !== undefined ? { deleteRemote: options.deleteRemote } : {}),
+      ...(remote ? { remote } : {}),
+    },
+    {
+      signal: options.signal,
+      timeout: HTTP_TIMEOUT_MS.runtime,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git delete tag response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitPushTag(
+  roomId: string,
+  options: PostWorkspaceGitPushTagOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const name = requireNonEmptyParam(options.name, "Tag name is required to push.");
+  const remote = options.remote?.trim();
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/tag/push`,
+    {
+      rootId,
+      name,
+      ...(remote ? { remote } : {}),
+    },
+    {
+      signal: options.signal,
+      timeout: HTTP_TIMEOUT_MS.runtime,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git push tag response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitRenameBranch(
+  roomId: string,
+  options: PostWorkspaceGitRenameBranchOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const oldName = requireNonEmptyParam(options.oldName, "Old branch name is required.");
+  const newName = requireNonEmptyParam(options.newName, "New branch name is required.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/branch/rename`,
+    {
+      rootId,
+      oldName,
+      newName,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git rename branch response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitPushBranch(
+  roomId: string,
+  options: PostWorkspaceGitPushBranchOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const name = requireNonEmptyParam(options.name, "Branch name is required to push.");
+  const remote = options.remote?.trim();
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/branch/push`,
+    {
+      rootId,
+      name,
+      ...(remote ? { remote } : {}),
+      ...(options.setUpstream !== undefined ? { setUpstream: options.setUpstream } : {}),
+      ...(options.forceWithLease !== undefined ? { forceWithLease: options.forceWithLease } : {}),
+    },
+    {
+      signal: options.signal,
+      timeout: HTTP_TIMEOUT_MS.runtime,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git push branch response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitDeleteRemoteBranch(
+  roomId: string,
+  options: PostWorkspaceGitDeleteRemoteBranchOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const remote = requireNonEmptyParam(options.remote, "Remote name is required.");
+  const branch = requireNonEmptyParam(options.branch, "Remote branch name is required.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/remote-branch/delete`,
+    {
+      rootId,
+      remote,
+      branch,
+    },
+    {
+      signal: options.signal,
+      timeout: HTTP_TIMEOUT_MS.runtime,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git delete remote branch response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitRevert(
+  roomId: string,
+  options: PostWorkspaceGitRevertOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const sha = requireNonEmptyParam(options.sha, "Commit SHA is required to revert.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/revert`,
+    {
+      rootId,
+      sha,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git revert response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitRebase(
+  roomId: string,
+  options: PostWorkspaceGitRebaseOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const targetRef = requireNonEmptyParam(options.ref, "Target ref is required to rebase.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/rebase`,
+    {
+      rootId,
+      ref: targetRef,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git rebase response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitReset(
+  roomId: string,
+  options: PostWorkspaceGitResetOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const sha = requireNonEmptyParam(options.sha, "Commit SHA is required to reset.");
+  if (!isWorkspaceGitResetMode(options.mode)) {
+    throw new ApiClientError('Reset mode must be "soft", "mixed", or "hard".', "contract_mismatch");
+  }
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/reset`,
+    {
+      rootId,
+      sha,
+      mode: options.mode,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git reset response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitContinue(
+  roomId: string,
+  options: PostWorkspaceGitContinueOptions = {},
+): Promise<WorkspaceGitWriteResult> {
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${workspaceBaseUrl(roomId)}/git/continue`,
+    {
+      rootId,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git continue response.",
     response.headers,
     response.status,
   );

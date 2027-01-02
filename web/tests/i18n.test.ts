@@ -158,6 +158,16 @@ describe("translations", () => {
       "未提交更改（3）",
     );
     expect(i18n.global.t("workspace.gitGraph.fileMenuViewFileHistory")).toBe("查看此文件历史");
+    expect(
+      i18n.global.t("workspace.gitGraph.tabStashDiff", {
+        name: "app.ts",
+        selector: "stash@{0}",
+      }),
+    ).toBe("app.ts（stash@{0}）");
+    expect(i18n.global.t("workspace.gitGraph.pushForceWithLeaseConfirm")).toContain(
+      "--force-with-lease",
+    );
+    expect(i18n.global.t("workspace.changes.amendLabel")).toContain("Amend");
     expect(i18n.global.t("settings.autoReadHint")).not.toContain("朗读按钮");
     expect(i18n.global.t("details.deleteMessageTitle", { seq: 7 })).toBe("删除消息 #7");
     expect(i18n.global.t("tasks.panel")).toBe("流程");
@@ -181,6 +191,16 @@ describe("translations", () => {
       "Uncommitted Changes (3)",
     );
     expect(i18n.global.t("workspace.gitGraph.fileMenuViewFileHistory")).toBe("View file history");
+    expect(
+      i18n.global.t("workspace.gitGraph.tabStashDiff", {
+        name: "app.ts",
+        selector: "stash@{0}",
+      }),
+    ).toBe("app.ts (stash@{0})");
+    expect(i18n.global.t("workspace.gitGraph.pushForceWithLeaseConfirm")).toContain(
+      "--force-with-lease",
+    );
+    expect(i18n.global.t("workspace.changes.amendLabel")).toBe("Amend previous commit");
     expect(i18n.global.t("settings.autoReadHint")).not.toContain("speaker action");
     expect(i18n.global.t("details.deleteMessageTitle", { seq: 7 })).toBe("Delete message #7");
     expect(i18n.global.t("tasks.panel")).toBe("Flow");

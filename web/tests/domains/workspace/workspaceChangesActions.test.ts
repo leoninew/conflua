@@ -18,6 +18,7 @@ vi.mock("@/services/workspaceFilesApi", () => ({
   fetchWorkspaceFile: vi.fn(),
   fetchWorkspaceGitChanges: vi.fn(),
   fetchWorkspaceGitDiff: vi.fn(),
+  fetchWorkspaceGitCommitDetail: vi.fn(),
   fetchWorkspaceGitCommitDiff: vi.fn(),
   postWorkspaceGitStage: vi.fn(),
   postWorkspaceGitUnstage: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock("@/services/workspaceFilesApi", () => ({
 import { createAppI18n } from "@/i18n";
 import { ApiClientError } from "@/services/api";
 import {
+  fetchWorkspaceGitCommitDetail,
   postWorkspaceGitCommit,
   postWorkspaceGitDiscard,
   postWorkspaceGitStage,
@@ -41,6 +43,7 @@ import type {
 import { useWorkspaceMultiRoot } from "@/domains/workspace/useWorkspaceMultiRoot";
 import WorkspaceChangesList from "@/domains/workspace/WorkspaceChangesList.vue";
 
+const mockedCommitDetail = vi.mocked(fetchWorkspaceGitCommitDetail);
 const mockedStage = vi.mocked(postWorkspaceGitStage);
 const mockedUnstage = vi.mocked(postWorkspaceGitUnstage);
 const mockedDiscard = vi.mocked(postWorkspaceGitDiscard);
@@ -85,7 +88,10 @@ describe("WorkspaceChangesList stage, unstage, discard, and commit actions", () 
       onRequestDiscardFile: (g: WorkspaceRootChanges, f: WorkspaceChangedFile) => void;
       onRequestCommit: (g: WorkspaceRootChanges) => void;
       onConfirmDialog: () => Promise<void>;
+      setAmend: (g: WorkspaceRootChanges, enabled: boolean) => Promise<void>;
+      canCommit: (g: WorkspaceRootChanges) => boolean;
       commitMessages: Record<string, string>;
+      amendRoots: Record<string, boolean>;
     };
     let exposed: Exposed | null = null;
     type NoopNode = { tag: string };
@@ -314,6 +320,169 @@ describe("WorkspaceChangesList stage, unstage, discard, and commit actions", () 
       mounted.exposed().onRequestCommit(group);
       await vi.waitFor(() => expect(loadChangesSpy).toHaveBeenCalledTimes(1));
       await nextTick();
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it("supports Amend checkbox prefill from HEAD commit and allows committing without new staged files", async () => {
+    const unstagedOnlyFile: WorkspaceChangedFile = {
+      path: "src/note.ts",
+      oldPath: null,
+      status: "M",
+      indexStatus: " ",
+      worktreeStatus: "M",
+      staged: false,
+      unstaged: true,
+      conflicted: false,
+      insertions: 1,
+      deletions: 0,
+    };
+    const group: WorkspaceRootChanges = {
+      rootId: "main",
+      rootLabel: "Conflua",
+      kind: "main",
+      channelId: null,
+      channelName: null,
+      isGitRepo: true,
+      branch: "develop",
+      headSha: "abcd1234abcd1234abcd1234abcd1234abcd1234",
+      busyAgents: [],
+      files: [unstagedOnlyFile],
+      truncated: false,
+    };
+    const store = createStore([group]);
+    vi.spyOn(store, "loadChanges").mockResolvedValue(undefined);
+
+    const app = createSSRApp({ render: () => h(WorkspaceChangesList, { workspace: store }) });
+    app.use(createAppI18n());
+    const html = await renderToString(app);
+    expect(html).toContain('data-testid="ws-changes-amend-checkbox"');
+
+    mockedCommitDetail.mockResolvedValueOnce({
+      rootId: "main",
+      sha: group.headSha!,
+      shortSha: "abcd1234",
+      parents: [],
+      subject: "feat: previous commit",
+      body: "Previous body details",
+      authorName: "Leon",
+      authorEmail: "leon@example.com",
+      authoredAt: "2027-01-02T10:00:00Z",
+      committerName: "Leon",
+      committerEmail: "leon@example.com",
+      committedAt: "2027-01-02T10:00:00Z",
+      refs: [],
+      isHead: true,
+      files: [],
+      totalFiles: 0,
+      truncated: false,
+      stats: { insertions: 0, deletions: 0 },
+    });
+
+    const mounted = mountHarness(store);
+    try {
+      expect(mounted.exposed().canCommit(group)).toBe(false);
+
+      // Toggling Amend ON prefills HEAD commit subject + body when draft is empty
+      await mounted.exposed().setAmend(group, true);
+      expect(mockedCommitDetail).toHaveBeenCalledWith(
+        "room-1",
+        expect.objectContaining({ rootId: "main", sha: group.headSha }),
+      );
+      expect(mounted.exposed().commitMessages.main).toBe(
+        "feat: previous commit\n\nPrevious body details",
+      );
+      // Allows amend commit even with 0 staged files
+      expect(mounted.exposed().canCommit(group)).toBe(true);
+
+      // Does not overwrite existing non-empty draft when toggling Amend off and back on
+      mounted.exposed().commitMessages.main = "feat: custom amended message";
+      await mounted.exposed().setAmend(group, false);
+      mockedCommitDetail.mockClear();
+      await mounted.exposed().setAmend(group, true);
+      expect(mockedCommitDetail).not.toHaveBeenCalled();
+      expect(mounted.exposed().commitMessages.main).toBe("feat: custom amended message");
+
+      // Submitting amend passes amend: true and resets amend flag + message on success
+      const prevRev = store.gitGraphRevision.value;
+      mounted.exposed().onRequestCommit(group);
+      await vi.waitFor(() => expect(mockedCommit).toHaveBeenCalledTimes(1));
+      expect(mockedCommit).toHaveBeenCalledWith("room-1", {
+        rootId: "main",
+        message: "feat: custom amended message",
+        amend: true,
+      });
+      await vi.waitFor(() => expect(store.gitGraphRevision.value).toBe(prevRev + 1));
+      expect(mounted.exposed().amendRoots.main).toBe(false);
+      expect(mounted.exposed().commitMessages.main).toBe("");
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it("keeps commit box and Amend accessible on a clean Git repo and exposes Stage buttons for conflicted files", async () => {
+    const cleanGroup: WorkspaceRootChanges = {
+      rootId: "main",
+      rootLabel: "Conflua",
+      kind: "main",
+      channelId: null,
+      channelName: null,
+      isGitRepo: true,
+      branch: "develop",
+      headSha: "1111222233334444555566667777888899990000",
+      busyAgents: [],
+      files: [],
+      truncated: false,
+    };
+    const cleanStore = createStore([cleanGroup]);
+    const cleanApp = createSSRApp({
+      render: () => h(WorkspaceChangesList, { workspace: cleanStore }),
+    });
+    cleanApp.use(createAppI18n());
+    const cleanHtml = await renderToString(cleanApp);
+    expect(cleanHtml).toContain('data-testid="ws-changes-commit-input"');
+    expect(cleanHtml).toContain('data-testid="ws-changes-amend-checkbox"');
+    expect(cleanHtml).toContain('data-testid="ws-changes-clean-root"');
+
+    const conflictedFile: WorkspaceChangedFile = {
+      path: "src/shared.txt",
+      oldPath: null,
+      status: "U",
+      indexStatus: "U",
+      worktreeStatus: "U",
+      staged: false,
+      unstaged: false,
+      conflicted: true,
+      insertions: null,
+      deletions: null,
+    };
+    const conflictGroup: WorkspaceRootChanges = {
+      ...cleanGroup,
+      files: [conflictedFile],
+    };
+    const conflictStore = createStore([conflictGroup]);
+    vi.spyOn(conflictStore, "loadChanges").mockResolvedValue(undefined);
+    const conflictApp = createSSRApp({
+      render: () => h(WorkspaceChangesList, { workspace: conflictStore }),
+    });
+    conflictApp.use(createAppI18n());
+    const conflictHtml = await renderToString(conflictApp);
+    expect(conflictHtml).toContain('data-testid="ws-changes-stage-conflicted-all"');
+    expect(conflictHtml).toContain('data-testid="ws-changes-stage-conflicted-file"');
+
+    const mounted = mountHarness(conflictStore);
+    try {
+      (
+        mounted.exposed() as unknown as {
+          onRequestStageConflictedAll: (g: WorkspaceRootChanges) => void;
+        }
+      ).onRequestStageConflictedAll(conflictGroup);
+      await vi.waitFor(() => expect(mockedStage).toHaveBeenCalledTimes(1));
+      expect(mockedStage).toHaveBeenCalledWith("room-1", {
+        rootId: "main",
+        paths: ["src/shared.txt"],
+      });
     } finally {
       mounted.unmount();
     }

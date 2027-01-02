@@ -1,5 +1,6 @@
 export const GIT_GRAPH_PALETTE_SIZE = 10;
 export const GIT_GRAPH_UNCOMMITTED_SHA = "__uncommitted__";
+export const GIT_GRAPH_STASH_PREFIX = "__stash__";
 
 export type GitGraphLayoutCommitInput = {
   sha: string;
@@ -39,6 +40,7 @@ export type GitGraphRowLayout = {
   isMerge: boolean;
   isRoot: boolean;
   isUncommitted?: boolean;
+  isStash?: boolean;
   laneCount: number;
   maxLanes: number;
   passThroughRails: GitGraphRail[];
@@ -49,6 +51,13 @@ export type GitGraphRowLayout = {
 export type UncommittedGraphRowOptions = {
   headSha?: string | null;
   hasHead?: boolean;
+};
+
+export type StashGraphRowOptions = {
+  sha?: string;
+  parentSha?: string;
+  passThroughRails?: readonly GitGraphRail[];
+  rowIndex?: number;
 };
 
 export type GitGraphLayoutResult = {
@@ -334,6 +343,100 @@ export function buildUncommittedGraphRowLayout(
     passThroughRails: [],
     incomingCurves: [],
     outgoingEdges,
+  };
+}
+
+export function collectIncomingRailsForRow(
+  row: Pick<GitGraphRowLayout, "passThroughRails" | "incomingCurves">,
+): GitGraphRail[] {
+  const seenLanes = new Set<number>();
+  const rails: GitGraphRail[] = [];
+  for (const rail of row.passThroughRails) {
+    if (!Number.isInteger(rail.lane) || rail.lane < 0 || seenLanes.has(rail.lane)) {
+      continue;
+    }
+    seenLanes.add(rail.lane);
+    rails.push({ lane: rail.lane, colorIndex: rail.colorIndex });
+  }
+  for (const curve of row.incomingCurves) {
+    if (!Number.isInteger(curve.fromLane) || curve.fromLane < 0 || seenLanes.has(curve.fromLane)) {
+      continue;
+    }
+    seenLanes.add(curve.fromLane);
+    rails.push({ lane: curve.fromLane, colorIndex: curve.colorIndex });
+  }
+  return rails;
+}
+
+export function buildStashGraphRowLayout(
+  parentLane: number,
+  parentColorIndex: number,
+  maxLanes: number,
+  options: StashGraphRowOptions = {},
+): GitGraphRowLayout {
+  const safeParentLane = Number.isInteger(parentLane) && parentLane >= 0 ? parentLane : 0;
+  const safeColorIndex = Number.isInteger(parentColorIndex)
+    ? ((parentColorIndex % GIT_GRAPH_PALETTE_SIZE) + GIT_GRAPH_PALETTE_SIZE) %
+      GIT_GRAPH_PALETTE_SIZE
+    : 0;
+
+  const occupied = new Set<number>();
+  const passThroughRails: GitGraphRail[] = [];
+  let maxRailLane = -1;
+
+  for (const rail of options.passThroughRails ?? []) {
+    if (!Number.isInteger(rail.lane) || rail.lane < 0 || occupied.has(rail.lane)) {
+      continue;
+    }
+    occupied.add(rail.lane);
+    maxRailLane = Math.max(maxRailLane, rail.lane);
+    passThroughRails.push({
+      lane: rail.lane,
+      colorIndex:
+        ((rail.colorIndex % GIT_GRAPH_PALETTE_SIZE) + GIT_GRAPH_PALETTE_SIZE) %
+        GIT_GRAPH_PALETTE_SIZE,
+    });
+  }
+
+  let stashLane = safeParentLane;
+  if (occupied.has(safeParentLane)) {
+    let candidate = 0;
+    while (occupied.has(candidate)) {
+      candidate += 1;
+    }
+    stashLane = candidate;
+  }
+
+  const laneCount = Math.max(stashLane + 1, safeParentLane + 1, maxRailLane + 1, 1);
+  const safeMaxLanes = Math.max(
+    Number.isInteger(maxLanes) && maxLanes > 0 ? maxLanes : 1,
+    laneCount,
+  );
+
+  return {
+    sha: options.sha?.trim() || GIT_GRAPH_STASH_PREFIX,
+    rowIndex: options.rowIndex ?? -1,
+    lane: stashLane,
+    colorIndex: safeColorIndex,
+    isHead: false,
+    isMerge: false,
+    isRoot: false,
+    isStash: true,
+    laneCount,
+    maxLanes: safeMaxLanes,
+    passThroughRails,
+    incomingCurves: [],
+    outgoingEdges: [
+      {
+        parentSha: options.parentSha?.trim() || "HEAD",
+        parentIndex: 0,
+        fromLane: stashLane,
+        toLane: safeParentLane,
+        colorIndex: safeColorIndex,
+        kind: "first-parent",
+        dashed: true,
+      },
+    ],
   };
 }
 

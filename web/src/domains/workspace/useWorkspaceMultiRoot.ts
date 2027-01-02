@@ -18,6 +18,7 @@ import {
   fetchWorkspaceGitCommitFile,
   fetchWorkspaceGitCompareDiff,
   fetchWorkspaceGitDiff,
+  fetchWorkspaceGitStashDiff,
   fetchWorkspaceRoots,
   fetchWorkspaceTree,
   searchWorkspaceFiles,
@@ -28,6 +29,7 @@ import type {
   WorkspaceGitCommitFileResponse,
   WorkspaceGitCompareDiffResponse,
   WorkspaceGitDiffResponse,
+  WorkspaceGitStashDiffResponse,
   WorkspaceRoot,
   WorkspaceRootChanges,
   WorkspaceSearchMatch,
@@ -42,6 +44,7 @@ import {
   makeCommitDiffTabKey,
   makeCommitFileTabKey,
   makeDirKey,
+  makeStashDiffTabKey,
   makeTabKey,
   normalizeRelativePath,
   shortRootBadge,
@@ -71,6 +74,8 @@ export type WorkspaceTab = {
   compareHeadSha?: string | null;
   compareHeadShortSha?: string;
   compareHeadIsWorking?: boolean;
+  stashIndex?: number;
+  stashSelector?: string;
   loading: boolean;
   error: unknown;
   fileData: WorkspaceFileResponse | null;
@@ -78,6 +83,7 @@ export type WorkspaceTab = {
   commitDiffData: WorkspaceGitCommitDiffResponse | null;
   commitFileData?: WorkspaceGitCommitFileResponse | null;
   compareDiffData?: WorkspaceGitCompareDiffResponse | null;
+  stashDiffData?: WorkspaceGitStashDiffResponse | null;
   requestSeq: number;
 };
 
@@ -96,6 +102,11 @@ export type WorkspaceOpenCommitCompareDiffOptions = {
   baseShortSha?: string;
   headShortSha?: string;
   headIsWorking?: boolean;
+};
+
+export type WorkspaceOpenStashDiffOptions = {
+  oldPath?: string | null;
+  selector?: string;
 };
 
 export type WorkspaceGitGraphNavigationRequest = {
@@ -471,6 +482,17 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
           expandedChangeRootIds.add(item.rootId);
         }
       }
+      if (expandedChangeRootIds.size === 0 && response.roots.length > 0) {
+        const preferred =
+          (activeChannelId.value
+            ? response.roots.find((item) => item.channelId === activeChannelId.value)
+            : undefined) ??
+          response.roots.find((item) => item.kind === "main") ??
+          response.roots[0];
+        if (preferred) {
+          expandedChangeRootIds.add(preferred.rootId);
+        }
+      }
     } catch (error) {
       if (disposed || seq !== changesRequestSeq || controller.signal.aborted) {
         return;
@@ -656,7 +678,9 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
             ? (tab.commitFileData ?? null) !== null
             : tab.viewKind === "commit-compare-diff"
               ? (tab.compareDiffData ?? null) !== null
-              : tab.fileData !== null;
+              : tab.viewKind === "stash-diff"
+                ? (tab.stashDiffData ?? null) !== null
+                : tab.fileData !== null;
     if (!force && alreadyLoaded) {
       return;
     }
@@ -731,6 +755,25 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
           return;
         }
         tab.compareDiffData = data;
+      } else if (tab.viewKind === "stash-diff") {
+        if (
+          tab.stashIndex === undefined ||
+          !Number.isInteger(tab.stashIndex) ||
+          tab.stashIndex < 0
+        ) {
+          return;
+        }
+        const data = await fetchWorkspaceGitStashDiff(roomId, {
+          rootId: tab.rootId,
+          index: tab.stashIndex,
+          path: tab.path,
+          oldPath: tab.oldPath,
+          signal: controller.signal,
+        });
+        if (disposed || seq !== tab.requestSeq || activeRoomId.value !== roomId) {
+          return;
+        }
+        tab.stashDiffData = data;
       } else if (tab.viewKind === "diff") {
         const data = await fetchWorkspaceGitDiff(roomId, {
           rootId: tab.rootId,
@@ -1000,6 +1043,52 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     return tab;
   }
 
+  function openStashDiff(
+    rootId: string,
+    stashIndex: number,
+    rawPath: string,
+    openOptions: WorkspaceOpenStashDiffOptions = {},
+  ): WorkspaceTab {
+    const safeIndex = Number.isInteger(stashIndex) && stashIndex >= 0 ? stashIndex : 0;
+    const path = normalizeRelativePath(rawPath);
+    const selector = openOptions.selector?.trim() || `stash@{${safeIndex}}`;
+    const oldPath = openOptions.oldPath ? normalizeRelativePath(openOptions.oldPath) : null;
+    const key = makeStashDiffTabKey(rootId, safeIndex, path);
+    let tab = tabs.value.find((item) => item.key === key);
+    if (!tab) {
+      tab = reactive({
+        key,
+        rootId,
+        path,
+        viewKind: "stash-diff",
+        name: fileBaseName(path),
+        oldPath,
+        stashIndex: safeIndex,
+        stashSelector: selector,
+        loading: false,
+        error: null,
+        fileData: null,
+        diffData: null,
+        commitDiffData: null,
+        commitFileData: null,
+        compareDiffData: null,
+        stashDiffData: null,
+        requestSeq: 0,
+      }) as WorkspaceTab;
+      tabs.value.push(tab);
+    } else {
+      if (openOptions.selector?.trim()) {
+        tab.stashSelector = selector;
+      }
+      if (openOptions.oldPath !== undefined) {
+        tab.oldPath = oldPath;
+      }
+    }
+    activeTabKey.value = key;
+    void loadTabContent(tab, false);
+    return tab;
+  }
+
   function openGitGraph(): WorkspaceTab {
     let tab = tabs.value.find((item) => item.viewKind === "git-graph");
     if (!tab) {
@@ -1247,6 +1336,7 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     openCommitDiff,
     openCommitFile,
     openCommitCompareDiff,
+    openStashDiff,
     openGitGraph,
     openGitGraphForPath,
     selectTab,

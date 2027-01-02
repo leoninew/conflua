@@ -75,6 +75,27 @@
           <GitCommitHorizontal :size="12" aria-hidden="true" />
           <span>{{ t("workspace.gitGraph.firstParent") }}</span>
         </button>
+
+        <button
+          type="button"
+          class="ws-gg-toggle"
+          :class="{ 'is-active': gitGraph.showStashes.value }"
+          :aria-pressed="gitGraph.showStashes.value"
+          :disabled="!gitGraph.isSelectedRootGitRepo.value"
+          :title="t('workspace.gitGraph.showStashesTooltip')"
+          data-testid="ws-gg-show-stashes"
+          @click="gitGraph.setShowStashes(!gitGraph.showStashes.value)"
+        >
+          <Archive :size="12" aria-hidden="true" />
+          <span>{{ t("workspace.gitGraph.showStashes") }}</span>
+          <span
+            v-if="gitGraph.stashes.value.length > 0"
+            class="ws-gg-toggle-count"
+            data-testid="ws-gg-stash-count"
+          >
+            {{ gitGraph.stashes.value.length }}
+          </span>
+        </button>
       </div>
 
       <div class="ws-gg-actions-group">
@@ -310,6 +331,7 @@
       :show-external-ide-button="showExternalIdeButton"
       :external-ide-label="externalIdeLabel"
       :busy="isActionBusy"
+      @continue="onClickContinue"
       @abort="onClickAbort"
       @open-external="onOpenConflictExternal"
       @open-file="onOpenConflictFile"
@@ -365,7 +387,12 @@
     </div>
 
     <div
-      v-else-if="gitGraph.commits.value.length === 0 && !showUncommittedRow && isFilteringActive"
+      v-else-if="
+        gitGraph.commits.value.length === 0 &&
+        !showUncommittedRow &&
+        visibleStashCount === 0 &&
+        isFilteringActive
+      "
       class="ws-gg-state"
       data-testid="ws-gg-empty-search"
     >
@@ -387,7 +414,9 @@
     </div>
 
     <div
-      v-else-if="gitGraph.commits.value.length === 0 && !showUncommittedRow"
+      v-else-if="
+        gitGraph.commits.value.length === 0 && !showUncommittedRow && visibleStashCount === 0
+      "
       class="ws-gg-state"
       data-testid="ws-gg-empty-repo"
     >
@@ -528,129 +557,222 @@
                     </td>
                   </tr>
 
-                  <tr
-                    v-for="(commit, index) in gitGraph.commits.value"
-                    :key="commit.sha"
-                    class="ws-gg-row"
-                    :class="commitRowClass(commit.sha)"
-                    :aria-selected="isRowSelectedOrCompared(commit.sha)"
-                    :data-commit-sha="commit.sha"
-                    data-testid="ws-gg-row"
-                    tabindex="0"
-                    @click="onCommitRowClick($event, commit.sha)"
-                    @keydown.enter.self.prevent="onSelectCommitRow(commit.sha)"
-                    @keydown.space.self.prevent="onSelectCommitRow(commit.sha)"
-                  >
-                    <td
-                      class="ws-gg-cell ws-gg-cell-graph"
-                      :style="{ width: `${graphColumnWidth}px`, minWidth: `${graphColumnWidth}px` }"
+                  <template v-for="item in displayRows" :key="item.key">
+                    <tr
+                      v-if="item.kind === 'stash'"
+                      class="ws-gg-row ws-gg-stash-row"
+                      :class="{
+                        'is-selected': gitGraph.selectedStashIndex.value === item.stash.index,
+                      }"
+                      :aria-selected="gitGraph.selectedStashIndex.value === item.stash.index"
+                      :data-stash-index="item.stash.index"
+                      data-testid="ws-gg-stash-row"
+                      tabindex="0"
+                      @click="onSelectStashRow(item.stash.index)"
+                      @keydown.enter.self.prevent="onSelectStashRow(item.stash.index)"
+                      @keydown.space.self.prevent="onSelectStashRow(item.stash.index)"
                     >
-                      <WorkspaceGitGraphSvgCell
-                        v-if="rowLayout(commit.sha, index)"
-                        :row="rowLayout(commit.sha, index)!"
-                        :max-lanes="graphMaxLanes"
-                      />
-                    </td>
-                    <td class="ws-gg-cell ws-gg-cell-desc">
-                      <div class="ws-gg-desc-inner">
-                        <span
-                          v-if="gitGraph.compareTarget.value?.baseSha === commit.sha"
-                          class="ws-gg-compare-pill is-base"
-                          data-testid="ws-gg-compare-base-badge"
-                        >
-                          {{ t("workspace.gitGraph.compareBaseBadge") }}
-                        </span>
-                        <span
-                          v-else-if="
-                            !gitGraph.compareTarget.value?.headIsWorking &&
-                            gitGraph.compareTarget.value?.headSha === commit.sha
+                      <td
+                        class="ws-gg-cell ws-gg-cell-graph"
+                        :style="{
+                          width: `${graphColumnWidth}px`,
+                          minWidth: `${graphColumnWidth}px`,
+                        }"
+                      >
+                        <WorkspaceGitGraphSvgCell :row="item.layout" :max-lanes="graphMaxLanes" />
+                      </td>
+                      <td class="ws-gg-cell ws-gg-cell-desc">
+                        <div class="ws-gg-desc-inner">
+                          <span
+                            class="ws-gg-ref-badge is-stash"
+                            :title="item.stash.selector"
+                            data-testid="ws-gg-stash-badge"
+                          >
+                            <Archive :size="10" aria-hidden="true" />
+                            <span>{{ item.stash.selector }}</span>
+                          </span>
+                          <span
+                            class="ws-gg-subject"
+                            :class="{ 'is-empty': !item.stash.message }"
+                            :title="
+                              item.stash.message || t('workspace.gitGraph.stashDefaultMessage')
+                            "
+                          >
+                            {{ item.stash.message || t("workspace.gitGraph.stashDefaultMessage") }}
+                          </span>
+                        </div>
+                      </td>
+                      <td
+                        class="ws-gg-cell ws-gg-cell-date"
+                        :title="formatFullCommitDate(item.stash.createdAt)"
+                      >
+                        {{ formatShortCommitDate(item.stash.createdAt) }}
+                      </td>
+                      <td
+                        class="ws-gg-cell ws-gg-cell-author"
+                        :title="item.stash.branchName || t('workspace.gitGraph.stashBadge')"
+                      >
+                        {{ item.stash.branchName || t("workspace.gitGraph.stashBadge") }}
+                      </td>
+                      <td class="ws-gg-cell ws-gg-cell-commit">
+                        <button
+                          type="button"
+                          class="ws-gg-sha-btn"
+                          :class="{ 'is-copied': copiedSha === item.stash.sha }"
+                          :title="
+                            copiedSha === item.stash.sha
+                              ? t('workspace.gitGraph.copiedSha', { sha: item.stash.shortSha })
+                              : t('workspace.gitGraph.copySha', { sha: item.stash.sha })
                           "
-                          class="ws-gg-compare-pill is-head"
-                          data-testid="ws-gg-compare-head-badge"
-                        >
-                          {{ t("workspace.gitGraph.compareHeadBadge") }}
-                        </span>
-                        <span
-                          v-else-if="
-                            !gitGraph.compareTarget.value &&
-                            gitGraph.compareAnchorSha.value === commit.sha
+                          :aria-label="
+                            copiedSha === item.stash.sha
+                              ? t('workspace.gitGraph.copiedSha', { sha: item.stash.shortSha })
+                              : t('workspace.gitGraph.copySha', { sha: item.stash.sha })
                           "
-                          class="ws-gg-compare-pill is-anchor"
-                          data-testid="ws-gg-compare-anchor-badge"
+                          data-testid="ws-gg-copy-stash-sha"
+                          @click.stop="copyCommitSha(item.stash.sha)"
                         >
-                          {{ t("workspace.gitGraph.compareAnchorBadge") }}
-                        </span>
-
-                        <span
-                          v-if="commit.isHead && gitGraph.isDetached.value"
-                          class="ws-gg-ref-badge is-head"
-                          data-testid="ws-gg-ref-badge"
-                        >
-                          {{ t("workspace.gitGraph.headBadge") }}
-                        </span>
-                        <span
-                          v-for="refItem in commit.refs"
-                          :key="refItem.fullName"
-                          class="ws-gg-ref-badge"
-                          :class="refBadgeClass(refItem)"
-                          :title="refItem.fullName"
-                          :data-ref-full-name="refItem.fullName"
-                          data-testid="ws-gg-ref-badge"
-                        >
-                          <Tag v-if="refItem.kind === 'tag'" :size="10" aria-hidden="true" />
-                          <Globe
-                            v-else-if="refItem.kind === 'remote'"
-                            :size="10"
+                          <span class="ws-gg-sha-text">{{ item.stash.shortSha }}</span>
+                          <Check
+                            v-if="copiedSha === item.stash.sha"
+                            :size="11"
                             aria-hidden="true"
                           />
-                          <GitBranch v-else :size="10" aria-hidden="true" />
-                          <span>{{ refItem.name }}</span>
-                        </span>
-                        <span
-                          class="ws-gg-subject"
-                          :class="{ 'is-empty': !commit.subject }"
-                          :title="commit.subject || t('workspace.gitGraph.noSubject')"
-                        >
-                          {{ commit.subject || t("workspace.gitGraph.noSubject") }}
-                        </span>
-                      </div>
-                    </td>
-                    <td
-                      class="ws-gg-cell ws-gg-cell-date"
-                      :title="formatFullCommitDate(commit.committedAt)"
+                          <Copy v-else class="ws-gg-copy-icon" :size="11" aria-hidden="true" />
+                        </button>
+                      </td>
+                    </tr>
+
+                    <tr
+                      v-else
+                      class="ws-gg-row"
+                      :class="commitRowClass(item.commit.sha)"
+                      :aria-selected="isRowSelectedOrCompared(item.commit.sha)"
+                      :data-commit-sha="item.commit.sha"
+                      data-testid="ws-gg-row"
+                      tabindex="0"
+                      @click="onCommitRowClick($event, item.commit.sha)"
+                      @keydown.enter.self.prevent="onSelectCommitRow(item.commit.sha)"
+                      @keydown.space.self.prevent="onSelectCommitRow(item.commit.sha)"
                     >
-                      {{ formatShortCommitDate(commit.committedAt) }}
-                    </td>
-                    <td
-                      class="ws-gg-cell ws-gg-cell-author"
-                      :title="formatAuthorTitle(commit.authorName, commit.authorEmail)"
-                    >
-                      {{ commit.authorName }}
-                    </td>
-                    <td class="ws-gg-cell ws-gg-cell-commit">
-                      <button
-                        type="button"
-                        class="ws-gg-sha-btn"
-                        :class="{ 'is-copied': copiedSha === commit.sha }"
-                        :title="
-                          copiedSha === commit.sha
-                            ? t('workspace.gitGraph.copiedSha', { sha: commit.shortSha })
-                            : t('workspace.gitGraph.copySha', { sha: commit.sha })
-                        "
-                        :aria-label="
-                          copiedSha === commit.sha
-                            ? t('workspace.gitGraph.copiedSha', { sha: commit.shortSha })
-                            : t('workspace.gitGraph.copySha', { sha: commit.sha })
-                        "
-                        data-testid="ws-gg-copy-sha"
-                        @click.stop="copyCommitSha(commit.sha)"
+                      <td
+                        class="ws-gg-cell ws-gg-cell-graph"
+                        :style="{
+                          width: `${graphColumnWidth}px`,
+                          minWidth: `${graphColumnWidth}px`,
+                        }"
                       >
-                        <span class="ws-gg-sha-text">{{ commit.shortSha }}</span>
-                        <Check v-if="copiedSha === commit.sha" :size="11" aria-hidden="true" />
-                        <Copy v-else class="ws-gg-copy-icon" :size="11" aria-hidden="true" />
-                      </button>
-                    </td>
-                  </tr>
+                        <WorkspaceGitGraphSvgCell
+                          v-if="item.layout"
+                          :row="item.layout"
+                          :max-lanes="graphMaxLanes"
+                        />
+                      </td>
+                      <td class="ws-gg-cell ws-gg-cell-desc">
+                        <div class="ws-gg-desc-inner">
+                          <span
+                            v-if="gitGraph.compareTarget.value?.baseSha === item.commit.sha"
+                            class="ws-gg-compare-pill is-base"
+                            data-testid="ws-gg-compare-base-badge"
+                          >
+                            {{ t("workspace.gitGraph.compareBaseBadge") }}
+                          </span>
+                          <span
+                            v-else-if="
+                              !gitGraph.compareTarget.value?.headIsWorking &&
+                              gitGraph.compareTarget.value?.headSha === item.commit.sha
+                            "
+                            class="ws-gg-compare-pill is-head"
+                            data-testid="ws-gg-compare-head-badge"
+                          >
+                            {{ t("workspace.gitGraph.compareHeadBadge") }}
+                          </span>
+                          <span
+                            v-else-if="
+                              !gitGraph.compareTarget.value &&
+                              gitGraph.compareAnchorSha.value === item.commit.sha
+                            "
+                            class="ws-gg-compare-pill is-anchor"
+                            data-testid="ws-gg-compare-anchor-badge"
+                          >
+                            {{ t("workspace.gitGraph.compareAnchorBadge") }}
+                          </span>
+
+                          <span
+                            v-if="item.commit.isHead && gitGraph.isDetached.value"
+                            class="ws-gg-ref-badge is-head"
+                            data-testid="ws-gg-ref-badge"
+                          >
+                            {{ t("workspace.gitGraph.headBadge") }}
+                          </span>
+                          <span
+                            v-for="refItem in item.commit.refs"
+                            :key="refItem.fullName"
+                            class="ws-gg-ref-badge"
+                            :class="refBadgeClass(refItem)"
+                            :title="refItem.fullName"
+                            :data-ref-full-name="refItem.fullName"
+                            data-testid="ws-gg-ref-badge"
+                          >
+                            <Tag v-if="refItem.kind === 'tag'" :size="10" aria-hidden="true" />
+                            <Globe
+                              v-else-if="refItem.kind === 'remote'"
+                              :size="10"
+                              aria-hidden="true"
+                            />
+                            <GitBranch v-else :size="10" aria-hidden="true" />
+                            <span>{{ refItem.name }}</span>
+                          </span>
+                          <span
+                            class="ws-gg-subject"
+                            :class="{ 'is-empty': !item.commit.subject }"
+                            :title="item.commit.subject || t('workspace.gitGraph.noSubject')"
+                          >
+                            {{ item.commit.subject || t("workspace.gitGraph.noSubject") }}
+                          </span>
+                        </div>
+                      </td>
+                      <td
+                        class="ws-gg-cell ws-gg-cell-date"
+                        :title="formatFullCommitDate(item.commit.committedAt)"
+                      >
+                        {{ formatShortCommitDate(item.commit.committedAt) }}
+                      </td>
+                      <td
+                        class="ws-gg-cell ws-gg-cell-author"
+                        :title="formatAuthorTitle(item.commit.authorName, item.commit.authorEmail)"
+                      >
+                        {{ item.commit.authorName }}
+                      </td>
+                      <td class="ws-gg-cell ws-gg-cell-commit">
+                        <button
+                          type="button"
+                          class="ws-gg-sha-btn"
+                          :class="{ 'is-copied': copiedSha === item.commit.sha }"
+                          :title="
+                            copiedSha === item.commit.sha
+                              ? t('workspace.gitGraph.copiedSha', { sha: item.commit.shortSha })
+                              : t('workspace.gitGraph.copySha', { sha: item.commit.sha })
+                          "
+                          :aria-label="
+                            copiedSha === item.commit.sha
+                              ? t('workspace.gitGraph.copiedSha', { sha: item.commit.shortSha })
+                              : t('workspace.gitGraph.copySha', { sha: item.commit.sha })
+                          "
+                          data-testid="ws-gg-copy-sha"
+                          @click.stop="copyCommitSha(item.commit.sha)"
+                        >
+                          <span class="ws-gg-sha-text">{{ item.commit.shortSha }}</span>
+                          <Check
+                            v-if="copiedSha === item.commit.sha"
+                            :size="11"
+                            aria-hidden="true"
+                          />
+                          <Copy v-else class="ws-gg-copy-icon" :size="11" aria-hidden="true" />
+                        </button>
+                      </td>
+                    </tr>
+                  </template>
                 </tbody>
               </table>
             </div>
@@ -664,170 +786,485 @@
               data-testid="ws-gg-context-menu"
               @contextmenu.prevent.stop
             >
-              <template v-for="branch in contextLocalBranches" :key="branch.fullName">
+              <template v-if="contextTarget.kind === 'uncommitted'">
                 <ContextMenuLabel class="ws-gg-menu-label">
-                  {{ t("workspace.gitGraph.menuGroupBranch", { branch: branch.name }) }}
+                  {{ t("workspace.gitGraph.menuGroupUncommitted") }}
                 </ContextMenuLabel>
                 <ContextMenuItem
                   class="room-menu-action"
                   :disabled="isActionBusy"
-                  data-testid="ws-gg-menu-checkout-local"
-                  @select="onContextCheckout(branch.name)"
+                  data-testid="ws-gg-menu-stash-push"
+                  @select="onContextOpenStashPush"
                 >
-                  <ArrowRight :size="14" aria-hidden="true" />
-                  <span>{{ t("workspace.gitGraph.menuCheckout", { ref: branch.name }) }}</span>
+                  <Archive :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuStashPush") }}</span>
+                </ContextMenuItem>
+              </template>
+
+              <template v-else-if="contextTarget.kind === 'stash'">
+                <ContextMenuLabel class="ws-gg-menu-label">
+                  {{
+                    t("workspace.gitGraph.menuGroupStash", {
+                      selector: contextTarget.stash.selector,
+                    })
+                  }}
+                </ContextMenuLabel>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  :disabled="isActionBusy"
+                  data-testid="ws-gg-menu-stash-apply"
+                  @select="onContextStashApply(contextTarget.stash)"
+                >
+                  <Play :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuStashApply") }}</span>
                 </ContextMenuItem>
                 <ContextMenuItem
                   class="room-menu-action"
-                  :disabled="isActionBusy || !contextCanMerge"
-                  data-testid="ws-gg-menu-merge-local"
-                  @select="onContextMerge(branch.name)"
+                  :disabled="isActionBusy"
+                  data-testid="ws-gg-menu-stash-pop"
+                  @select="onContextStashPop(contextTarget.stash)"
                 >
-                  <GitMerge :size="14" aria-hidden="true" />
-                  <span>
-                    {{
-                      contextCanMerge
-                        ? t("workspace.gitGraph.menuMergeInto", {
-                            ref: branch.name,
-                            target: gitGraph.headBranch.value ?? "",
-                          })
-                        : t("workspace.gitGraph.menuMergeDetached", { ref: branch.name })
-                    }}
-                  </span>
+                  <ArrowUp :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuStashPop") }}</span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  :disabled="isActionBusy"
+                  data-testid="ws-gg-menu-stash-branch"
+                  @select="onContextOpenStashBranch(contextTarget.stash)"
+                >
+                  <GitBranchPlus :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuStashBranch") }}</span>
                 </ContextMenuItem>
                 <ContextMenuItem
                   class="room-menu-action room-menu-danger"
                   :disabled="isActionBusy"
-                  data-testid="ws-gg-menu-delete-branch"
-                  @select="onContextDeleteBranch(branch.name)"
+                  data-testid="ws-gg-menu-stash-drop"
+                  @select="onContextStashDrop(contextTarget.stash)"
                 >
                   <Trash2 :size="14" aria-hidden="true" />
-                  <span>{{
-                    t("workspace.gitGraph.menuDeleteBranch", { branch: branch.name })
-                  }}</span>
+                  <span>{{ t("workspace.gitGraph.menuStashDrop") }}</span>
                 </ContextMenuItem>
                 <ContextMenuSeparator class="ws-gg-menu-separator" />
+                <ContextMenuItem
+                  class="room-menu-action"
+                  data-testid="ws-gg-menu-copy-stash-sha"
+                  @select="copyCommitSha(contextTarget.stash.sha)"
+                >
+                  <Copy :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuCopyStashSha") }}</span>
+                </ContextMenuItem>
               </template>
 
-              <template v-for="branch in contextRemoteBranches" :key="branch.fullName">
+              <template v-else>
+                <template v-for="tagRef in contextTags" :key="tagRef.fullName">
+                  <ContextMenuLabel class="ws-gg-menu-label">
+                    {{ t("workspace.gitGraph.menuGroupTag", { tag: tagRef.name }) }}
+                  </ContextMenuLabel>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    data-testid="ws-gg-menu-tag-details"
+                    @select="onContextViewTagDetails(tagRef.name)"
+                  >
+                    <Info :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuViewTagDetails") }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    :disabled="isActionBusy || gitGraph.remotes.value.length === 0"
+                    data-testid="ws-gg-menu-tag-push"
+                    @select="onContextPushTag(tagRef.name)"
+                  >
+                    <Upload :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuPushTag") }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action room-menu-danger"
+                    :disabled="isActionBusy"
+                    data-testid="ws-gg-menu-tag-delete"
+                    @select="onContextDeleteTag(tagRef.name)"
+                  >
+                    <Trash2 :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuDeleteTag", { tag: tagRef.name }) }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    data-testid="ws-gg-menu-copy-tag-name"
+                    @select="copyNamedRef(tagRef.name, 'tag')"
+                  >
+                    <Copy :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuCopyTagName") }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuSeparator class="ws-gg-menu-separator" />
+                </template>
+
+                <template v-if="contextHeadBranch">
+                  <ContextMenuLabel class="ws-gg-menu-label">
+                    {{
+                      t("workspace.gitGraph.menuGroupBranch", { branch: contextHeadBranch.name })
+                    }}
+                  </ContextMenuLabel>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    :disabled="isActionBusy"
+                    data-testid="ws-gg-menu-rename-head-branch"
+                    @select="onContextOpenRenameBranch(contextHeadBranch.name)"
+                  >
+                    <Pencil :size="14" aria-hidden="true" />
+                    <span>{{
+                      t("workspace.gitGraph.menuRenameBranch", { branch: contextHeadBranch.name })
+                    }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    :disabled="isActionBusy || gitGraph.remotes.value.length === 0"
+                    data-testid="ws-gg-menu-push-head-branch"
+                    @select="onContextPushBranch(contextHeadBranch.name)"
+                  >
+                    <Upload :size="14" aria-hidden="true" />
+                    <span>{{
+                      t("workspace.gitGraph.menuPushBranch", { branch: contextHeadBranch.name })
+                    }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    data-testid="ws-gg-menu-copy-head-branch-name"
+                    @select="copyNamedRef(contextHeadBranch.name, 'branch')"
+                  >
+                    <Copy :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuCopyBranchName") }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuSeparator class="ws-gg-menu-separator" />
+                </template>
+
+                <template v-for="branch in contextLocalBranches" :key="branch.fullName">
+                  <ContextMenuLabel class="ws-gg-menu-label">
+                    {{ t("workspace.gitGraph.menuGroupBranch", { branch: branch.name }) }}
+                  </ContextMenuLabel>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    :disabled="isActionBusy"
+                    data-testid="ws-gg-menu-checkout-local"
+                    @select="onContextCheckout(branch.name)"
+                  >
+                    <ArrowRight :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuCheckout", { ref: branch.name }) }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    :disabled="isActionBusy || !contextCanMerge"
+                    data-testid="ws-gg-menu-merge-local"
+                    @select="onContextMerge(branch.name)"
+                  >
+                    <GitMerge :size="14" aria-hidden="true" />
+                    <span>
+                      {{
+                        contextCanMerge
+                          ? t("workspace.gitGraph.menuMergeInto", {
+                              ref: branch.name,
+                              target: gitGraph.headBranch.value ?? "",
+                            })
+                          : t("workspace.gitGraph.menuMergeDetached", { ref: branch.name })
+                      }}
+                    </span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    :disabled="isActionBusy || !contextCanMerge"
+                    data-testid="ws-gg-menu-rebase-local"
+                    @select="onContextRebase(branch.name)"
+                  >
+                    <GitBranch :size="14" aria-hidden="true" />
+                    <span>
+                      {{
+                        contextCanMerge
+                          ? t("workspace.gitGraph.menuRebaseOnto", {
+                              current: gitGraph.headBranch.value ?? "",
+                              target: branch.name,
+                            })
+                          : t("workspace.gitGraph.menuRebaseDetached", { target: branch.name })
+                      }}
+                    </span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    :disabled="isActionBusy"
+                    data-testid="ws-gg-menu-rename-branch"
+                    @select="onContextOpenRenameBranch(branch.name)"
+                  >
+                    <Pencil :size="14" aria-hidden="true" />
+                    <span>{{
+                      t("workspace.gitGraph.menuRenameBranch", { branch: branch.name })
+                    }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    :disabled="isActionBusy || gitGraph.remotes.value.length === 0"
+                    data-testid="ws-gg-menu-push-branch"
+                    @select="onContextPushBranch(branch.name)"
+                  >
+                    <Upload :size="14" aria-hidden="true" />
+                    <span>{{
+                      t("workspace.gitGraph.menuPushBranch", { branch: branch.name })
+                    }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action room-menu-danger"
+                    :disabled="isActionBusy"
+                    data-testid="ws-gg-menu-delete-branch"
+                    @select="onContextDeleteBranch(branch.name)"
+                  >
+                    <Trash2 :size="14" aria-hidden="true" />
+                    <span>{{
+                      t("workspace.gitGraph.menuDeleteBranch", { branch: branch.name })
+                    }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action room-menu-danger"
+                    :disabled="isActionBusy"
+                    data-testid="ws-gg-menu-force-delete-branch"
+                    @select="onContextForceDeleteBranch(branch.name)"
+                  >
+                    <Trash2 :size="14" aria-hidden="true" />
+                    <span>{{
+                      t("workspace.gitGraph.menuForceDeleteBranch", { branch: branch.name })
+                    }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    data-testid="ws-gg-menu-copy-branch-name"
+                    @select="copyNamedRef(branch.name, 'branch')"
+                  >
+                    <Copy :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuCopyBranchName") }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuSeparator class="ws-gg-menu-separator" />
+                </template>
+
+                <template v-for="branch in contextRemoteBranches" :key="branch.fullName">
+                  <ContextMenuLabel class="ws-gg-menu-label">
+                    {{ t("workspace.gitGraph.menuGroupBranch", { branch: branch.name }) }}
+                  </ContextMenuLabel>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    :disabled="isActionBusy"
+                    data-testid="ws-gg-menu-checkout-remote"
+                    @select="onContextCheckout(branch.name)"
+                  >
+                    <ArrowRight :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuCheckout", { ref: branch.name }) }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    :disabled="isActionBusy || !contextCanMerge"
+                    data-testid="ws-gg-menu-merge-remote"
+                    @select="onContextMerge(branch.name)"
+                  >
+                    <GitMerge :size="14" aria-hidden="true" />
+                    <span>
+                      {{
+                        contextCanMerge
+                          ? t("workspace.gitGraph.menuMergeInto", {
+                              ref: branch.name,
+                              target: gitGraph.headBranch.value ?? "",
+                            })
+                          : t("workspace.gitGraph.menuMergeDetached", { ref: branch.name })
+                      }}
+                    </span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    :disabled="isActionBusy || !contextCanMerge"
+                    data-testid="ws-gg-menu-rebase-remote"
+                    @select="onContextRebase(branch.name)"
+                  >
+                    <GitBranch :size="14" aria-hidden="true" />
+                    <span>
+                      {{
+                        contextCanMerge
+                          ? t("workspace.gitGraph.menuRebaseOnto", {
+                              current: gitGraph.headBranch.value ?? "",
+                              target: branch.name,
+                            })
+                          : t("workspace.gitGraph.menuRebaseDetached", { target: branch.name })
+                      }}
+                    </span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action room-menu-danger"
+                    :disabled="isActionBusy"
+                    data-testid="ws-gg-menu-delete-remote-branch"
+                    @select="onContextDeleteRemoteBranch(branch)"
+                  >
+                    <Trash2 :size="14" aria-hidden="true" />
+                    <span>{{
+                      t("workspace.gitGraph.menuDeleteRemoteBranch", { branch: branch.name })
+                    }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    class="room-menu-action"
+                    data-testid="ws-gg-menu-copy-remote-branch-name"
+                    @select="copyNamedRef(branch.name, 'branch')"
+                  >
+                    <Copy :size="14" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.menuCopyBranchName") }}</span>
+                  </ContextMenuItem>
+                  <ContextMenuSeparator class="ws-gg-menu-separator" />
+                </template>
+
                 <ContextMenuLabel class="ws-gg-menu-label">
-                  {{ t("workspace.gitGraph.menuGroupBranch", { branch: branch.name }) }}
+                  {{ t("workspace.gitGraph.menuGroupCommit") }}
                 </ContextMenuLabel>
                 <ContextMenuItem
                   class="room-menu-action"
-                  :disabled="isActionBusy"
-                  data-testid="ws-gg-menu-checkout-remote"
-                  @select="onContextCheckout(branch.name)"
+                  data-testid="ws-gg-menu-select-compare"
+                  @select="onContextSelectForCompare(contextTarget.commit)"
                 >
-                  <ArrowRight :size="14" aria-hidden="true" />
-                  <span>{{ t("workspace.gitGraph.menuCheckout", { ref: branch.name }) }}</span>
+                  <ArrowLeftRight :size="14" aria-hidden="true" />
+                  <span>
+                    {{
+                      gitGraph.compareAnchorSha.value === contextTarget.commit.sha
+                        ? t("workspace.gitGraph.menuClearCompareAnchor")
+                        : t("workspace.gitGraph.menuSelectForCompare")
+                    }}
+                  </span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  v-if="
+                    gitGraph.compareAnchorSha.value &&
+                    gitGraph.compareAnchorSha.value !== contextTarget.commit.sha
+                  "
+                  class="room-menu-action"
+                  data-testid="ws-gg-menu-compare-with-anchor"
+                  @select="onContextCompareWithAnchor(contextTarget.commit)"
+                >
+                  <ArrowLeftRight :size="14" aria-hidden="true" />
+                  <span>
+                    {{
+                      t("workspace.gitGraph.menuCompareWithAnchor", {
+                        sha: gitGraph.compareAnchorSha.value.slice(0, 8),
+                      })
+                    }}
+                  </span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  data-testid="ws-gg-menu-compare-working"
+                  @select="gitGraph.compareWithWorking(contextTarget.commit.sha)"
+                >
+                  <FileDiff :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuCompareWithWorking") }}</span>
+                </ContextMenuItem>
+                <ContextMenuSeparator class="ws-gg-menu-separator" />
+                <ContextMenuItem
+                  class="room-menu-action"
+                  :disabled="isActionBusy"
+                  data-testid="ws-gg-menu-create-branch"
+                  @select="onContextOpenCreateBranch(contextTarget.commit)"
+                >
+                  <GitBranchPlus :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuCreateBranchHere") }}</span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  :disabled="isActionBusy"
+                  data-testid="ws-gg-menu-add-tag"
+                  @select="onContextOpenAddTag(contextTarget.commit)"
+                >
+                  <Tag :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuAddTag") }}</span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  :disabled="isActionBusy || contextIsMergeCommit"
+                  data-testid="ws-gg-menu-cherry-pick"
+                  @select="onContextCherryPick(contextTarget.commit)"
+                >
+                  <GitCommitHorizontal :size="14" aria-hidden="true" />
+                  <span>
+                    {{
+                      contextIsMergeCommit
+                        ? t("workspace.gitGraph.menuCherryPickMergeDisabled")
+                        : t("workspace.gitGraph.menuCherryPick")
+                    }}
+                  </span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  :disabled="isActionBusy || contextIsMergeCommit"
+                  data-testid="ws-gg-menu-revert-commit"
+                  @select="onContextRevertCommit(contextTarget.commit)"
+                >
+                  <RotateCcw :size="14" aria-hidden="true" />
+                  <span>
+                    {{
+                      contextIsMergeCommit
+                        ? t("workspace.gitGraph.menuRevertMergeDisabled")
+                        : t("workspace.gitGraph.menuRevertCommit")
+                    }}
+                  </span>
                 </ContextMenuItem>
                 <ContextMenuItem
                   class="room-menu-action"
                   :disabled="isActionBusy || !contextCanMerge"
-                  data-testid="ws-gg-menu-merge-remote"
-                  @select="onContextMerge(branch.name)"
+                  data-testid="ws-gg-menu-merge-commit"
+                  @select="onContextMergeCommit(contextTarget.commit)"
                 >
                   <GitMerge :size="14" aria-hidden="true" />
                   <span>
                     {{
                       contextCanMerge
-                        ? t("workspace.gitGraph.menuMergeInto", {
-                            ref: branch.name,
+                        ? t("workspace.gitGraph.menuMergeCommitInto", {
                             target: gitGraph.headBranch.value ?? "",
                           })
-                        : t("workspace.gitGraph.menuMergeDetached", { ref: branch.name })
+                        : t("workspace.gitGraph.menuMergeCommitDetached")
                     }}
                   </span>
                 </ContextMenuItem>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  :disabled="isActionBusy"
+                  data-testid="ws-gg-menu-checkout-detached"
+                  @select="onContextCheckoutDetached(contextTarget.commit)"
+                >
+                  <ArrowRight :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuCheckoutDetached") }}</span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="room-menu-action room-menu-danger"
+                  :disabled="isActionBusy"
+                  data-testid="ws-gg-menu-reset-commit"
+                  @select="onContextOpenReset(contextTarget.commit)"
+                >
+                  <Undo2 :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuResetToCommit") }}</span>
+                </ContextMenuItem>
                 <ContextMenuSeparator class="ws-gg-menu-separator" />
+                <ContextMenuItem
+                  class="room-menu-action"
+                  data-testid="ws-gg-menu-copy-sha"
+                  @select="copyCommitSha(contextTarget.commit.sha)"
+                >
+                  <Copy :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuCopyFullSha") }}</span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  data-testid="ws-gg-menu-copy-subject"
+                  @select="copyCommitSubject(contextTarget.commit.subject)"
+                >
+                  <FileText :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuCopySubject") }}</span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  data-testid="ws-gg-menu-copy-full-message"
+                  @select="copyCommitFullMessage(contextTarget.commit)"
+                >
+                  <FileText :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuCopyFullMessage") }}</span>
+                </ContextMenuItem>
               </template>
-
-              <ContextMenuLabel class="ws-gg-menu-label">
-                {{ t("workspace.gitGraph.menuGroupCommit") }}
-              </ContextMenuLabel>
-              <ContextMenuItem
-                class="room-menu-action"
-                data-testid="ws-gg-menu-select-compare"
-                @select="onContextSelectForCompare(contextTarget.commit)"
-              >
-                <ArrowLeftRight :size="14" aria-hidden="true" />
-                <span>
-                  {{
-                    gitGraph.compareAnchorSha.value === contextTarget.commit.sha
-                      ? t("workspace.gitGraph.menuClearCompareAnchor")
-                      : t("workspace.gitGraph.menuSelectForCompare")
-                  }}
-                </span>
-              </ContextMenuItem>
-              <ContextMenuItem
-                v-if="
-                  gitGraph.compareAnchorSha.value &&
-                  gitGraph.compareAnchorSha.value !== contextTarget.commit.sha
-                "
-                class="room-menu-action"
-                data-testid="ws-gg-menu-compare-with-anchor"
-                @select="onContextCompareWithAnchor(contextTarget.commit)"
-              >
-                <ArrowLeftRight :size="14" aria-hidden="true" />
-                <span>
-                  {{
-                    t("workspace.gitGraph.menuCompareWithAnchor", {
-                      sha: gitGraph.compareAnchorSha.value.slice(0, 8),
-                    })
-                  }}
-                </span>
-              </ContextMenuItem>
-              <ContextMenuItem
-                class="room-menu-action"
-                data-testid="ws-gg-menu-compare-working"
-                @select="gitGraph.compareWithWorking(contextTarget.commit.sha)"
-              >
-                <FileDiff :size="14" aria-hidden="true" />
-                <span>{{ t("workspace.gitGraph.menuCompareWithWorking") }}</span>
-              </ContextMenuItem>
-              <ContextMenuSeparator class="ws-gg-menu-separator" />
-              <ContextMenuItem
-                class="room-menu-action"
-                :disabled="isActionBusy"
-                data-testid="ws-gg-menu-create-branch"
-                @select="onContextOpenCreateBranch(contextTarget.commit)"
-              >
-                <GitBranchPlus :size="14" aria-hidden="true" />
-                <span>{{ t("workspace.gitGraph.menuCreateBranchHere") }}</span>
-              </ContextMenuItem>
-              <ContextMenuItem
-                class="room-menu-action"
-                :disabled="isActionBusy || contextIsMergeCommit"
-                data-testid="ws-gg-menu-cherry-pick"
-                @select="onContextCherryPick(contextTarget.commit)"
-              >
-                <GitCommitHorizontal :size="14" aria-hidden="true" />
-                <span>
-                  {{
-                    contextIsMergeCommit
-                      ? t("workspace.gitGraph.menuCherryPickMergeDisabled")
-                      : t("workspace.gitGraph.menuCherryPick")
-                  }}
-                </span>
-              </ContextMenuItem>
-              <ContextMenuSeparator class="ws-gg-menu-separator" />
-              <ContextMenuItem
-                class="room-menu-action"
-                data-testid="ws-gg-menu-copy-sha"
-                @select="copyCommitSha(contextTarget.commit.sha)"
-              >
-                <Copy :size="14" aria-hidden="true" />
-                <span>{{ t("workspace.gitGraph.menuCopyFullSha") }}</span>
-              </ContextMenuItem>
-              <ContextMenuItem
-                class="room-menu-action"
-                data-testid="ws-gg-menu-copy-subject"
-                @select="copyCommitSubject(contextTarget.commit.subject)"
-              >
-                <FileText :size="14" aria-hidden="true" />
-                <span>{{ t("workspace.gitGraph.menuCopySubject") }}</span>
-              </ContextMenuItem>
             </ContextMenuContent>
           </ContextMenuPortal>
         </ContextMenuRoot>
@@ -1103,6 +1540,152 @@
               @view-file-history="onViewFileHistory"
             />
           </aside>
+
+          <aside
+            v-else-if="gitGraph.selectedStashIndex.value !== null"
+            class="ws-gg-side-panel"
+            data-testid="ws-gg-stash-panel"
+          >
+            <header class="ws-gg-side-panel-header">
+              <div class="ws-gg-side-panel-title-wrap">
+                <Archive :size="13" aria-hidden="true" />
+                <span class="ws-gg-side-panel-title ws-gg-mono">
+                  {{ activeStashSelector }}
+                </span>
+              </div>
+              <div class="ws-gg-side-panel-actions">
+                <template v-if="activeStashSummary">
+                  <button
+                    type="button"
+                    class="ws-gg-panel-btn"
+                    :disabled="isActionBusy"
+                    data-testid="ws-gg-stash-panel-apply"
+                    @click="onContextStashApply(activeStashSummary)"
+                  >
+                    {{ t("workspace.gitGraph.menuStashApply") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="ws-gg-panel-btn"
+                    :disabled="isActionBusy"
+                    data-testid="ws-gg-stash-panel-pop"
+                    @click="onContextStashPop(activeStashSummary)"
+                  >
+                    {{ t("workspace.gitGraph.menuStashPop") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="ws-gg-panel-btn is-danger"
+                    :disabled="isActionBusy"
+                    data-testid="ws-gg-stash-panel-drop"
+                    @click="onContextStashDrop(activeStashSummary)"
+                  >
+                    {{ t("workspace.gitGraph.menuStashDrop") }}
+                  </button>
+                </template>
+                <button
+                  type="button"
+                  class="ws-gg-panel-icon-btn"
+                  :title="
+                    effectiveDetailLayout === 'right'
+                      ? t('workspace.gitGraph.detailLayoutSwitchBottom')
+                      : t('workspace.gitGraph.detailLayoutSwitchRight')
+                  "
+                  :aria-label="
+                    effectiveDetailLayout === 'right'
+                      ? t('workspace.gitGraph.detailLayoutSwitchBottom')
+                      : t('workspace.gitGraph.detailLayoutSwitchRight')
+                  "
+                  data-testid="ws-gg-detail-layout-toggle"
+                  @click="toggleDetailLayout"
+                >
+                  <Rows2 v-if="effectiveDetailLayout === 'right'" :size="13" aria-hidden="true" />
+                  <Columns2 v-else :size="13" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="ws-gg-panel-icon-btn"
+                  :title="t('workspace.gitGraph.detailClose')"
+                  :aria-label="t('workspace.gitGraph.detailClose')"
+                  data-testid="ws-gg-stash-close"
+                  @click="gitGraph.selectStash(null)"
+                >
+                  <X :size="14" aria-hidden="true" />
+                </button>
+              </div>
+            </header>
+
+            <div
+              v-if="gitGraph.stashDetailLoading.value && !gitGraph.stashDetail.value"
+              class="ws-gg-panel-state"
+              data-testid="ws-gg-stash-loading"
+            >
+              <LoaderCircle class="ws-gg-spin" :size="16" aria-hidden="true" />
+              <span>{{ t("workspace.gitGraph.stashDetailLoading") }}</span>
+            </div>
+
+            <div
+              v-else-if="gitGraph.stashDetailError.value && !gitGraph.stashDetail.value"
+              class="ws-gg-panel-state is-error"
+              data-testid="ws-gg-stash-error"
+            >
+              <AlertCircle :size="16" aria-hidden="true" />
+              <span>{{ t("workspace.gitGraph.stashDetailLoadError") }}</span>
+              <button type="button" class="ws-gg-action-btn" @click="onRetryStashDetail">
+                {{ t("workspace.sidebar.retry") }}
+              </button>
+            </div>
+
+            <template v-else-if="gitGraph.stashDetail.value">
+              <div class="ws-gg-stash-summary">
+                <p class="ws-gg-stash-summary-message">
+                  {{
+                    gitGraph.stashDetail.value.message ||
+                    t("workspace.gitGraph.stashDefaultMessage")
+                  }}
+                </p>
+                <div class="ws-gg-stash-summary-meta">
+                  <span class="ws-gg-stash-meta-item">
+                    <span class="ws-gg-stash-meta-label">
+                      {{ t("workspace.gitGraph.stashDetailParentLabel") }}:
+                    </span>
+                    <button
+                      type="button"
+                      class="ws-gg-stash-parent-link ws-gg-mono"
+                      @click="onSelectParent(gitGraph.stashDetail.value.parentSha)"
+                    >
+                      {{ gitGraph.stashDetail.value.parentSha.slice(0, 8) }}
+                    </button>
+                  </span>
+                  <span v-if="gitGraph.stashDetail.value.branchName" class="ws-gg-stash-meta-item">
+                    <span class="ws-gg-stash-meta-label">
+                      {{ t("workspace.gitGraph.stashDetailBranchLabel") }}:
+                    </span>
+                    <span>{{ gitGraph.stashDetail.value.branchName }}</span>
+                  </span>
+                  <span v-if="gitGraph.stashDetail.value.createdAt" class="ws-gg-stash-meta-item">
+                    <span class="ws-gg-stash-meta-label">
+                      {{ t("workspace.gitGraph.stashDetailCreatedLabel") }}:
+                    </span>
+                    <span>{{ formatFullCommitDate(gitGraph.stashDetail.value.createdAt) }}</span>
+                  </span>
+                </div>
+              </div>
+
+              <WorkspaceGitChangedFiles
+                :files="gitGraph.stashDetail.value.files"
+                :total-files="gitGraph.stashDetail.value.totalFiles"
+                :truncated="gitGraph.stashDetail.value.truncated"
+                :stats="gitGraph.stashDetail.value.stats"
+                :empty-text="t('workspace.gitGraph.stashNoChangedFiles')"
+                mode="stash"
+                :can-view-snapshot="false"
+                @select-file="onOpenStashFileDiff"
+                @view-working-file="onOpenWorkingFile"
+                @view-file-history="onViewFileHistory"
+              />
+            </template>
+          </aside>
         </div>
       </template>
     </div>
@@ -1130,28 +1713,161 @@
       :conflicted-files="actionDialog.conflictedFiles"
       :request-id="actionDialog.requestId"
       :expand-error-by-default="actionDialog.expandErrorByDefault"
+      :checkbox-label="actionDialog.checkboxLabel"
+      :checkbox-checked="actionDialog.checkboxChecked"
+      :remote-options="actionDialogRemoteOptions"
+      :selected-remote="actionDialog.selectedRemote"
+      :remote-label="actionDialog.remoteLabel"
       @close="closeActionDialog"
       @confirm="onConfirmActionDialog"
+      @update:checkbox-checked="onUpdateActionDialogCheckbox"
+      @update:selected-remote="onUpdateActionDialogRemote"
     />
 
     <WorkspaceGitBranchDialog
       :open="branchDialog.open"
+      :mode="branchDialog.mode"
       :start-point="branchDialog.startPoint"
       :start-point-label="branchDialog.startPointLabel"
+      :initial-name="branchDialog.initialName"
       :busy="isActionBusy"
       :busy-agents="activeBusyAgents"
       :server-error="branchDialog.serverError"
       :server-error-stderr="branchDialog.serverErrorStderr"
       :server-error-request-id="branchDialog.serverErrorRequestId"
       @close="closeBranchDialog"
-      @submit="onSubmitCreateBranch"
+      @submit="onSubmitBranchDialog"
     />
+
+    <WorkspaceGitStashDialog
+      :open="stashDialog.open"
+      :uncommitted-count="filteredUncommittedFiles.length"
+      :busy="isActionBusy"
+      :busy-agents="activeBusyAgents"
+      :server-error="stashDialog.serverError"
+      :server-error-stderr="stashDialog.serverErrorStderr"
+      :server-error-request-id="stashDialog.serverErrorRequestId"
+      @close="closeStashDialog"
+      @submit="onSubmitStashPush"
+    />
+
+    <WorkspaceGitTagDialog
+      :open="tagDialog.open"
+      :target-sha="tagDialog.targetSha"
+      :target-short-sha="tagDialog.targetShortSha"
+      :remotes="gitGraph.remotes.value"
+      :busy="isActionBusy"
+      :busy-agents="activeBusyAgents"
+      :server-error="tagDialog.serverError"
+      :server-error-stderr="tagDialog.serverErrorStderr"
+      :server-error-request-id="tagDialog.serverErrorRequestId"
+      @close="closeTagDialog"
+      @submit="onSubmitCreateTag"
+    />
+
+    <WorkspaceGitResetDialog
+      :open="resetDialog.open"
+      :target-sha="resetDialog.targetSha"
+      :target-short-sha="resetDialog.targetShortSha"
+      :target-subject="resetDialog.targetSubject"
+      :current-branch="gitGraph.headBranch.value"
+      :uncommitted-count="currentRootChanges?.files.length ?? 0"
+      :busy="isActionBusy"
+      :busy-agents="activeBusyAgents"
+      :server-error="resetDialog.serverError"
+      :server-error-stderr="resetDialog.serverErrorStderr"
+      :server-error-request-id="resetDialog.serverErrorRequestId"
+      @close="closeResetDialog"
+      @submit="onSubmitReset"
+    />
+
+    <AppDialog
+      :open="tagDetailDialog.open"
+      :title="t('workspace.gitGraph.tagDetailTitle', { tag: tagDetailDialog.tagName })"
+      :busy="false"
+      content-class="ws-gg-tag-detail-dialog"
+      @close="closeTagDetailDialog"
+      @update:open="(open) => !open && closeTagDetailDialog()"
+    >
+      <div class="ws-gg-tag-detail-body" data-testid="ws-gg-tag-detail-dialog">
+        <div v-if="tagDetailDialog.loading" class="ws-gg-panel-state">
+          <LoaderCircle class="ws-gg-spin" :size="16" aria-hidden="true" />
+          <span>{{ t("workspace.gitGraph.tagDetailLoading") }}</span>
+        </div>
+
+        <div v-else-if="tagDetailDialog.error" class="ws-gg-panel-state is-error">
+          <AlertCircle :size="16" aria-hidden="true" />
+          <span>{{ t("workspace.gitGraph.tagDetailLoadError") }}</span>
+          <button
+            type="button"
+            class="ws-gg-action-btn"
+            @click="loadTagDetail(tagDetailDialog.tagName)"
+          >
+            {{ t("workspace.sidebar.retry") }}
+          </button>
+        </div>
+
+        <template v-else-if="tagDetailDialog.detail">
+          <dl class="ws-gg-tag-detail-grid">
+            <dt>{{ t("workspace.gitGraph.tagDetailTypeLabel") }}</dt>
+            <dd>
+              {{
+                tagDetailDialog.detail.isAnnotated
+                  ? t("workspace.gitGraph.tagDialogTypeAnnotated")
+                  : t("workspace.gitGraph.tagDialogTypeLightweight")
+              }}
+            </dd>
+            <dt>{{ t("workspace.gitGraph.tagDetailTargetLabel") }}</dt>
+            <dd class="ws-gg-mono" :title="tagDetailDialog.detail.targetSha">
+              {{ tagDetailDialog.detail.targetShortSha }}
+            </dd>
+            <template v-if="tagDetailDialog.detail.taggerName">
+              <dt>{{ t("workspace.gitGraph.tagDetailTaggerLabel") }}</dt>
+              <dd>
+                {{
+                  formatAuthorTitle(
+                    tagDetailDialog.detail.taggerName,
+                    tagDetailDialog.detail.taggerEmail ?? "",
+                  )
+                }}
+              </dd>
+            </template>
+            <template v-if="tagDetailDialog.detail.taggedAt">
+              <dt>{{ t("workspace.gitGraph.tagDetailDateLabel") }}</dt>
+              <dd>{{ formatFullCommitDate(tagDetailDialog.detail.taggedAt) }}</dd>
+            </template>
+          </dl>
+
+          <div v-if="tagDetailDialog.detail.isAnnotated" class="ws-gg-tag-detail-msg-wrap">
+            <span class="ws-gg-tag-detail-msg-label">
+              {{ t("workspace.gitGraph.tagDetailMessageLabel") }}
+            </span>
+            <pre class="ws-gg-tag-detail-msg">{{ tagDetailDialog.detail.message }}</pre>
+          </div>
+          <p v-else class="ws-gg-tag-detail-hint">
+            {{ t("workspace.gitGraph.tagDetailLightweightHint") }}
+          </p>
+        </template>
+
+        <footer class="ws-gg-tag-detail-footer">
+          <button
+            type="button"
+            class="ws-gg-action-btn"
+            data-testid="ws-gg-tag-detail-close"
+            @click="closeTagDetailDialog"
+          >
+            {{ t("workspace.gitGraph.syncClose") }}
+          </button>
+        </footer>
+      </div>
+    </AppDialog>
   </section>
 </template>
 
 <script setup lang="ts">
   import {
     AlertCircle,
+    Archive,
     ArrowDown,
     ArrowLeftRight,
     ArrowRight,
@@ -1169,14 +1885,20 @@
     GitMerge,
     Globe,
     History,
+    Info,
     LoaderCircle,
     LocateFixed,
+    Pencil,
+    Play,
     RefreshCw,
+    RotateCcw,
     Rows2,
     Search,
     SlidersHorizontal,
     Tag,
     Trash2,
+    Undo2,
+    Upload,
     X,
   } from "@lucide/vue";
   import {
@@ -1190,15 +1912,33 @@
   } from "reka-ui";
   import { computed, getCurrentScope, nextTick, onMounted, onScopeDispose, ref, watch } from "vue";
 
+  import AppDialog from "@/components/AppDialog.vue";
   import { ApiClientError } from "@/services/api";
   import { shouldAllowNativeContextMenu } from "@/services/desktopContextMenuGuard";
   import {
+    fetchWorkspaceGitCommitDetail,
+    fetchWorkspaceGitTagDetail,
     postWorkspaceGitAbort,
-    postWorkspaceGitCherryPick,
     postWorkspaceGitCheckout,
+    postWorkspaceGitCherryPick,
+    postWorkspaceGitContinue,
     postWorkspaceGitCreateBranch,
+    postWorkspaceGitCreateTag,
     postWorkspaceGitDeleteBranch,
+    postWorkspaceGitDeleteRemoteBranch,
+    postWorkspaceGitDeleteTag,
     postWorkspaceGitMerge,
+    postWorkspaceGitPushBranch,
+    postWorkspaceGitPushTag,
+    postWorkspaceGitRebase,
+    postWorkspaceGitRenameBranch,
+    postWorkspaceGitReset,
+    postWorkspaceGitRevert,
+    postWorkspaceGitStashApply,
+    postWorkspaceGitStashBranch,
+    postWorkspaceGitStashDrop,
+    postWorkspaceGitStashPop,
+    postWorkspaceGitStashPush,
   } from "@/services/workspaceFilesApi";
   import type {
     WorkspaceBusyAgent,
@@ -1208,6 +1948,9 @@
     WorkspaceGitCommitRef,
     WorkspaceGitInProgressOp,
     WorkspaceGitLogOrder,
+    WorkspaceGitResetMode,
+    WorkspaceGitStash,
+    WorkspaceGitTagDetailResponse,
     WorkspaceGitWriteResult,
     WorkspaceRoot,
   } from "@/services/workspaceFilesApi";
@@ -1216,8 +1959,11 @@
   import type { GitChangedFileLike } from "./gitFileTree";
   import {
     GIT_GRAPH_DEFAULT_GEOMETRY,
+    GIT_GRAPH_STASH_PREFIX,
     GIT_GRAPH_UNCOMMITTED_SHA,
+    buildStashGraphRowLayout,
     buildUncommittedGraphRowLayout,
+    collectIncomingRailsForRow,
     gitGraphRowSvgWidth,
     type GitGraphRowLayout,
   } from "./gitGraphLayout";
@@ -1228,12 +1974,17 @@
     WorkspaceMultiRootStore,
   } from "./useWorkspaceMultiRoot";
   import WorkspaceGitActionConfirmDialog from "./WorkspaceGitActionConfirmDialog.vue";
-  import WorkspaceGitBranchDialog from "./WorkspaceGitBranchDialog.vue";
+  import WorkspaceGitBranchDialog, {
+    type WorkspaceGitBranchDialogMode,
+  } from "./WorkspaceGitBranchDialog.vue";
   import WorkspaceGitBranchFilter from "./WorkspaceGitBranchFilter.vue";
   import WorkspaceGitChangedFiles from "./WorkspaceGitChangedFiles.vue";
   import WorkspaceGitCommitDetail from "./WorkspaceGitCommitDetail.vue";
   import WorkspaceGitConflictBanner from "./WorkspaceGitConflictBanner.vue";
   import WorkspaceGitGraphSvgCell from "./WorkspaceGitGraphSvgCell.vue";
+  import WorkspaceGitResetDialog from "./WorkspaceGitResetDialog.vue";
+  import WorkspaceGitStashDialog from "./WorkspaceGitStashDialog.vue";
+  import WorkspaceGitTagDialog from "./WorkspaceGitTagDialog.vue";
   import { useWorkspaceText } from "./workspaceI18n";
   import { normalizeRelativePath } from "./workspacePaths";
 
@@ -1346,12 +2097,38 @@
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
   let syncFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let mutationAbortController: AbortController | null = null;
+  let tagDetailAbortController: AbortController | null = null;
+  let tagDetailRequestSeq = 0;
   let resizeObserver: ResizeObserver | null = null;
   let activeDragCleanup: (() => void) | null = null;
 
   type SyncActionKind = "fetch" | "pull" | "push";
   type MutationActionKind =
-    "checkout" | "create-branch" | "delete-branch" | "merge" | "cherry-pick" | "abort";
+    | "checkout"
+    | "create-branch"
+    | "rename-branch"
+    | "push-branch"
+    | "delete-branch"
+    | "delete-remote-branch"
+    | "merge"
+    | "rebase"
+    | "cherry-pick"
+    | "revert"
+    | "reset"
+    | "abort"
+    | "continue"
+    | "stash-push"
+    | "stash-apply"
+    | "stash-pop"
+    | "stash-drop"
+    | "stash-branch"
+    | "create-tag"
+    | "delete-tag"
+    | "push-tag";
+  type ActionDialogConfirmMeta = {
+    checkboxChecked: boolean;
+    selectedRemote: string;
+  };
   type ActionDialogState = {
     open: boolean;
     title: string;
@@ -1363,20 +2140,68 @@
     conflictedFiles: string[];
     requestId: string;
     expandErrorByDefault: boolean;
-    onConfirm: (() => Promise<void>) | null;
+    checkboxLabel: string;
+    checkboxChecked: boolean;
+    showRemoteSelector: boolean;
+    remoteOnlyWhenChecked: boolean;
+    selectedRemote: string;
+    remoteLabel: string;
+    onConfirm: ((meta: ActionDialogConfirmMeta) => Promise<void>) | null;
   };
   type BranchDialogState = {
     open: boolean;
+    mode: WorkspaceGitBranchDialogMode;
     startPoint: string;
     startPointLabel: string;
+    initialName: string;
+    stashIndex: number | null;
     serverError: string;
     serverErrorStderr: string;
     serverErrorRequestId: string;
   };
-  type GraphContextTarget = {
-    commit: WorkspaceGitCommit;
-    refItem: WorkspaceGitCommitRef | null;
+  type StashDialogState = {
+    open: boolean;
+    serverError: string;
+    serverErrorStderr: string;
+    serverErrorRequestId: string;
   };
+  type TagDialogState = {
+    open: boolean;
+    targetSha: string;
+    targetShortSha: string;
+    serverError: string;
+    serverErrorStderr: string;
+    serverErrorRequestId: string;
+  };
+  type ResetDialogState = {
+    open: boolean;
+    targetSha: string;
+    targetShortSha: string;
+    targetSubject: string;
+    serverError: string;
+    serverErrorStderr: string;
+    serverErrorRequestId: string;
+  };
+  type TagDetailDialogState = {
+    open: boolean;
+    tagName: string;
+    loading: boolean;
+    error: unknown;
+    detail: WorkspaceGitTagDetailResponse | null;
+  };
+  type GraphContextTarget =
+    | { kind: "commit"; commit: WorkspaceGitCommit; refItem: WorkspaceGitCommitRef | null }
+    | { kind: "uncommitted" }
+    | { kind: "stash"; stash: WorkspaceGitStash };
+  type DisplayGraphRow =
+    | { kind: "stash"; key: string; stash: WorkspaceGitStash; layout: GitGraphRowLayout }
+    | {
+        kind: "commit";
+        key: string;
+        commit: WorkspaceGitCommit;
+        commitIndex: number;
+        layout: GitGraphRowLayout | undefined;
+      };
 
   function emptyActionDialog(): ActionDialogState {
     return {
@@ -1390,6 +2215,12 @@
       conflictedFiles: [],
       requestId: "",
       expandErrorByDefault: false,
+      checkboxLabel: "",
+      checkboxChecked: false,
+      showRemoteSelector: false,
+      remoteOnlyWhenChecked: false,
+      selectedRemote: "",
+      remoteLabel: "",
       onConfirm: null,
     };
   }
@@ -1397,16 +2228,65 @@
   function emptyBranchDialog(): BranchDialogState {
     return {
       open: false,
+      mode: "create",
       startPoint: "",
       startPointLabel: "",
+      initialName: "",
+      stashIndex: null,
       serverError: "",
       serverErrorStderr: "",
       serverErrorRequestId: "",
     };
   }
 
+  function emptyStashDialog(): StashDialogState {
+    return {
+      open: false,
+      serverError: "",
+      serverErrorStderr: "",
+      serverErrorRequestId: "",
+    };
+  }
+
+  function emptyTagDialog(): TagDialogState {
+    return {
+      open: false,
+      targetSha: "",
+      targetShortSha: "",
+      serverError: "",
+      serverErrorStderr: "",
+      serverErrorRequestId: "",
+    };
+  }
+
+  function emptyResetDialog(): ResetDialogState {
+    return {
+      open: false,
+      targetSha: "",
+      targetShortSha: "",
+      targetSubject: "",
+      serverError: "",
+      serverErrorStderr: "",
+      serverErrorRequestId: "",
+    };
+  }
+
+  function emptyTagDetailDialog(): TagDetailDialogState {
+    return {
+      open: false,
+      tagName: "",
+      loading: false,
+      error: null,
+      detail: null,
+    };
+  }
+
   const actionDialog = ref<ActionDialogState>(emptyActionDialog());
   const branchDialog = ref<BranchDialogState>(emptyBranchDialog());
+  const stashDialog = ref<StashDialogState>(emptyStashDialog());
+  const tagDialog = ref<TagDialogState>(emptyTagDialog());
+  const resetDialog = ref<ResetDialogState>(emptyResetDialog());
+  const tagDetailDialog = ref<TagDetailDialogState>(emptyTagDetailDialog());
   const contextTarget = ref<GraphContextTarget | null>(null);
 
   const isActionBusy = computed(() => gitGraph.isSyncing.value || mutatingOp.value !== null);
@@ -1532,9 +2412,38 @@
     Boolean(
       gitGraph.selectedCommitSha.value ||
       gitGraph.compareTarget.value ||
-      gitGraph.uncommittedSelected.value,
+      gitGraph.uncommittedSelected.value ||
+      gitGraph.selectedStashIndex.value !== null,
     ),
   );
+
+  const activeStashSummary = computed<WorkspaceGitStash | null>(() => {
+    if (gitGraph.stashDetail.value) {
+      return gitGraph.stashDetail.value;
+    }
+    return gitGraph.selectedStash.value;
+  });
+
+  const activeStashSelector = computed(() => {
+    if (gitGraph.stashDetail.value?.selector) {
+      return gitGraph.stashDetail.value.selector;
+    }
+    if (gitGraph.selectedStash.value?.selector) {
+      return gitGraph.selectedStash.value.selector;
+    }
+    const index = gitGraph.selectedStashIndex.value;
+    return index !== null ? `stash@{${index}}` : "";
+  });
+
+  const actionDialogRemoteOptions = computed(() => {
+    if (!actionDialog.value.showRemoteSelector) {
+      return [];
+    }
+    if (actionDialog.value.remoteOnlyWhenChecked && !actionDialog.value.checkboxChecked) {
+      return [];
+    }
+    return gitGraph.remotes.value;
+  });
 
   const detailPaneStyle = computed(() => {
     if (effectiveDetailLayout.value === "right") {
@@ -1556,40 +2465,58 @@
     return t("workspace.gitGraph.compareHeaderTitle", { base: baseShort, head: headLabel });
   });
 
+  const contextTags = computed<WorkspaceGitCommitRef[]>(() => {
+    const target = contextTarget.value;
+    if (!target || target.kind !== "commit") {
+      return [];
+    }
+    if (target.refItem) {
+      return target.refItem.kind === "tag" ? [target.refItem] : [];
+    }
+    return target.commit.refs.filter((item) => item.kind === "tag");
+  });
+
+  const contextHeadBranch = computed<WorkspaceGitCommitRef | null>(() => {
+    const target = contextTarget.value;
+    if (!target || target.kind !== "commit") {
+      return null;
+    }
+    if (target.refItem) {
+      return target.refItem.kind === "local" && target.refItem.isHead ? target.refItem : null;
+    }
+    return target.commit.refs.find((item) => item.kind === "local" && item.isHead) ?? null;
+  });
+
   const contextLocalBranches = computed<WorkspaceGitCommitRef[]>(() => {
     const target = contextTarget.value;
-    if (!target) {
+    if (!target || target.kind !== "commit") {
       return [];
     }
     if (target.refItem) {
       if (target.refItem.kind === "local" && !target.refItem.isHead) {
         return [target.refItem];
       }
-      if (target.refItem.kind === "remote") {
-        return [];
-      }
+      return [];
     }
     return target.commit.refs.filter((item) => item.kind === "local" && !item.isHead);
   });
 
   const contextRemoteBranches = computed<WorkspaceGitCommitRef[]>(() => {
     const target = contextTarget.value;
-    if (!target) {
+    if (!target || target.kind !== "commit") {
       return [];
     }
     if (target.refItem) {
       if (target.refItem.kind === "remote") {
         return [target.refItem];
       }
-      if (target.refItem.kind === "local" && !target.refItem.isHead) {
-        return [];
-      }
+      return [];
     }
     return target.commit.refs.filter((item) => item.kind === "remote");
   });
 
   const contextIsMergeCommit = computed(
-    () => (contextTarget.value?.commit.parents.length ?? 0) > 1,
+    () => contextTarget.value?.kind === "commit" && contextTarget.value.commit.parents.length > 1,
   );
   const contextCanMerge = computed(() =>
     Boolean(gitGraph.headBranch.value && !gitGraph.isDetached.value),
@@ -1645,7 +2572,117 @@
   });
 
   const isRefreshing = computed(() => gitGraph.logLoading.value || gitGraph.refsLoading.value);
-  const graphMaxLanes = computed(() => Math.max(gitGraph.maxLanes.value, 1));
+
+  const showStashesInGraph = computed(
+    () =>
+      gitGraph.isSelectedRootGitRepo.value &&
+      gitGraph.showStashes.value &&
+      gitGraph.stashes.value.length > 0 &&
+      !gitGraph.activeSearchQuery.value &&
+      !gitGraph.activeAuthorQuery.value &&
+      !gitGraph.activePathFilter.value,
+  );
+
+  const displayRows = computed<DisplayGraphRow[]>(() => {
+    const commits = gitGraph.commits.value;
+    const baseMaxLanes = Math.max(gitGraph.maxLanes.value, 1);
+    const rows: DisplayGraphRow[] = [];
+
+    if (!showStashesInGraph.value) {
+      for (let index = 0; index < commits.length; index += 1) {
+        const commit = commits[index]!;
+        rows.push({
+          kind: "commit",
+          key: commit.sha,
+          commit,
+          commitIndex: index,
+          layout: rowLayout(commit.sha, index),
+        });
+      }
+      return rows;
+    }
+
+    const commitShaSet = new Set(commits.map((item) => item.sha));
+    const stashesByParent = new Map<string, WorkspaceGitStash[]>();
+    const orphanStashes: WorkspaceGitStash[] = [];
+
+    for (const stash of gitGraph.stashes.value) {
+      if (commitShaSet.has(stash.parentSha)) {
+        const bucket = stashesByParent.get(stash.parentSha);
+        if (bucket) {
+          bucket.push(stash);
+        } else {
+          stashesByParent.set(stash.parentSha, [stash]);
+        }
+      } else {
+        orphanStashes.push(stash);
+      }
+    }
+
+    const firstRow = commits.length > 0 ? rowLayout(commits[0]!.sha, 0) : undefined;
+    const topPassThrough = firstRow ? collectIncomingRailsForRow(firstRow) : [];
+    const fallbackLane = headCommitLayout.value?.lane ?? 0;
+    const fallbackColor = headCommitLayout.value?.colorIndex ?? 0;
+
+    for (const stash of orphanStashes) {
+      rows.push({
+        kind: "stash",
+        key: `${GIT_GRAPH_STASH_PREFIX}${stash.index}:${stash.sha}`,
+        stash,
+        layout: buildStashGraphRowLayout(fallbackLane, fallbackColor, baseMaxLanes, {
+          sha: `${GIT_GRAPH_STASH_PREFIX}${stash.index}`,
+          parentSha: stash.parentSha,
+          passThroughRails: topPassThrough,
+        }),
+      });
+    }
+
+    for (let index = 0; index < commits.length; index += 1) {
+      const commit = commits[index]!;
+      const layout = rowLayout(commit.sha, index);
+      const attached = stashesByParent.get(commit.sha);
+      if (attached && attached.length > 0) {
+        const passThroughRails = layout ? collectIncomingRailsForRow(layout) : [];
+        const parentLane = layout?.lane ?? 0;
+        const parentColor = layout?.colorIndex ?? 0;
+        for (const stash of attached) {
+          rows.push({
+            kind: "stash",
+            key: `${GIT_GRAPH_STASH_PREFIX}${stash.index}:${stash.sha}`,
+            stash,
+            layout: buildStashGraphRowLayout(parentLane, parentColor, baseMaxLanes, {
+              sha: `${GIT_GRAPH_STASH_PREFIX}${stash.index}`,
+              parentSha: stash.parentSha,
+              passThroughRails,
+            }),
+          });
+        }
+      }
+      rows.push({
+        kind: "commit",
+        key: commit.sha,
+        commit,
+        commitIndex: index,
+        layout,
+      });
+    }
+
+    return rows;
+  });
+
+  const visibleStashCount = computed(() =>
+    showStashesInGraph.value ? gitGraph.stashes.value.length : 0,
+  );
+
+  const graphMaxLanes = computed(() => {
+    let max = Math.max(gitGraph.maxLanes.value, 1);
+    for (const item of displayRows.value) {
+      if (item.kind === "stash" && item.layout.maxLanes > max) {
+        max = item.layout.maxLanes;
+      }
+    }
+    return max;
+  });
   const graphColumnWidth = computed(() =>
     Math.max(56, gitGraphRowSvgWidth(graphMaxLanes.value, GIT_GRAPH_DEFAULT_GEOMETRY) + 8),
   );
@@ -1760,6 +2797,18 @@
   function onSelectCommitRow(sha: string): void {
     parentOutOfViewHint.value = false;
     void gitGraph.selectCommit(sha);
+  }
+
+  function onSelectStashRow(index: number): void {
+    parentOutOfViewHint.value = false;
+    void gitGraph.selectStash(index);
+  }
+
+  function onRetryStashDetail(): void {
+    const index = gitGraph.selectedStashIndex.value;
+    if (index !== null) {
+      void gitGraph.loadStashDetail(index, true);
+    }
   }
 
   function onCommitRowClick(event: MouseEvent, sha: string): void {
@@ -1894,6 +2943,11 @@
         gitGraph.clearCompare();
         return;
       }
+      if (gitGraph.selectedStashIndex.value !== null) {
+        event.preventDefault();
+        void gitGraph.selectStash(null);
+        return;
+      }
       if (gitGraph.uncommittedSelected.value) {
         event.preventDefault();
         gitGraph.selectUncommitted(false);
@@ -1912,37 +2966,54 @@
     if (isEditableTarget(event.target)) {
       return;
     }
-    const orderedKeys: string[] = [
-      ...(showUncommittedRow.value ? [GIT_GRAPH_UNCOMMITTED_SHA] : []),
-      ...gitGraph.commits.value.map((commit) => commit.sha),
+    type NavEntry =
+      | { kind: "uncommitted"; key: string }
+      | { kind: "stash"; key: string; index: number }
+      | { kind: "commit"; key: string; sha: string };
+    const ordered: NavEntry[] = [
+      ...(showUncommittedRow.value
+        ? [{ kind: "uncommitted" as const, key: GIT_GRAPH_UNCOMMITTED_SHA }]
+        : []),
+      ...displayRows.value.map((item) =>
+        item.kind === "stash"
+          ? {
+              kind: "stash" as const,
+              key: `${GIT_GRAPH_STASH_PREFIX}${item.stash.index}`,
+              index: item.stash.index,
+            }
+          : { kind: "commit" as const, key: item.commit.sha, sha: item.commit.sha },
+      ),
     ];
-    if (orderedKeys.length === 0) {
+    if (ordered.length === 0) {
       return;
     }
     event.preventDefault();
     const currentKey = gitGraph.uncommittedSelected.value
       ? GIT_GRAPH_UNCOMMITTED_SHA
-      : gitGraph.selectedCommitSha.value;
-    const currentIndex = currentKey ? orderedKeys.indexOf(currentKey) : -1;
+      : gitGraph.selectedStashIndex.value !== null
+        ? `${GIT_GRAPH_STASH_PREFIX}${gitGraph.selectedStashIndex.value}`
+        : gitGraph.selectedCommitSha.value;
+    const currentIndex = currentKey ? ordered.findIndex((entry) => entry.key === currentKey) : -1;
     const delta = event.key === "ArrowDown" ? 1 : -1;
     const nextIndex =
       currentIndex < 0
         ? delta > 0
           ? 0
-          : orderedKeys.length - 1
-        : Math.max(0, Math.min(orderedKeys.length - 1, currentIndex + delta));
-    const nextKey = orderedKeys[nextIndex];
-    if (!nextKey || nextKey === currentKey) {
+          : ordered.length - 1
+        : Math.max(0, Math.min(ordered.length - 1, currentIndex + delta));
+    const nextEntry = ordered[nextIndex];
+    if (!nextEntry || nextEntry.key === currentKey) {
       return;
     }
-    if (nextKey === GIT_GRAPH_UNCOMMITTED_SHA) {
+    if (nextEntry.kind === "uncommitted") {
       gitGraph.selectUncommitted(true);
+      void nextTick(() => scrollCommitRowIntoView(GIT_GRAPH_UNCOMMITTED_SHA));
+    } else if (nextEntry.kind === "stash") {
+      onSelectStashRow(nextEntry.index);
     } else {
-      onSelectCommitRow(nextKey);
+      onSelectCommitRow(nextEntry.sha);
+      void nextTick(() => scrollCommitRowIntoView(nextEntry.sha));
     }
-    void nextTick(() => {
-      scrollCommitRowIntoView(nextKey);
-    });
   }
 
   function toggleDetailLayout(): void {
@@ -2057,6 +3128,19 @@
     props.workspace.openDiff(rootId, file.path);
   }
 
+  function onOpenStashFileDiff(file: GitChangedFileLike): void {
+    const rootId = gitGraph.selectedRootId.value;
+    const detail = gitGraph.stashDetail.value;
+    const index = detail?.index ?? gitGraph.selectedStashIndex.value;
+    if (!rootId || index === null) {
+      return;
+    }
+    props.workspace.openStashDiff(rootId, index, file.path, {
+      oldPath: file.oldPath ?? null,
+      selector: detail?.selector ?? `stash@{${index}}`,
+    });
+  }
+
   function onOpenWorkingFile(file: GitChangedFileLike): void {
     const rootId = gitGraph.selectedRootId.value;
     if (!rootId) {
@@ -2092,15 +3176,72 @@
     }, 4000);
   }
 
+  function defaultRemoteName(preferred?: string | null): string {
+    const remotes = gitGraph.remotes.value;
+    if (preferred && remotes.some((item) => item.name === preferred)) {
+      return preferred;
+    }
+    const upstream = gitGraph.upstream.value;
+    if (upstream) {
+      const matched = remotes.find((item) => upstream.startsWith(`${item.name}/`));
+      if (matched) {
+        return matched.name;
+      }
+    }
+    const origin = remotes.find((item) => item.name === "origin");
+    return origin?.name ?? remotes[0]?.name ?? "";
+  }
+
+  function parseRemoteBranchRef(refItem: WorkspaceGitCommitRef): {
+    remote: string;
+    branch: string;
+  } | null {
+    if (refItem.remote && refItem.name.startsWith(`${refItem.remote}/`)) {
+      const branch = refItem.name.slice(refItem.remote.length + 1);
+      if (branch) {
+        return { remote: refItem.remote, branch };
+      }
+    }
+    const sortedRemotes = [...gitGraph.remotes.value].sort((a, b) => b.name.length - a.name.length);
+    for (const remote of sortedRemotes) {
+      if (refItem.name.startsWith(`${remote.name}/`)) {
+        const branch = refItem.name.slice(remote.name.length + 1);
+        if (branch) {
+          return { remote: remote.name, branch };
+        }
+      }
+    }
+    const slash = refItem.name.indexOf("/");
+    if (slash > 0 && slash < refItem.name.length - 1) {
+      return {
+        remote: refItem.name.slice(0, slash),
+        branch: refItem.name.slice(slash + 1),
+      };
+    }
+    return null;
+  }
+
   function closeActionDialog(): void {
     actionDialog.value = emptyActionDialog();
   }
 
+  function onUpdateActionDialogCheckbox(checked: boolean): void {
+    actionDialog.value = { ...actionDialog.value, checkboxChecked: checked };
+  }
+
+  function onUpdateActionDialogRemote(remote: string): void {
+    actionDialog.value = { ...actionDialog.value, selectedRemote: remote };
+  }
+
   async function onConfirmActionDialog(): Promise<void> {
     const callback = actionDialog.value.onConfirm;
+    const meta: ActionDialogConfirmMeta = {
+      checkboxChecked: actionDialog.value.checkboxChecked,
+      selectedRemote: actionDialog.value.selectedRemote,
+    };
     closeActionDialog();
     if (callback) {
-      await callback();
+      await callback(meta);
     }
   }
 
@@ -2108,9 +3249,12 @@
     busyAgents: WorkspaceBusyAgent[],
     gitStderr = "",
     requestId = "",
+    preferredRemote?: string,
   ): void {
     const branch = gitGraph.headBranch.value;
+    const hasMultipleRemotes = gitGraph.remotes.value.length > 1;
     actionDialog.value = {
+      ...emptyActionDialog(),
       open: true,
       title: t("workspace.gitGraph.pushSetUpstreamTitle"),
       description: branch
@@ -2120,24 +3264,36 @@
       confirmTone: "primary",
       busyAgents,
       gitStderr,
-      conflictedFiles: [],
       requestId,
       expandErrorByDefault: Boolean(gitStderr),
-      onConfirm: () => executeSync("push", () => gitGraph.pushRemote({ setUpstream: true })),
+      showRemoteSelector: hasMultipleRemotes,
+      selectedRemote: defaultRemoteName(preferredRemote),
+      onConfirm: ({ selectedRemote }) => {
+        const remote = hasMultipleRemotes ? selectedRemote || undefined : preferredRemote;
+        return executeSync(
+          "push",
+          () => gitGraph.pushRemote({ setUpstream: true, ...(remote ? { remote } : {}) }),
+          { remote },
+        );
+      },
     };
   }
 
-  function openSyncErrorDialog(action: SyncActionKind, error: unknown): void {
+  function openSyncErrorDialog(
+    action: SyncActionKind,
+    error: unknown,
+    context: { remote?: string } = {},
+  ): void {
     const actionLabel = actionDisplayName(action);
     if (error instanceof ApiClientError) {
       if (action === "pull" && error.code === "workspace_git_non_fast_forward") {
         actionDialog.value = {
+          ...emptyActionDialog(),
           open: true,
           title: t("workspace.gitGraph.pullDivergedTitle"),
           description: t("workspace.gitGraph.pullDivergedDescription"),
           confirmLabel: t("workspace.gitGraph.pullMergeConfirm"),
           confirmTone: "primary",
-          busyAgents: [],
           gitStderr: error.gitStderr ?? "",
           conflictedFiles: error.conflictedFiles ?? [],
           requestId: error.requestId ?? "",
@@ -2147,22 +3303,37 @@
         return;
       }
       if (action === "push" && error.code === "workspace_git_no_upstream") {
-        openSetUpstreamDialog(activeBusyAgents.value, error.gitStderr ?? "", error.requestId ?? "");
+        openSetUpstreamDialog(
+          activeBusyAgents.value,
+          error.gitStderr ?? "",
+          error.requestId ?? "",
+          context.remote,
+        );
         return;
       }
       if (action === "push" && error.code === "workspace_git_non_fast_forward") {
         actionDialog.value = {
+          ...emptyActionDialog(),
           open: true,
           title: t("workspace.gitGraph.pushRejectedTitle"),
           description: t("workspace.gitGraph.pushRejectedDescription"),
-          confirmLabel: "",
-          confirmTone: "primary",
-          busyAgents: [],
+          confirmLabel: t("workspace.gitGraph.pushForceWithLeaseConfirm"),
+          confirmTone: "destructive",
+          busyAgents: activeBusyAgents.value,
           gitStderr: error.gitStderr ?? "",
           conflictedFiles: error.conflictedFiles ?? [],
           requestId: error.requestId ?? "",
           expandErrorByDefault: true,
-          onConfirm: null,
+          onConfirm: () =>
+            executeSync(
+              "push",
+              () =>
+                gitGraph.pushRemote({
+                  forceWithLease: true,
+                  ...(context.remote ? { remote: context.remote } : {}),
+                }),
+              context,
+            ),
         };
         return;
       }
@@ -2179,33 +3350,23 @@
                 : t("workspace.gitGraph.syncFallbackDescription");
 
       actionDialog.value = {
+        ...emptyActionDialog(),
         open: true,
         title: t("workspace.gitGraph.syncFailedTitle", { action: actionLabel }),
         description,
-        confirmLabel: "",
-        confirmTone: "primary",
-        busyAgents: [],
         gitStderr: error.gitStderr ?? "",
         conflictedFiles: error.conflictedFiles ?? [],
         requestId: error.requestId ?? "",
         expandErrorByDefault: Boolean(error.gitStderr || error.conflictedFiles?.length),
-        onConfirm: null,
       };
       return;
     }
 
     actionDialog.value = {
+      ...emptyActionDialog(),
       open: true,
       title: t("workspace.gitGraph.syncFailedTitle", { action: actionLabel }),
       description: t("workspace.gitGraph.syncFallbackDescription"),
-      confirmLabel: "",
-      confirmTone: "primary",
-      busyAgents: [],
-      gitStderr: "",
-      conflictedFiles: [],
-      requestId: "",
-      expandErrorByDefault: false,
-      onConfirm: null,
     };
   }
 
@@ -2230,8 +3391,33 @@
     mutatingOp.value = null;
   }
 
+  function abortTagDetail(): void {
+    if (tagDetailAbortController) {
+      tagDetailAbortController.abort();
+      tagDetailAbortController = null;
+    }
+    tagDetailRequestSeq += 1;
+  }
+
   function closeBranchDialog(): void {
     branchDialog.value = emptyBranchDialog();
+  }
+
+  function closeStashDialog(): void {
+    stashDialog.value = emptyStashDialog();
+  }
+
+  function closeTagDialog(): void {
+    tagDialog.value = emptyTagDialog();
+  }
+
+  function closeResetDialog(): void {
+    resetDialog.value = emptyResetDialog();
+  }
+
+  function closeTagDetailDialog(): void {
+    abortTagDetail();
+    tagDetailDialog.value = emptyTagDetailDialog();
   }
 
   function mutationDisplayName(action: MutationActionKind): string {
@@ -2240,14 +3426,44 @@
         return t("workspace.gitGraph.actionCheckout");
       case "create-branch":
         return t("workspace.gitGraph.actionCreateBranch");
+      case "rename-branch":
+        return t("workspace.gitGraph.actionRenameBranch");
+      case "push-branch":
+        return t("workspace.gitGraph.actionPushBranch");
       case "delete-branch":
         return t("workspace.gitGraph.actionDeleteBranch");
+      case "delete-remote-branch":
+        return t("workspace.gitGraph.actionDeleteRemoteBranch");
       case "merge":
         return t("workspace.gitGraph.actionMerge");
+      case "rebase":
+        return t("workspace.gitGraph.actionRebase");
       case "cherry-pick":
         return t("workspace.gitGraph.actionCherryPick");
+      case "revert":
+        return t("workspace.gitGraph.actionRevert");
+      case "reset":
+        return t("workspace.gitGraph.actionReset");
       case "abort":
         return t("workspace.gitGraph.actionAbort");
+      case "continue":
+        return t("workspace.gitGraph.actionContinue");
+      case "stash-push":
+        return t("workspace.gitGraph.actionStashPush");
+      case "stash-apply":
+        return t("workspace.gitGraph.actionStashApply");
+      case "stash-pop":
+        return t("workspace.gitGraph.actionStashPop");
+      case "stash-drop":
+        return t("workspace.gitGraph.actionStashDrop");
+      case "stash-branch":
+        return t("workspace.gitGraph.actionStashBranch");
+      case "create-tag":
+        return t("workspace.gitGraph.actionCreateTag");
+      case "delete-tag":
+        return t("workspace.gitGraph.actionDeleteTag");
+      case "push-tag":
+        return t("workspace.gitGraph.actionPushTag");
     }
   }
 
@@ -2284,41 +3500,44 @@
         return t("workspace.gitGraph.mergeCommitUnsupportedDescription");
       case "workspace_git_no_op_in_progress":
         return t("workspace.gitGraph.noOpInProgressDescription");
+      case "workspace_git_stash_not_found":
+        return t("workspace.gitGraph.stashNotFoundDescription");
+      case "workspace_git_tag_exists":
+        return t("workspace.gitGraph.tagExistsDescription");
+      case "workspace_git_ref_not_found":
+        return t("workspace.gitGraph.refNotFoundDescription");
+      case "workspace_git_remote_required":
+        return t("workspace.gitGraph.syncRemoteRequiredDescription");
+      case "workspace_git_nothing_to_commit":
+        return t("workspace.changes.nothingToCommit");
+      case "workspace_git_non_fast_forward":
+        return t("workspace.gitGraph.pushRejectedDescription");
       default:
         return t("workspace.gitGraph.syncFallbackDescription");
     }
   }
 
   function openMutationErrorDialog(action: MutationActionKind, error: unknown): void {
-    const actionLabel = mutationDisplayName(action);
+    const rawLabel = mutationDisplayName(action);
+    const actionLabel = rawLabel ? rawLabel[0]!.toUpperCase() + rawLabel.slice(1) : rawLabel;
     if (error instanceof ApiClientError) {
       actionDialog.value = {
+        ...emptyActionDialog(),
         open: true,
         title: t("workspace.gitGraph.syncFailedTitle", { action: actionLabel }),
         description: mutationErrorDescription(error.code),
-        confirmLabel: "",
-        confirmTone: "primary",
-        busyAgents: [],
         gitStderr: error.gitStderr ?? "",
         conflictedFiles: error.conflictedFiles ?? [],
         requestId: error.requestId ?? "",
         expandErrorByDefault: Boolean(error.gitStderr || error.conflictedFiles?.length),
-        onConfirm: null,
       };
       return;
     }
     actionDialog.value = {
+      ...emptyActionDialog(),
       open: true,
       title: t("workspace.gitGraph.syncFailedTitle", { action: actionLabel }),
       description: t("workspace.gitGraph.syncFallbackDescription"),
-      confirmLabel: "",
-      confirmTone: "primary",
-      busyAgents: [],
-      gitStderr: "",
-      conflictedFiles: [],
-      requestId: "",
-      expandErrorByDefault: false,
-      onConfirm: null,
     };
   }
 
@@ -2329,7 +3548,13 @@
       rootId: string;
       signal: AbortSignal;
     }) => Promise<WorkspaceGitWriteResult>,
-    options: { showErrorInBranchDialog?: boolean } = {},
+    options: {
+      showErrorInBranchDialog?: boolean;
+      showErrorInStashDialog?: boolean;
+      showErrorInTagDialog?: boolean;
+      showErrorInResetDialog?: boolean;
+      onError?: (error: unknown) => boolean;
+    } = {},
   ): Promise<boolean> {
     const originRoomId = gitGraph.roomId.value;
     const originRootId = gitGraph.selectedRootId.value;
@@ -2355,6 +3580,9 @@
       }
       gitGraph.applyWriteResultStatus(result);
       lastConflictFiles.value = [...result.conflictedFiles];
+      if (action === "stash-drop" || action === "stash-pop" || action === "stash-branch") {
+        void gitGraph.selectStash(null);
+      }
       showSyncFeedback(
         result.summary ||
           t("workspace.gitGraph.syncSuccessFallback", { action: mutationDisplayName(action) }),
@@ -2374,22 +3602,49 @@
         lastConflictFiles.value = [...(error.conflictedFiles ?? [])];
         await refreshAfterRepoMutation();
       }
+      const errMsg =
+        error instanceof ApiClientError
+          ? mutationErrorDescription(error.code)
+          : t("workspace.gitGraph.syncFallbackDescription");
+      const errStderr = error instanceof ApiClientError ? (error.gitStderr ?? "") : "";
+      const errRequestId = error instanceof ApiClientError ? (error.requestId ?? "") : "";
       if (options.showErrorInBranchDialog && branchDialog.value.open) {
-        if (error instanceof ApiClientError) {
-          branchDialog.value = {
-            ...branchDialog.value,
-            serverError: mutationErrorDescription(error.code),
-            serverErrorStderr: error.gitStderr ?? "",
-            serverErrorRequestId: error.requestId ?? "",
-          };
-        } else {
-          branchDialog.value = {
-            ...branchDialog.value,
-            serverError: t("workspace.gitGraph.syncFallbackDescription"),
-            serverErrorStderr: "",
-            serverErrorRequestId: "",
-          };
-        }
+        branchDialog.value = {
+          ...branchDialog.value,
+          serverError: errMsg,
+          serverErrorStderr: errStderr,
+          serverErrorRequestId: errRequestId,
+        };
+        return false;
+      }
+      if (options.showErrorInStashDialog && stashDialog.value.open) {
+        stashDialog.value = {
+          ...stashDialog.value,
+          serverError: errMsg,
+          serverErrorStderr: errStderr,
+          serverErrorRequestId: errRequestId,
+        };
+        return false;
+      }
+      if (options.showErrorInTagDialog && tagDialog.value.open) {
+        tagDialog.value = {
+          ...tagDialog.value,
+          serverError: errMsg,
+          serverErrorStderr: errStderr,
+          serverErrorRequestId: errRequestId,
+        };
+        return false;
+      }
+      if (options.showErrorInResetDialog && resetDialog.value.open) {
+        resetDialog.value = {
+          ...resetDialog.value,
+          serverError: errMsg,
+          serverErrorStderr: errStderr,
+          serverErrorRequestId: errRequestId,
+        };
+        return false;
+      }
+      if (options.onError?.(error)) {
         return false;
       }
       openMutationErrorDialog(action, error);
@@ -2407,6 +3662,19 @@
   function onTableContextMenuCapture(event: MouseEvent): void {
     const rawTarget = event.target;
     const el = rawTarget instanceof Element ? rawTarget : null;
+
+    const stashRowEl = el?.closest<HTMLElement>("[data-stash-index]");
+    if (stashRowEl) {
+      const rawIndex = Number(stashRowEl.dataset.stashIndex);
+      const stash = Number.isInteger(rawIndex)
+        ? (gitGraph.stashes.value.find((item) => item.index === rawIndex) ?? null)
+        : null;
+      if (stash) {
+        contextTarget.value = { kind: "stash", stash };
+        return;
+      }
+    }
+
     const rowEl = el?.closest<HTMLElement>("[data-commit-sha]");
     if (!rowEl) {
       contextTarget.value = null;
@@ -2417,6 +3685,10 @@
       return;
     }
     const sha = rowEl.dataset.commitSha;
+    if (sha === GIT_GRAPH_UNCOMMITTED_SHA && showUncommittedRow.value) {
+      contextTarget.value = { kind: "uncommitted" };
+      return;
+    }
     const commit = gitGraph.commits.value.find((item) => item.sha === sha);
     if (!commit) {
       contextTarget.value = null;
@@ -2431,39 +3703,63 @@
     const refItem = refFullName
       ? (commit.refs.find((item) => item.fullName === refFullName) ?? null)
       : null;
-    contextTarget.value = { commit, refItem };
+    contextTarget.value = { kind: "commit", commit, refItem };
+  }
+
+  function confirmIfBusyForMutation(action: MutationActionKind, run: () => Promise<void>): void {
+    const busyAgents = activeBusyAgents.value;
+    if (busyAgents.length > 0) {
+      actionDialog.value = {
+        ...emptyActionDialog(),
+        open: true,
+        title: t("workspace.gitGraph.busyAgentsTitle"),
+        description: t("workspace.gitGraph.busyAgentsDescription", {
+          action: mutationDisplayName(action),
+        }),
+        confirmLabel: t("workspace.gitGraph.syncConfirm"),
+        confirmTone: "primary",
+        busyAgents,
+        onConfirm: async () => {
+          await run();
+        },
+      };
+      return;
+    }
+    void run();
   }
 
   function onContextCheckout(refName: string): void {
     if (isActionBusy.value || !refName.trim()) {
       return;
     }
-    const runCheckout = () =>
-      executeMutation("checkout", ({ roomId, rootId, signal }) =>
+    confirmIfBusyForMutation("checkout", async () => {
+      await executeMutation("checkout", ({ roomId, rootId, signal }) =>
         postWorkspaceGitCheckout(roomId, { rootId, ref: refName, signal }),
       );
-    const busyAgents = activeBusyAgents.value;
-    if (busyAgents.length > 0) {
-      actionDialog.value = {
-        open: true,
-        title: t("workspace.gitGraph.busyAgentsTitle"),
-        description: t("workspace.gitGraph.busyAgentsDescription", {
-          action: t("workspace.gitGraph.actionCheckout"),
-        }),
-        confirmLabel: t("workspace.gitGraph.syncConfirm"),
-        confirmTone: "primary",
-        busyAgents,
-        gitStderr: "",
-        conflictedFiles: [],
-        requestId: "",
-        expandErrorByDefault: false,
-        onConfirm: async () => {
-          await runCheckout();
-        },
-      };
+    });
+  }
+
+  function onContextCheckoutDetached(commit: WorkspaceGitCommit): void {
+    if (isActionBusy.value) {
       return;
     }
-    void runCheckout();
+    actionDialog.value = {
+      ...emptyActionDialog(),
+      open: true,
+      title: t("workspace.gitGraph.checkoutDetachedConfirmTitle"),
+      description: t("workspace.gitGraph.checkoutDetachedConfirmDescription", {
+        sha: commit.shortSha || commit.sha.slice(0, 8),
+        subject: commit.subject || t("workspace.gitGraph.noSubject"),
+      }),
+      confirmLabel: t("workspace.gitGraph.checkoutDetachedConfirmAction"),
+      confirmTone: "primary",
+      busyAgents: activeBusyAgents.value,
+      onConfirm: async () => {
+        await executeMutation("checkout", ({ roomId, rootId, signal }) =>
+          postWorkspaceGitCheckout(roomId, { rootId, ref: commit.sha, detach: true, signal }),
+        );
+      },
+    };
   }
 
   function onContextOpenCreateBranch(commit: WorkspaceGitCommit): void {
@@ -2471,30 +3767,95 @@
       return;
     }
     branchDialog.value = {
+      ...emptyBranchDialog(),
       open: true,
+      mode: "create",
       startPoint: commit.sha,
       startPointLabel: commit.shortSha || commit.sha.slice(0, 8),
-      serverError: "",
-      serverErrorStderr: "",
-      serverErrorRequestId: "",
     };
   }
 
-  async function onSubmitCreateBranch(payload: { name: string; checkout: boolean }): Promise<void> {
-    const startPoint = branchDialog.value.startPoint;
+  function onContextOpenRenameBranch(branchName: string): void {
+    if (isActionBusy.value || !branchName.trim()) {
+      return;
+    }
     branchDialog.value = {
-      ...branchDialog.value,
+      ...emptyBranchDialog(),
+      open: true,
+      mode: "rename",
+      startPoint: branchName,
+      startPointLabel: branchName,
+      initialName: branchName,
+    };
+  }
+
+  function onContextOpenStashBranch(stash: WorkspaceGitStash): void {
+    if (isActionBusy.value) {
+      return;
+    }
+    branchDialog.value = {
+      ...emptyBranchDialog(),
+      open: true,
+      mode: "stash-branch",
+      startPoint: stash.selector,
+      startPointLabel: stash.selector,
+      stashIndex: stash.index,
+    };
+  }
+
+  async function onSubmitBranchDialog(payload: { name: string; checkout: boolean }): Promise<void> {
+    const state = branchDialog.value;
+    branchDialog.value = {
+      ...state,
       serverError: "",
       serverErrorStderr: "",
       serverErrorRequestId: "",
     };
+
+    if (state.mode === "rename") {
+      const ok = await executeMutation(
+        "rename-branch",
+        ({ roomId, rootId, signal }) =>
+          postWorkspaceGitRenameBranch(roomId, {
+            rootId,
+            oldName: state.initialName,
+            newName: payload.name,
+            signal,
+          }),
+        { showErrorInBranchDialog: true },
+      );
+      if (ok) {
+        closeBranchDialog();
+      }
+      return;
+    }
+
+    if (state.mode === "stash-branch" && state.stashIndex !== null) {
+      const stashIndex = state.stashIndex;
+      const ok = await executeMutation(
+        "stash-branch",
+        ({ roomId, rootId, signal }) =>
+          postWorkspaceGitStashBranch(roomId, {
+            rootId,
+            index: stashIndex,
+            name: payload.name,
+            signal,
+          }),
+        { showErrorInBranchDialog: true },
+      );
+      if (ok) {
+        closeBranchDialog();
+      }
+      return;
+    }
+
     const ok = await executeMutation(
       "create-branch",
       ({ roomId, rootId, signal }) =>
         postWorkspaceGitCreateBranch(roomId, {
           rootId,
           name: payload.name,
-          startPoint: startPoint || undefined,
+          startPoint: state.startPoint || undefined,
           checkout: payload.checkout,
           signal,
         }),
@@ -2505,11 +3866,44 @@
     }
   }
 
+  const onSubmitCreateBranch = onSubmitBranchDialog;
+
+  function openForceDeleteBranchDialog(
+    branchName: string,
+    overrides: { description?: string; gitStderr?: string; requestId?: string } = {},
+  ): void {
+    actionDialog.value = {
+      ...emptyActionDialog(),
+      open: true,
+      title: t("workspace.gitGraph.forceDeleteBranchConfirmTitle"),
+      description:
+        overrides.description ??
+        t("workspace.gitGraph.forceDeleteBranchConfirmDescription", { branch: branchName }),
+      confirmLabel: t("workspace.gitGraph.forceDeleteBranchConfirmAction"),
+      confirmTone: "destructive",
+      busyAgents: activeBusyAgents.value,
+      gitStderr: overrides.gitStderr ?? "",
+      requestId: overrides.requestId ?? "",
+      expandErrorByDefault: Boolean(overrides.gitStderr),
+      onConfirm: async () => {
+        await executeMutation("delete-branch", ({ roomId, rootId, signal }) =>
+          postWorkspaceGitDeleteBranch(roomId, {
+            rootId,
+            name: branchName,
+            force: true,
+            signal,
+          }),
+        );
+      },
+    };
+  }
+
   function onContextDeleteBranch(branchName: string): void {
     if (isActionBusy.value || !branchName.trim()) {
       return;
     }
     actionDialog.value = {
+      ...emptyActionDialog(),
       open: true,
       title: t("workspace.gitGraph.deleteBranchConfirmTitle"),
       description: t("workspace.gitGraph.deleteBranchConfirmDescription", {
@@ -2518,13 +3912,140 @@
       confirmLabel: t("workspace.gitGraph.deleteBranchConfirmAction"),
       confirmTone: "destructive",
       busyAgents: activeBusyAgents.value,
-      gitStderr: "",
-      conflictedFiles: [],
-      requestId: "",
-      expandErrorByDefault: false,
       onConfirm: async () => {
-        await executeMutation("delete-branch", ({ roomId, rootId, signal }) =>
-          postWorkspaceGitDeleteBranch(roomId, { rootId, name: branchName, signal }),
+        await executeMutation(
+          "delete-branch",
+          ({ roomId, rootId, signal }) =>
+            postWorkspaceGitDeleteBranch(roomId, { rootId, name: branchName, signal }),
+          {
+            onError: (error) => {
+              if (
+                error instanceof ApiClientError &&
+                error.code === "workspace_git_branch_unmerged"
+              ) {
+                openForceDeleteBranchDialog(branchName, {
+                  description: t("workspace.gitGraph.branchUnmergedDescription"),
+                  gitStderr: error.gitStderr ?? "",
+                  requestId: error.requestId ?? "",
+                });
+                return true;
+              }
+              return false;
+            },
+          },
+        );
+      },
+    };
+  }
+
+  function onContextForceDeleteBranch(branchName: string): void {
+    if (isActionBusy.value || !branchName.trim()) {
+      return;
+    }
+    openForceDeleteBranchDialog(branchName);
+  }
+
+  function onContextPushBranch(branchName: string): void {
+    if (isActionBusy.value || !branchName.trim() || gitGraph.remotes.value.length === 0) {
+      return;
+    }
+    const localRef = gitGraph.localBranches.value.find((item) => item.name === branchName);
+    const hasUpstream = Boolean(localRef?.upstream);
+    const upstreamRemote = localRef?.upstream
+      ? gitGraph.remotes.value.find((item) => localRef.upstream?.startsWith(`${item.name}/`))?.name
+      : undefined;
+    const hasMultipleRemotes = gitGraph.remotes.value.length > 1;
+    actionDialog.value = {
+      ...emptyActionDialog(),
+      open: true,
+      title: t("workspace.gitGraph.pushBranchConfirmTitle"),
+      description: t("workspace.gitGraph.pushBranchConfirmDescription", { branch: branchName }),
+      confirmLabel: t("workspace.gitGraph.pushBranchConfirmAction"),
+      confirmTone: "primary",
+      busyAgents: activeBusyAgents.value,
+      checkboxLabel: t("workspace.gitGraph.pushBranchSetUpstreamOption"),
+      checkboxChecked: !hasUpstream,
+      showRemoteSelector: hasMultipleRemotes,
+      selectedRemote: defaultRemoteName(upstreamRemote),
+      onConfirm: async ({ checkboxChecked, selectedRemote }) => {
+        const remote = hasMultipleRemotes ? selectedRemote || undefined : undefined;
+        await executeMutation(
+          "push-branch",
+          ({ roomId, rootId, signal }) =>
+            postWorkspaceGitPushBranch(roomId, {
+              rootId,
+              name: branchName,
+              ...(remote ? { remote } : {}),
+              setUpstream: checkboxChecked,
+              signal,
+            }),
+          {
+            onError: (error) => {
+              if (
+                error instanceof ApiClientError &&
+                error.code === "workspace_git_non_fast_forward"
+              ) {
+                actionDialog.value = {
+                  ...emptyActionDialog(),
+                  open: true,
+                  title: t("workspace.gitGraph.pushRejectedTitle"),
+                  description: t("workspace.gitGraph.pushRejectedDescription"),
+                  confirmLabel: t("workspace.gitGraph.pushForceWithLeaseConfirm"),
+                  confirmTone: "destructive",
+                  busyAgents: activeBusyAgents.value,
+                  gitStderr: error.gitStderr ?? "",
+                  requestId: error.requestId ?? "",
+                  expandErrorByDefault: true,
+                  onConfirm: async () => {
+                    await executeMutation("push-branch", ({ roomId, rootId, signal }) =>
+                      postWorkspaceGitPushBranch(roomId, {
+                        rootId,
+                        name: branchName,
+                        ...(remote ? { remote } : {}),
+                        setUpstream: checkboxChecked,
+                        forceWithLease: true,
+                        signal,
+                      }),
+                    );
+                  },
+                };
+                return true;
+              }
+              return false;
+            },
+          },
+        );
+      },
+    };
+  }
+
+  function onContextDeleteRemoteBranch(refItem: WorkspaceGitCommitRef): void {
+    if (isActionBusy.value) {
+      return;
+    }
+    const parsed = parseRemoteBranchRef(refItem);
+    if (!parsed) {
+      return;
+    }
+    actionDialog.value = {
+      ...emptyActionDialog(),
+      open: true,
+      title: t("workspace.gitGraph.deleteRemoteBranchConfirmTitle"),
+      description: t("workspace.gitGraph.deleteRemoteBranchConfirmDescription", {
+        remote: parsed.remote,
+        branch: parsed.branch,
+      }),
+      confirmLabel: t("workspace.gitGraph.deleteRemoteBranchConfirmAction"),
+      confirmTone: "destructive",
+      busyAgents: activeBusyAgents.value,
+      onConfirm: async () => {
+        await executeMutation("delete-remote-branch", ({ roomId, rootId, signal }) =>
+          postWorkspaceGitDeleteRemoteBranch(roomId, {
+            rootId,
+            remote: parsed.remote,
+            branch: parsed.branch,
+            signal,
+          }),
         );
       },
     };
@@ -2536,6 +4057,7 @@
       return;
     }
     actionDialog.value = {
+      ...emptyActionDialog(),
       open: true,
       title: t("workspace.gitGraph.mergeConfirmTitle"),
       description: t("workspace.gitGraph.mergeConfirmDescription", {
@@ -2545,13 +4067,58 @@
       confirmLabel: t("workspace.gitGraph.mergeConfirmAction"),
       confirmTone: "primary",
       busyAgents: activeBusyAgents.value,
-      gitStderr: "",
-      conflictedFiles: [],
-      requestId: "",
-      expandErrorByDefault: false,
       onConfirm: async () => {
         await executeMutation("merge", ({ roomId, rootId, signal }) =>
           postWorkspaceGitMerge(roomId, { rootId, ref: refName, signal }),
+        );
+      },
+    };
+  }
+
+  function onContextMergeCommit(commit: WorkspaceGitCommit): void {
+    const targetBranch = gitGraph.headBranch.value;
+    if (isActionBusy.value || !targetBranch || gitGraph.isDetached.value) {
+      return;
+    }
+    actionDialog.value = {
+      ...emptyActionDialog(),
+      open: true,
+      title: t("workspace.gitGraph.mergeCommitConfirmTitle"),
+      description: t("workspace.gitGraph.mergeCommitConfirmDescription", {
+        sha: commit.shortSha || commit.sha.slice(0, 8),
+        subject: commit.subject || t("workspace.gitGraph.noSubject"),
+        target: targetBranch,
+      }),
+      confirmLabel: t("workspace.gitGraph.mergeConfirmAction"),
+      confirmTone: "primary",
+      busyAgents: activeBusyAgents.value,
+      onConfirm: async () => {
+        await executeMutation("merge", ({ roomId, rootId, signal }) =>
+          postWorkspaceGitMerge(roomId, { rootId, ref: commit.sha, signal }),
+        );
+      },
+    };
+  }
+
+  function onContextRebase(targetRef: string): void {
+    const currentBranch = gitGraph.headBranch.value;
+    if (isActionBusy.value || !targetRef.trim() || !currentBranch || gitGraph.isDetached.value) {
+      return;
+    }
+    actionDialog.value = {
+      ...emptyActionDialog(),
+      open: true,
+      title: t("workspace.gitGraph.rebaseConfirmTitle"),
+      description: t("workspace.gitGraph.rebaseConfirmDescription", {
+        current: currentBranch,
+        target: targetRef,
+      }),
+      confirmLabel: t("workspace.gitGraph.rebaseConfirmAction"),
+      confirmTone: "primary",
+      busyAgents: activeBusyAgents.value,
+      onConfirm: async () => {
+        await executeMutation("rebase", ({ roomId, rootId, signal }) =>
+          postWorkspaceGitRebase(roomId, { rootId, ref: targetRef, signal }),
         );
       },
     };
@@ -2562,6 +4129,7 @@
       return;
     }
     actionDialog.value = {
+      ...emptyActionDialog(),
       open: true,
       title: t("workspace.gitGraph.cherryPickConfirmTitle"),
       description: t("workspace.gitGraph.cherryPickConfirmDescription", {
@@ -2571,10 +4139,6 @@
       confirmLabel: t("workspace.gitGraph.cherryPickConfirmAction"),
       confirmTone: "primary",
       busyAgents: activeBusyAgents.value,
-      gitStderr: "",
-      conflictedFiles: [],
-      requestId: "",
-      expandErrorByDefault: false,
       onConfirm: async () => {
         await executeMutation("cherry-pick", ({ roomId, rootId, signal }) =>
           postWorkspaceGitCherryPick(roomId, { rootId, sha: commit.sha, signal }),
@@ -2583,11 +4147,343 @@
     };
   }
 
+  function onContextRevertCommit(commit: WorkspaceGitCommit): void {
+    if (isActionBusy.value || commit.parents.length > 1) {
+      return;
+    }
+    actionDialog.value = {
+      ...emptyActionDialog(),
+      open: true,
+      title: t("workspace.gitGraph.revertConfirmTitle"),
+      description: t("workspace.gitGraph.revertConfirmDescription", {
+        sha: commit.shortSha || commit.sha.slice(0, 8),
+        subject: commit.subject || t("workspace.gitGraph.noSubject"),
+      }),
+      confirmLabel: t("workspace.gitGraph.revertConfirmAction"),
+      confirmTone: "primary",
+      busyAgents: activeBusyAgents.value,
+      onConfirm: async () => {
+        await executeMutation("revert", ({ roomId, rootId, signal }) =>
+          postWorkspaceGitRevert(roomId, { rootId, sha: commit.sha, signal }),
+        );
+      },
+    };
+  }
+
+  function onContextOpenReset(commit: WorkspaceGitCommit): void {
+    if (isActionBusy.value) {
+      return;
+    }
+    resetDialog.value = {
+      ...emptyResetDialog(),
+      open: true,
+      targetSha: commit.sha,
+      targetShortSha: commit.shortSha || commit.sha.slice(0, 8),
+      targetSubject: commit.subject || t("workspace.gitGraph.noSubject"),
+    };
+  }
+
+  async function onSubmitReset(payload: { mode: WorkspaceGitResetMode }): Promise<void> {
+    const targetSha = resetDialog.value.targetSha;
+    if (!targetSha) {
+      return;
+    }
+    resetDialog.value = {
+      ...resetDialog.value,
+      serverError: "",
+      serverErrorStderr: "",
+      serverErrorRequestId: "",
+    };
+    const ok = await executeMutation(
+      "reset",
+      ({ roomId, rootId, signal }) =>
+        postWorkspaceGitReset(roomId, { rootId, sha: targetSha, mode: payload.mode, signal }),
+      { showErrorInResetDialog: true },
+    );
+    if (ok) {
+      closeResetDialog();
+    }
+  }
+
+  function onContextOpenStashPush(): void {
+    if (isActionBusy.value) {
+      return;
+    }
+    stashDialog.value = {
+      ...emptyStashDialog(),
+      open: true,
+    };
+  }
+
+  async function onSubmitStashPush(payload: {
+    message: string;
+    includeUntracked: boolean;
+  }): Promise<void> {
+    stashDialog.value = {
+      ...stashDialog.value,
+      serverError: "",
+      serverErrorStderr: "",
+      serverErrorRequestId: "",
+    };
+    const ok = await executeMutation(
+      "stash-push",
+      ({ roomId, rootId, signal }) =>
+        postWorkspaceGitStashPush(roomId, {
+          rootId,
+          ...(payload.message ? { message: payload.message } : {}),
+          includeUntracked: payload.includeUntracked,
+          signal,
+        }),
+      { showErrorInStashDialog: true },
+    );
+    if (ok) {
+      closeStashDialog();
+    }
+  }
+
+  function onContextStashApply(stash: WorkspaceGitStash): void {
+    if (isActionBusy.value) {
+      return;
+    }
+    confirmIfBusyForMutation("stash-apply", async () => {
+      await executeMutation("stash-apply", ({ roomId, rootId, signal }) =>
+        postWorkspaceGitStashApply(roomId, { rootId, index: stash.index, signal }),
+      );
+    });
+  }
+
+  function onContextStashPop(stash: WorkspaceGitStash): void {
+    if (isActionBusy.value) {
+      return;
+    }
+    confirmIfBusyForMutation("stash-pop", async () => {
+      await executeMutation("stash-pop", ({ roomId, rootId, signal }) =>
+        postWorkspaceGitStashPop(roomId, { rootId, index: stash.index, signal }),
+      );
+    });
+  }
+
+  function onContextStashDrop(stash: WorkspaceGitStash): void {
+    if (isActionBusy.value) {
+      return;
+    }
+    actionDialog.value = {
+      ...emptyActionDialog(),
+      open: true,
+      title: t("workspace.gitGraph.stashDropConfirmTitle"),
+      description: t("workspace.gitGraph.stashDropConfirmDescription", {
+        selector: stash.selector,
+        message: stash.message || t("workspace.gitGraph.stashDefaultMessage"),
+      }),
+      confirmLabel: t("workspace.gitGraph.stashDropConfirmAction"),
+      confirmTone: "destructive",
+      busyAgents: activeBusyAgents.value,
+      onConfirm: async () => {
+        await executeMutation("stash-drop", ({ roomId, rootId, signal }) =>
+          postWorkspaceGitStashDrop(roomId, { rootId, index: stash.index, signal }),
+        );
+      },
+    };
+  }
+
+  function onContextOpenAddTag(commit: WorkspaceGitCommit): void {
+    if (isActionBusy.value) {
+      return;
+    }
+    tagDialog.value = {
+      ...emptyTagDialog(),
+      open: true,
+      targetSha: commit.sha,
+      targetShortSha: commit.shortSha || commit.sha.slice(0, 8),
+    };
+  }
+
+  async function onSubmitCreateTag(payload: {
+    name: string;
+    annotated: boolean;
+    message: string;
+    push: boolean;
+    remote?: string;
+  }): Promise<void> {
+    const targetSha = tagDialog.value.targetSha;
+    tagDialog.value = {
+      ...tagDialog.value,
+      serverError: "",
+      serverErrorStderr: "",
+      serverErrorRequestId: "",
+    };
+    const ok = await executeMutation(
+      "create-tag",
+      ({ roomId, rootId, signal }) =>
+        postWorkspaceGitCreateTag(roomId, {
+          rootId,
+          name: payload.name,
+          ...(targetSha ? { targetSha } : {}),
+          annotated: payload.annotated,
+          ...(payload.annotated ? { message: payload.message } : {}),
+          push: payload.push,
+          ...(payload.remote ? { remote: payload.remote } : {}),
+          signal,
+        }),
+      { showErrorInTagDialog: true },
+    );
+    if (ok) {
+      closeTagDialog();
+    }
+  }
+
+  async function loadTagDetail(tagName: string): Promise<void> {
+    const roomId = gitGraph.roomId.value;
+    const rootId = gitGraph.selectedRootId.value;
+    if (!roomId || !rootId || !tagName.trim()) {
+      return;
+    }
+    abortTagDetail();
+    const controller = new AbortController();
+    tagDetailAbortController = controller;
+    const seq = ++tagDetailRequestSeq;
+    tagDetailDialog.value = {
+      open: true,
+      tagName,
+      loading: true,
+      error: null,
+      detail: null,
+    };
+    try {
+      const detail = await fetchWorkspaceGitTagDetail(roomId, {
+        rootId,
+        name: tagName,
+        signal: controller.signal,
+      });
+      if (
+        seq !== tagDetailRequestSeq ||
+        controller.signal.aborted ||
+        gitGraph.roomId.value !== roomId ||
+        gitGraph.selectedRootId.value !== rootId
+      ) {
+        return;
+      }
+      tagDetailDialog.value = {
+        ...tagDetailDialog.value,
+        loading: false,
+        detail,
+      };
+    } catch (error) {
+      if (
+        seq !== tagDetailRequestSeq ||
+        controller.signal.aborted ||
+        isWorkspaceRequestCanceledError(error)
+      ) {
+        return;
+      }
+      tagDetailDialog.value = {
+        ...tagDetailDialog.value,
+        loading: false,
+        error,
+      };
+    } finally {
+      if (tagDetailAbortController === controller) {
+        tagDetailAbortController = null;
+      }
+    }
+  }
+
+  function onContextViewTagDetails(tagName: string): void {
+    void loadTagDetail(tagName);
+  }
+
+  function onContextPushTag(tagName: string): void {
+    if (isActionBusy.value || !tagName.trim() || gitGraph.remotes.value.length === 0) {
+      return;
+    }
+    const hasMultipleRemotes = gitGraph.remotes.value.length > 1;
+    if (hasMultipleRemotes) {
+      actionDialog.value = {
+        ...emptyActionDialog(),
+        open: true,
+        title: t("workspace.gitGraph.tagPushConfirmTitle"),
+        description: t("workspace.gitGraph.tagPushConfirmDescription", { tag: tagName }),
+        confirmLabel: t("workspace.gitGraph.tagPushConfirmAction"),
+        confirmTone: "primary",
+        busyAgents: activeBusyAgents.value,
+        showRemoteSelector: true,
+        selectedRemote: defaultRemoteName(),
+        onConfirm: async ({ selectedRemote }) => {
+          await executeMutation("push-tag", ({ roomId, rootId, signal }) =>
+            postWorkspaceGitPushTag(roomId, {
+              rootId,
+              name: tagName,
+              ...(selectedRemote ? { remote: selectedRemote } : {}),
+              signal,
+            }),
+          );
+        },
+      };
+      return;
+    }
+    confirmIfBusyForMutation("push-tag", async () => {
+      await executeMutation("push-tag", ({ roomId, rootId, signal }) =>
+        postWorkspaceGitPushTag(roomId, { rootId, name: tagName, signal }),
+      );
+    });
+  }
+
+  function onContextDeleteTag(tagName: string): void {
+    if (isActionBusy.value || !tagName.trim()) {
+      return;
+    }
+    const hasRemotes = gitGraph.remotes.value.length > 0;
+    const hasMultipleRemotes = gitGraph.remotes.value.length > 1;
+    actionDialog.value = {
+      ...emptyActionDialog(),
+      open: true,
+      title: t("workspace.gitGraph.tagDeleteConfirmTitle"),
+      description: t("workspace.gitGraph.tagDeleteConfirmDescription", { tag: tagName }),
+      confirmLabel: t("workspace.gitGraph.tagDeleteConfirmAction"),
+      confirmTone: "destructive",
+      busyAgents: activeBusyAgents.value,
+      checkboxLabel: hasRemotes ? t("workspace.gitGraph.tagDeleteAlsoRemote") : "",
+      checkboxChecked: false,
+      showRemoteSelector: hasMultipleRemotes,
+      remoteOnlyWhenChecked: true,
+      selectedRemote: defaultRemoteName(),
+      onConfirm: async ({ checkboxChecked, selectedRemote }) => {
+        const deleteRemote = hasRemotes && checkboxChecked;
+        const remote = deleteRemote && hasMultipleRemotes ? selectedRemote || undefined : undefined;
+        await executeMutation("delete-tag", ({ roomId, rootId, signal }) =>
+          postWorkspaceGitDeleteTag(roomId, {
+            rootId,
+            name: tagName,
+            ...(deleteRemote ? { deleteRemote: true } : {}),
+            ...(remote ? { remote } : {}),
+            signal,
+          }),
+        );
+      },
+    };
+  }
+
+  function onClickContinue(): void {
+    if (
+      isActionBusy.value ||
+      gitGraph.inProgressOp.value === null ||
+      effectiveConflictedFiles.value.length > 0
+    ) {
+      return;
+    }
+    confirmIfBusyForMutation("continue", async () => {
+      await executeMutation("continue", ({ roomId, rootId, signal }) =>
+        postWorkspaceGitContinue(roomId, { rootId, signal }),
+      );
+    });
+  }
+
   function onClickAbort(): void {
     if (isActionBusy.value || gitGraph.inProgressOp.value === null) {
       return;
     }
     actionDialog.value = {
+      ...emptyActionDialog(),
       open: true,
       title: t("workspace.gitGraph.abortConfirmTitle"),
       description: t("workspace.gitGraph.abortConfirmDescription", {
@@ -2596,10 +4492,6 @@
       confirmLabel: t("workspace.gitGraph.abortConfirmAction"),
       confirmTone: "destructive",
       busyAgents: activeBusyAgents.value,
-      gitStderr: "",
-      conflictedFiles: [],
-      requestId: "",
-      expandErrorByDefault: false,
       onConfirm: async () => {
         await executeMutation("abort", ({ roomId, rootId, signal }) =>
           postWorkspaceGitAbort(roomId, { rootId, signal }),
@@ -2631,6 +4523,7 @@
   async function executeSync(
     action: SyncActionKind,
     run: () => Promise<WorkspaceGitWriteResult>,
+    context: { remote?: string } = {},
   ): Promise<void> {
     const originRoomId = gitGraph.roomId.value;
     const originRootId = gitGraph.selectedRootId.value;
@@ -2663,7 +4556,7 @@
         lastConflictFiles.value = [...(error.conflictedFiles ?? [])];
         await refreshAfterRepoMutation();
       }
-      openSyncErrorDialog(action, error);
+      openSyncErrorDialog(action, error, context);
     }
   }
 
@@ -2671,6 +4564,7 @@
     const busyAgents = activeBusyAgents.value;
     if (busyAgents.length > 0) {
       actionDialog.value = {
+        ...emptyActionDialog(),
         open: true,
         title: t("workspace.gitGraph.busyAgentsTitle"),
         description: t("workspace.gitGraph.busyAgentsDescription", {
@@ -2679,10 +4573,6 @@
         confirmLabel: t("workspace.gitGraph.syncConfirm"),
         confirmTone: "primary",
         busyAgents,
-        gitStderr: "",
-        conflictedFiles: [],
-        requestId: "",
-        expandErrorByDefault: false,
         onConfirm: run,
       };
       return;
@@ -2692,6 +4582,30 @@
 
   function onClickFetch(): void {
     if (isSyncDisabled.value) {
+      return;
+    }
+    if (gitGraph.remotes.value.length > 1) {
+      actionDialog.value = {
+        ...emptyActionDialog(),
+        open: true,
+        title: t("workspace.gitGraph.fetchConfirmTitle"),
+        description: t("workspace.gitGraph.fetchConfirmDescription"),
+        confirmLabel: t("workspace.gitGraph.fetch"),
+        confirmTone: "primary",
+        busyAgents: activeBusyAgents.value,
+        showRemoteSelector: true,
+        selectedRemote: defaultRemoteName(),
+        onConfirm: ({ selectedRemote }) =>
+          executeSync(
+            "fetch",
+            () =>
+              gitGraph.fetchRemote({
+                prune: true,
+                ...(selectedRemote ? { remote: selectedRemote } : {}),
+              }),
+            { remote: selectedRemote || undefined },
+          ),
+      };
       return;
     }
     confirmIfBusyThenRun("fetch", () =>
@@ -2720,6 +4634,29 @@
       openSetUpstreamDialog(activeBusyAgents.value);
       return;
     }
+    if (gitGraph.remotes.value.length > 1) {
+      actionDialog.value = {
+        ...emptyActionDialog(),
+        open: true,
+        title: t("workspace.gitGraph.pushConfirmTitle"),
+        description: t("workspace.gitGraph.pushConfirmDescription"),
+        confirmLabel: t("workspace.gitGraph.push"),
+        confirmTone: "primary",
+        busyAgents: activeBusyAgents.value,
+        showRemoteSelector: true,
+        selectedRemote: defaultRemoteName(),
+        onConfirm: ({ selectedRemote }) =>
+          executeSync(
+            "push",
+            () =>
+              gitGraph.pushRemote({
+                ...(selectedRemote ? { remote: selectedRemote } : {}),
+              }),
+            { remote: selectedRemote || undefined },
+          ),
+      };
+      return;
+    }
     confirmIfBusyThenRun("push", () => executeSync("push", () => gitGraph.pushRemote()));
   }
 
@@ -2729,6 +4666,10 @@
       abortPendingMutation();
       closeActionDialog();
       closeBranchDialog();
+      closeStashDialog();
+      closeTagDialog();
+      closeResetDialog();
+      closeTagDetailDialog();
       contextTarget.value = null;
       lastConflictFiles.value = [];
       syncFeedback.value = null;
@@ -2772,6 +4713,18 @@
     () => gitGraph.inProgressOp.value,
     (next, prev) => {
       if (prev !== null && next === null) {
+        lastConflictFiles.value = [];
+      }
+    },
+  );
+
+  watch(
+    () => {
+      const rootId = gitGraph.selectedRootId.value;
+      return rootId ? (props.workspace.changesByRootId.value.get(rootId) ?? null) : null;
+    },
+    (nextGroup, prevGroup) => {
+      if (nextGroup && nextGroup !== prevGroup) {
         lastConflictFiles.value = [];
       }
     },
@@ -2856,9 +4809,48 @@
     }
   }
 
+  async function copyCommitFullMessage(commit: WorkspaceGitCommit): Promise<void> {
+    const roomId = gitGraph.roomId.value;
+    const rootId = gitGraph.selectedRootId.value;
+    let fullMessage = commit.subject;
+    const loadedDetail = gitGraph.commitDetail.value;
+    if (loadedDetail && loadedDetail.sha === commit.sha) {
+      fullMessage = loadedDetail.body.trim()
+        ? `${loadedDetail.subject}\n\n${loadedDetail.body}`
+        : loadedDetail.subject;
+    } else if (roomId && rootId) {
+      try {
+        const detail = await fetchWorkspaceGitCommitDetail(roomId, { rootId, sha: commit.sha });
+        fullMessage = detail.body.trim() ? `${detail.subject}\n\n${detail.body}` : detail.subject;
+      } catch {
+        fullMessage = commit.subject;
+      }
+    }
+    try {
+      await copyText(fullMessage);
+      showSyncFeedback(t("workspace.gitGraph.copiedFullMessage"));
+    } catch {
+      // Clipboard unavailable in restricted browser context.
+    }
+  }
+
+  async function copyNamedRef(name: string, kind: "branch" | "tag"): Promise<void> {
+    try {
+      await copyText(name);
+      showSyncFeedback(
+        kind === "tag"
+          ? t("workspace.gitGraph.copiedTagName")
+          : t("workspace.gitGraph.copiedBranchName"),
+      );
+    } catch {
+      // Clipboard unavailable in restricted browser context.
+    }
+  }
+
   if (getCurrentScope()) {
     onScopeDispose(() => {
       abortPendingMutation();
+      abortTagDetail();
       cleanupActiveDrag();
       resizeObserver?.disconnect();
       resizeObserver = null;
@@ -2877,11 +4869,18 @@
     gitGraph,
     actionDialog,
     branchDialog,
+    stashDialog,
+    tagDialog,
+    resetDialog,
+    tagDetailDialog,
     contextTarget,
+    contextTags,
+    contextHeadBranch,
     contextLocalBranches,
     contextRemoteBranches,
     contextIsMergeCommit,
     contextCanMerge,
+    displayRows,
     effectiveConflictedFiles,
     showConflictBanner,
     isActionBusy,
@@ -2896,22 +4895,48 @@
     onClickFetch,
     onClickPull,
     onClickPush,
+    onClickContinue,
     onClickAbort,
     onClickRefresh,
     onConfirmActionDialog,
+    onUpdateActionDialogCheckbox,
+    onUpdateActionDialogRemote,
     onTableContextMenuCapture,
     onContextCheckout,
+    onContextCheckoutDetached,
     onContextOpenCreateBranch,
+    onContextOpenRenameBranch,
+    onContextOpenStashBranch,
     onSubmitCreateBranch,
+    onSubmitBranchDialog,
     onContextDeleteBranch,
+    onContextForceDeleteBranch,
+    onContextPushBranch,
+    onContextDeleteRemoteBranch,
     onContextMerge,
+    onContextMergeCommit,
+    onContextRebase,
     onContextCherryPick,
+    onContextRevertCommit,
+    onContextOpenReset,
+    onSubmitReset,
+    onContextOpenStashPush,
+    onSubmitStashPush,
+    onContextStashApply,
+    onContextStashPop,
+    onContextStashDrop,
+    onContextOpenAddTag,
+    onSubmitCreateTag,
+    onContextViewTagDetails,
+    onContextPushTag,
+    onContextDeleteTag,
     onContextSelectForCompare,
     onContextCompareWithAnchor,
     onOpenConflictFile,
     onOpenConflictExternal,
     onCommitRowClick,
     onUncommittedRowClick,
+    onSelectStashRow,
     onJumpToHead,
     onTableScroll,
     onGraphKeydown,
@@ -2921,10 +4946,13 @@
     onOpenCommitFile,
     onOpenCompareDiff,
     onOpenUncommittedFileDiff,
+    onOpenStashFileDiff,
     onOpenWorkingFile,
     onViewFileHistory,
     toggleDetailLayout,
     copyCommitSubject,
+    copyCommitFullMessage,
+    copyNamedRef,
   });
 </script>
 
@@ -3092,6 +5120,22 @@
     border-color: hsl(var(--primary) / 0.35);
     background: hsl(var(--primary) / 0.1);
     color: hsl(var(--primary));
+  }
+
+  .ws-gg-toggle-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: hsl(var(--primary) / 0.14);
+    color: hsl(var(--primary));
+    font-size: var(--font-size-micro);
+    line-height: 1;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
 
   .ws-gg-search-wrap {
@@ -3762,6 +5806,146 @@
     border-color: var(--ws-git-badge-tag-border);
     background: var(--ws-git-badge-tag-bg);
     color: var(--ws-git-badge-tag-fg);
+  }
+
+  .ws-gg-ref-badge.is-stash {
+    border-color: hsl(var(--primary) / 0.38);
+    border-style: dashed;
+    background: hsl(var(--primary) / 0.08);
+    color: hsl(var(--primary));
+  }
+
+  .ws-gg-stash-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex-shrink: 0;
+    padding: 8px 12px;
+    border-bottom: 1px solid hsl(var(--border));
+    background: hsl(var(--background) / 0.45);
+  }
+
+  .ws-gg-stash-summary-message {
+    margin: 0;
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 500;
+  }
+
+  .ws-gg-stash-summary-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    line-height: 1.3;
+  }
+
+  .ws-gg-stash-meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .ws-gg-stash-meta-label {
+    font-weight: 500;
+  }
+
+  .ws-gg-stash-parent-link {
+    padding: 0 4px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--card));
+    color: hsl(var(--primary));
+    font-size: var(--font-size-micro);
+    cursor: pointer;
+  }
+
+  .ws-gg-stash-parent-link:hover {
+    background: hsl(var(--muted));
+  }
+
+  .ws-gg-panel-btn.is-danger {
+    border-color: hsl(var(--destructive) / 0.45);
+    color: hsl(var(--destructive));
+  }
+
+  .ws-gg-panel-btn.is-danger:hover:not(:disabled) {
+    background: hsl(var(--destructive) / 0.1);
+  }
+
+  :global(.ws-gg-tag-detail-dialog) {
+    width: min(480px, calc(100vw - 32px));
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+  }
+
+  .ws-gg-tag-detail-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 0 20px 20px;
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+
+  .ws-gg-tag-detail-grid {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 6px 12px;
+    margin: 0;
+  }
+
+  .ws-gg-tag-detail-grid dt {
+    color: hsl(var(--muted-foreground));
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .ws-gg-tag-detail-grid dd {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ws-gg-tag-detail-msg-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .ws-gg-tag-detail-msg-label {
+    color: hsl(var(--muted-foreground));
+    font-weight: 500;
+  }
+
+  .ws-gg-tag-detail-msg {
+    margin: 0;
+    max-height: 220px;
+    padding: 8px 10px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-sm);
+    background: hsl(var(--background) / 0.7);
+    overflow: auto;
+    font-family: inherit;
+    font-size: var(--font-size-caption);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .ws-gg-tag-detail-hint {
+    margin: 0;
+    color: hsl(var(--muted-foreground));
+  }
+
+  .ws-gg-tag-detail-footer {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 4px;
   }
 
   .ws-gg-ref-badge.is-head {

@@ -15,8 +15,11 @@ use conflua_domain::preferences::{
     AgentPreferences, PreferencesPatch, StoredAgentsPreferences, StoredPreferences,
 };
 use conflua_domain::ui_order::UpdateUiOrder;
-use conflua_workspace::dto::{WorkspaceGitLogOptions, WorkspaceGitLogOrder};
-use conflua_workspace::path_policy::{MAX_GIT_AUTHOR_LEN, MAX_GIT_LOG_BRANCHES};
+use conflua_workspace::dto::{WorkspaceGitLogOptions, WorkspaceGitLogOrder, WorkspaceGitResetMode};
+use conflua_workspace::path_policy::{
+    MAX_GIT_AUTHOR_LEN, MAX_GIT_LOG_BRANCHES, MAX_GIT_STASH_INDEX, MAX_GIT_STASH_MESSAGE_LEN,
+    MAX_GIT_TAG_MESSAGE_LEN,
+};
 use conflua_workspace::{
     build_workspace_roots, normalize_workspace_identity, normalize_workspace_path,
     WorkspaceBusyAgent, WorkspaceChannelRef, WorkspaceGitPullMode, WorkspaceRoot,
@@ -1263,6 +1266,8 @@ struct WorkspaceGitPushBody {
     remote: Option<String>,
     #[serde(default)]
     set_upstream: bool,
+    #[serde(default)]
+    force_with_lease: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1290,6 +1295,8 @@ struct WorkspaceGitCommitBody {
     #[serde(default)]
     root_id: Option<String>,
     message: String,
+    #[serde(default)]
+    amend: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1299,6 +1306,17 @@ struct WorkspaceGitRefBody {
     root_id: Option<String>,
     #[serde(rename = "ref")]
     target_ref: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceGitCheckoutBody {
+    #[serde(default)]
+    root_id: Option<String>,
+    #[serde(rename = "ref")]
+    target_ref: String,
+    #[serde(default)]
+    detach: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1319,6 +1337,8 @@ struct WorkspaceGitDeleteBranchBody {
     #[serde(default)]
     root_id: Option<String>,
     name: String,
+    #[serde(default)]
+    force: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1334,6 +1354,129 @@ struct WorkspaceGitCherryPickBody {
 struct WorkspaceGitRootOnlyBody {
     #[serde(default)]
     root_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceGitStashPushBody {
+    #[serde(default)]
+    root_id: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    include_untracked: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceGitStashIndexBody {
+    #[serde(default)]
+    root_id: Option<String>,
+    index: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceGitStashBranchBody {
+    #[serde(default)]
+    root_id: Option<String>,
+    index: usize,
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceGitCreateTagBody {
+    #[serde(default)]
+    root_id: Option<String>,
+    name: String,
+    #[serde(default)]
+    target_sha: Option<String>,
+    #[serde(default)]
+    annotated: bool,
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    push: bool,
+    #[serde(default)]
+    remote: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceGitDeleteTagBody {
+    #[serde(default)]
+    root_id: Option<String>,
+    name: String,
+    #[serde(default)]
+    delete_remote: bool,
+    #[serde(default)]
+    remote: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceGitPushTagBody {
+    #[serde(default)]
+    root_id: Option<String>,
+    name: String,
+    #[serde(default)]
+    remote: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceGitRenameBranchBody {
+    #[serde(default)]
+    root_id: Option<String>,
+    old_name: String,
+    new_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceGitPushBranchBody {
+    #[serde(default)]
+    root_id: Option<String>,
+    name: String,
+    #[serde(default)]
+    remote: Option<String>,
+    #[serde(default)]
+    set_upstream: bool,
+    #[serde(default)]
+    force_with_lease: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceGitDeleteRemoteBranchBody {
+    #[serde(default)]
+    root_id: Option<String>,
+    remote: String,
+    branch: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkspaceGitResetBody {
+    #[serde(default)]
+    root_id: Option<String>,
+    sha: String,
+    mode: WorkspaceGitResetMode,
+}
+
+fn parse_ws_stash_index_segment(raw: &str, rid: &str) -> Result<usize, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ws_validation_err(rid));
+    }
+    let parsed = trimmed
+        .parse::<usize>()
+        .map_err(|_| ws_validation_err(rid))?;
+    if parsed > MAX_GIT_STASH_INDEX {
+        return Err(ws_validation_err(rid));
+    }
+    Ok(parsed)
 }
 
 fn validate_ws_body_root_id(root_id: Option<String>, rid: &str) -> Result<String, AppError> {
@@ -2227,13 +2370,20 @@ async fn workspace_git_push(
         Err(e) => return e.into_response(),
     };
     let set_upstream = body.set_upstream;
+    let force_with_lease = body.force_with_lease;
     let roots = match load_roots(&state, &room_id, &rid).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
     let workspace = state.workspace.clone();
     match tokio::task::spawn_blocking(move || {
-        workspace.git_push(&roots, &root_id, remote.as_deref(), set_upstream)
+        workspace.git_push(
+            &roots,
+            &root_id,
+            remote.as_deref(),
+            set_upstream,
+            force_with_lease,
+        )
     })
     .await
     {
@@ -2362,13 +2512,16 @@ async fn workspace_git_commit(
         Err(e) => return e.into_response(),
     };
     let message = body.message;
+    let amend = body.amend;
     let roots = match load_roots(&state, &room_id, &rid).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
     let workspace = state.workspace.clone();
-    match tokio::task::spawn_blocking(move || workspace.git_commit(&roots, &root_id, &message))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_commit(&roots, &root_id, &message, amend)
+    })
+    .await
     {
         Ok(Ok(resp)) => Json(resp).into_response(),
         Ok(Err(err)) => workspace_error_response(err, &rid),
@@ -2387,7 +2540,7 @@ async fn workspace_git_checkout(
     State(state): State<AppState>,
     Path(room_id): Path<String>,
     ext: Option<Extension<RequestId>>,
-    JsonBody(body): JsonBody<WorkspaceGitRefBody>,
+    JsonBody(body): JsonBody<WorkspaceGitCheckoutBody>,
 ) -> Response {
     let rid = get_req_id(ext.as_ref());
     let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
@@ -2398,13 +2551,16 @@ async fn workspace_git_checkout(
     if target_ref.chars().count() > MAX_GIT_BRANCH_LEN || target_ref.contains('\0') {
         return ws_validation_err(&rid).into_response();
     }
+    let detach = body.detach;
     let roots = match load_roots(&state, &room_id, &rid).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
     let workspace = state.workspace.clone();
-    match tokio::task::spawn_blocking(move || workspace.git_checkout(&roots, &root_id, &target_ref))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_checkout(&roots, &root_id, &target_ref, detach)
+    })
+    .await
     {
         Ok(Ok(resp)) => Json(resp).into_response(),
         Ok(Err(err)) => workspace_error_response(err, &rid),
@@ -2477,13 +2633,16 @@ async fn workspace_git_delete_branch(
     if name.chars().count() > MAX_GIT_BRANCH_LEN || name.contains('\0') {
         return ws_validation_err(&rid).into_response();
     }
+    let force = body.force;
     let roots = match load_roots(&state, &room_id, &rid).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
     let workspace = state.workspace.clone();
-    match tokio::task::spawn_blocking(move || workspace.git_delete_branch(&roots, &root_id, &name))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_delete_branch(&roots, &root_id, &name, force)
+    })
+    .await
     {
         Ok(Ok(resp)) => Json(resp).into_response(),
         Ok(Err(err)) => workspace_error_response(err, &rid),
@@ -2600,6 +2759,799 @@ async fn workspace_git_abort(
     }
 }
 
+async fn workspace_git_remotes(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match parse_ws_str_param(&raw, "root_id", "main", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_remotes(&roots, &root_id)).await {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git remotes task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_stashes(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match parse_ws_str_param(&raw, "root_id", "main", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_stashes(&roots, &root_id)).await {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git stashes task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_stash_detail(
+    State(state): State<AppState>,
+    Path((room_id, raw_index)): Path<(String, String)>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let index = match parse_ws_stash_index_segment(&raw_index, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let root_id = match parse_ws_str_param(&raw, "root_id", "main", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_stash_detail(&roots, &root_id, index))
+        .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git stash detail task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_stash_diff(
+    State(state): State<AppState>,
+    Path((room_id, raw_index)): Path<(String, String)>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let index = match parse_ws_stash_index_segment(&raw_index, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let root_id = match parse_ws_str_param(&raw, "root_id", "main", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    if !raw.contains_key("path") {
+        return ws_validation_err(&rid).into_response();
+    }
+    let path = match parse_ws_str_param(&raw, "path", "", WS_MAX_PATH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let old_path = match parse_ws_opt_str_param(&raw, "old_path", WS_MAX_PATH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_stash_diff(&roots, &root_id, index, &path, old_path.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git stash diff task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_tag_detail(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match parse_ws_str_param(&raw, "root_id", "main", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    if !raw.contains_key("name") {
+        return ws_validation_err(&rid).into_response();
+    }
+    let name = match parse_ws_str_param(&raw, "name", "", MAX_GIT_BRANCH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_tag_detail(&roots, &root_id, &name))
+        .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git tag detail task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_stash_push(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitStashPushBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let message = match validate_ws_body_opt_str(body.message, MAX_GIT_STASH_MESSAGE_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let include_untracked = body.include_untracked;
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_stash_push(&roots, &root_id, message.as_deref(), include_untracked)
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git stash push task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_stash_apply(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitStashIndexBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    if body.index > MAX_GIT_STASH_INDEX {
+        return ws_validation_err(&rid).into_response();
+    }
+    let index = body.index;
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_stash_apply(&roots, &root_id, index))
+        .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git stash apply task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_stash_pop(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitStashIndexBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    if body.index > MAX_GIT_STASH_INDEX {
+        return ws_validation_err(&rid).into_response();
+    }
+    let index = body.index;
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_stash_pop(&roots, &root_id, index))
+        .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git stash pop task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_stash_drop(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitStashIndexBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    if body.index > MAX_GIT_STASH_INDEX {
+        return ws_validation_err(&rid).into_response();
+    }
+    let index = body.index;
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_stash_drop(&roots, &root_id, index))
+        .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git stash drop task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_stash_branch(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitStashBranchBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    if body.index > MAX_GIT_STASH_INDEX {
+        return ws_validation_err(&rid).into_response();
+    }
+    let name = body.name;
+    if name.chars().count() > MAX_GIT_BRANCH_LEN || name.contains('\0') {
+        return ws_validation_err(&rid).into_response();
+    }
+    let index = body.index;
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_stash_branch(&roots, &root_id, index, &name)
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git stash branch task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_create_tag(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitCreateTagBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let name = body.name;
+    if name.chars().count() > MAX_GIT_BRANCH_LEN || name.contains('\0') {
+        return ws_validation_err(&rid).into_response();
+    }
+    let target_sha = match validate_ws_body_opt_str(body.target_sha, MAX_GIT_BRANCH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let message = match validate_ws_body_opt_str(body.message, MAX_GIT_TAG_MESSAGE_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let remote = match validate_ws_body_opt_str(body.remote, MAX_GIT_BRANCH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let annotated = body.annotated;
+    let push = body.push;
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_create_tag(
+            &roots,
+            &root_id,
+            &name,
+            target_sha.as_deref(),
+            annotated,
+            message.as_deref(),
+            push,
+            remote.as_deref(),
+        )
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git create tag task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_delete_tag(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitDeleteTagBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let name = body.name;
+    if name.chars().count() > MAX_GIT_BRANCH_LEN || name.contains('\0') {
+        return ws_validation_err(&rid).into_response();
+    }
+    let remote = match validate_ws_body_opt_str(body.remote, MAX_GIT_BRANCH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let delete_remote = body.delete_remote;
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_delete_tag(&roots, &root_id, &name, delete_remote, remote.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git delete tag task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_push_tag(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitPushTagBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let name = body.name;
+    if name.chars().count() > MAX_GIT_BRANCH_LEN || name.contains('\0') {
+        return ws_validation_err(&rid).into_response();
+    }
+    let remote = match validate_ws_body_opt_str(body.remote, MAX_GIT_BRANCH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_push_tag(&roots, &root_id, &name, remote.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git push tag task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_rename_branch(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitRenameBranchBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let old_name = body.old_name;
+    let new_name = body.new_name;
+    if old_name.chars().count() > MAX_GIT_BRANCH_LEN
+        || old_name.contains('\0')
+        || new_name.chars().count() > MAX_GIT_BRANCH_LEN
+        || new_name.contains('\0')
+    {
+        return ws_validation_err(&rid).into_response();
+    }
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_rename_branch(&roots, &root_id, &old_name, &new_name)
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git rename branch task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_push_branch(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitPushBranchBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let name = body.name;
+    if name.chars().count() > MAX_GIT_BRANCH_LEN || name.contains('\0') {
+        return ws_validation_err(&rid).into_response();
+    }
+    let remote = match validate_ws_body_opt_str(body.remote, MAX_GIT_BRANCH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let set_upstream = body.set_upstream;
+    let force_with_lease = body.force_with_lease;
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_push_branch(
+            &roots,
+            &root_id,
+            &name,
+            remote.as_deref(),
+            set_upstream,
+            force_with_lease,
+        )
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git push branch task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_delete_remote_branch(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitDeleteRemoteBranchBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let remote = body.remote;
+    let branch = body.branch;
+    if remote.chars().count() > MAX_GIT_BRANCH_LEN
+        || remote.contains('\0')
+        || branch.chars().count() > MAX_GIT_BRANCH_LEN
+        || branch.contains('\0')
+    {
+        return ws_validation_err(&rid).into_response();
+    }
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_delete_remote_branch(&roots, &root_id, &remote, &branch)
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git delete remote branch task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_revert(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitCherryPickBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let sha = body.sha;
+    if sha.chars().count() > MAX_GIT_BRANCH_LEN || sha.contains('\0') {
+        return ws_validation_err(&rid).into_response();
+    }
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_revert(&roots, &root_id, &sha)).await {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git revert task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_rebase(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitRefBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let target_ref = body.target_ref;
+    if target_ref.chars().count() > MAX_GIT_BRANCH_LEN || target_ref.contains('\0') {
+        return ws_validation_err(&rid).into_response();
+    }
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_rebase(&roots, &root_id, &target_ref))
+        .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git rebase task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_reset(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitResetBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let sha = body.sha;
+    if sha.chars().count() > MAX_GIT_BRANCH_LEN || sha.contains('\0') {
+        return ws_validation_err(&rid).into_response();
+    }
+    let mode = body.mode;
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_reset(&roots, &root_id, &sha, mode))
+        .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git reset task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_continue(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<WorkspaceGitRootOnlyBody>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match validate_ws_body_root_id(body.root_id, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_continue(&roots, &root_id)).await {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git continue task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -2652,6 +3604,86 @@ pub fn router() -> Router<AppState> {
         .route(
             "/room/{room_id}/workspace/git/compare/diff",
             get(workspace_git_compare_diff),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/remotes",
+            get(workspace_git_remotes),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/stashes",
+            get(workspace_git_stashes),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/stashes/{index}",
+            get(workspace_git_stash_detail),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/stashes/{index}/diff",
+            get(workspace_git_stash_diff),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/tag",
+            get(workspace_git_tag_detail),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/stash/push",
+            post(workspace_git_stash_push),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/stash/apply",
+            post(workspace_git_stash_apply),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/stash/pop",
+            post(workspace_git_stash_pop),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/stash/drop",
+            post(workspace_git_stash_drop),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/stash/branch",
+            post(workspace_git_stash_branch),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/tags",
+            post(workspace_git_create_tag),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/tag/delete",
+            post(workspace_git_delete_tag),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/tag/push",
+            post(workspace_git_push_tag),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/branch/rename",
+            post(workspace_git_rename_branch),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/branch/push",
+            post(workspace_git_push_branch),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/remote-branch/delete",
+            post(workspace_git_delete_remote_branch),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/revert",
+            post(workspace_git_revert),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/rebase",
+            post(workspace_git_rebase),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/reset",
+            post(workspace_git_reset),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/continue",
+            post(workspace_git_continue),
         )
         .route(
             "/room/{room_id}/workspace/git/fetch",
@@ -4530,15 +5562,24 @@ mod tests {
         assert_eq!(st, StatusCode::CREATED);
         let room_id = room["id"].as_str().unwrap().to_string();
 
-        // Unknown fields rejected (e.g. force=true on delete branch).
+        // Unknown fields rejected on delete branch; force=true still blocks checked-out branch.
+        let (st, err) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/branch/delete"),
+            json!({"name": "main", "unknownFlag": true}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err["code"], "validation_error");
+
         let (st, err) = send_json(
             Method::POST,
             format!("/api/room/{room_id}/workspace/git/branch/delete"),
             json!({"name": "main", "force": true}),
         )
         .await;
-        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(err["code"], "validation_error");
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err["code"], "workspace_git_branch_checked_out");
 
         // Abort with no op -> 409.
         let (st, err) = send_json(
@@ -5099,6 +6140,484 @@ mod tests {
             ),
         ] {
             let (st, err) = get_json(uri.clone()).await;
+            assert_eq!(st, expected_status, "uri={uri}");
+            assert_eq!(err["code"], expected_code, "uri={uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_git_stage2_full_workflow_http_routes() {
+        use axum::body::Body;
+        use axum::http::{Method, Request};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use std::process::Command;
+        use tempfile::tempdir;
+
+        let run_git = |cwd: &std::path::Path, args: &[&str]| -> String {
+            let output = Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .expect("git must run");
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+
+        let dir = tempdir().unwrap();
+        let bare = dir.path().join("origin.git");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        run_git(dir.path(), &["init", "--bare", "-b", "main", "origin.git"]);
+        run_git(&repo, &["init", "-b", "main"]);
+        run_git(&repo, &["config", "user.email", "tester@example.com"]);
+        run_git(&repo, &["config", "user.name", "Tester"]);
+        std::fs::write(repo.join("shared.txt"), "base\nline2\n").unwrap();
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-m", "init"]);
+        let base_sha = run_git(&repo, &["rev-parse", "HEAD"]);
+        run_git(&repo, &["remote", "add", "origin", &bare.to_string_lossy()]);
+        run_git(&repo, &["push", "-u", "origin", "main"]);
+
+        let db = dir.path().join("stage2.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let send_json = |method: Method, uri: String, body: Option<Value>| {
+            let app = app.clone();
+            async move {
+                let mut builder = Request::builder().method(method).uri(&uri);
+                let req = if let Some(b) = body {
+                    builder = builder.header(header::CONTENT_TYPE, "application/json");
+                    builder.body(Body::from(b.to_string())).unwrap()
+                } else {
+                    builder.body(Body::empty()).unwrap()
+                };
+                let resp = app.oneshot(req).await.unwrap();
+                let status = resp.status();
+                let val: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                (status, val)
+            }
+        };
+
+        let (st, room) = send_json(
+            Method::POST,
+            "/api/room".into(),
+            Some(json!({"name": "s2-room", "workspacePath": repo.to_string_lossy()})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let room_id = room["id"].as_str().unwrap().to_string();
+
+        // 1. GET /git/remotes
+        let (st, remotes) = send_json(
+            Method::GET,
+            format!("/api/room/{room_id}/workspace/git/remotes"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(remotes["rootId"], "main");
+        assert_eq!(remotes["remotes"][0]["name"], "origin");
+        assert!(remotes["remotes"][0]["fetchUrl"].is_string());
+        assert!(remotes["remotes"][0]["pushUrl"].is_string());
+
+        // 2. Stash push (-u) -> GET stashes / detail / diff -> apply -> drop
+        std::fs::write(repo.join("shared.txt"), "stashed\nline2\n").unwrap();
+        std::fs::write(repo.join("extra.txt"), "u1\nu2\n").unwrap();
+        let (st, sp) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/stash/push"),
+            Some(json!({"message": "wip stash", "includeUntracked": true})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(sp["operation"], "stash-push");
+
+        let (st, stashes) = send_json(
+            Method::GET,
+            format!("/api/room/{room_id}/workspace/git/stashes"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(stashes["stashes"].as_array().unwrap().len(), 1);
+        assert_eq!(stashes["stashes"][0]["index"], 0);
+        assert_eq!(stashes["stashes"][0]["selector"], "stash@{0}");
+        assert_eq!(stashes["stashes"][0]["parentSha"], base_sha);
+        assert_eq!(stashes["stashes"][0]["branchName"], "main");
+
+        let (st, st_detail) = send_json(
+            Method::GET,
+            format!("/api/room/{room_id}/workspace/git/stashes/0"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(st_detail["totalFiles"], 2);
+        assert!(st_detail["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "extra.txt" && f["status"] == "?"));
+
+        let (st, st_diff) = send_json(
+            Method::GET,
+            format!("/api/room/{room_id}/workspace/git/stashes/0/diff?path=extra.txt"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(st_diff["selector"], "stash@{0}");
+        assert_eq!(st_diff["status"], "?");
+        assert_eq!(st_diff["modifiedContent"], "u1\nu2\n");
+
+        let (st, applied) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/stash/apply"),
+            Some(json!({"index": 0})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(applied["operation"], "stash-apply");
+
+        send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/discard"),
+            Some(json!({"paths": ["shared.txt", "extra.txt"]})),
+        )
+        .await;
+        let (st, branched) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/stash/branch"),
+            Some(json!({"index": 0, "name": "stash-br"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(branched["operation"], "stash-branch");
+        assert_eq!(branched["headBranch"], "stash-br");
+
+        send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/stash/push"),
+            Some(json!({"includeUntracked": true})),
+        )
+        .await;
+        let (st, dropped) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/stash/drop"),
+            Some(json!({"index": 0})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(dropped["operation"], "stash-drop");
+
+        send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/checkout"),
+            Some(json!({"ref": "main"})),
+        )
+        .await;
+
+        // 3. Tag create (annotated with slash + push), GET /tag?name=, tag/push, tag/delete (remote)
+        let (st, tag_created) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/tags"),
+            Some(json!({
+                "name": "release/v1.0",
+                "targetSha": &base_sha[..8],
+                "annotated": true,
+                "message": "Release 1.0",
+                "push": true,
+                "remote": "origin"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(tag_created["operation"], "tag-create");
+
+        let (st, dup_tag) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/tags"),
+            Some(json!({"name": "release/v1.0"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(dup_tag["code"], "workspace_git_tag_exists");
+
+        let (st, tag_detail) = send_json(
+            Method::GET,
+            format!("/api/room/{room_id}/workspace/git/tag?name=release%2Fv1.0"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(tag_detail["name"], "release/v1.0");
+        assert_eq!(tag_detail["fullName"], "refs/tags/release/v1.0");
+        assert_eq!(tag_detail["isAnnotated"], true);
+        assert_eq!(tag_detail["targetSha"], base_sha);
+        assert_eq!(tag_detail["message"], "Release 1.0");
+
+        let (st, tag_pushed) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/tag/push"),
+            Some(json!({"name": "release/v1.0", "remote": "origin"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(tag_pushed["operation"], "tag-push");
+
+        let (st, tag_deleted) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/tag/delete"),
+            Some(json!({"name": "release/v1.0", "deleteRemote": true, "remote": "origin"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(tag_deleted["operation"], "tag-delete");
+
+        // 4. Add a second commit so amend keeps common ancestor with stash-br, then push forceWithLease.
+        std::fs::write(repo.join("second.txt"), "second\n").unwrap();
+        run_git(&repo, &["add", "second.txt"]);
+        run_git(&repo, &["commit", "-m", "second commit"]);
+        run_git(&repo, &["push"]);
+
+        let (st, amended) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/commit"),
+            Some(json!({"message": "second amended", "amend": true})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let amended_sha = amended["headSha"].as_str().unwrap().to_string();
+
+        let (st, lease_pushed) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/push"),
+            Some(json!({"forceWithLease": true})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(lease_pushed["operation"], "push");
+
+        let (st, detached) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/checkout"),
+            Some(json!({"ref": &amended_sha[..8], "detach": true})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(detached["headBranch"].is_null());
+
+        send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/checkout"),
+            Some(json!({"ref": "main"})),
+        )
+        .await;
+
+        let (st, renamed) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/branch/rename"),
+            Some(json!({"oldName": "stash-br", "newName": "topic-renamed"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(renamed["operation"], "branch-rename");
+
+        let (st, bp) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/branch/push"),
+            Some(json!({"name": "topic-renamed", "remote": "origin", "setUpstream": true})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(bp["operation"], "branch-push");
+
+        let (st, drb) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/remote-branch/delete"),
+            Some(json!({"remote": "origin", "branch": "topic-renamed"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(drb["operation"], "remote-branch-delete");
+
+        // Create a commit on topic-renamed, merge by SHA, revert, then force-delete branch.
+        send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/checkout"),
+            Some(json!({"ref": "topic-renamed"})),
+        )
+        .await;
+        std::fs::write(repo.join("rev.txt"), "revert me\n").unwrap();
+        run_git(&repo, &["add", "rev.txt"]);
+        run_git(&repo, &["commit", "-m", "add rev"]);
+        let rev_sha = run_git(&repo, &["rev-parse", "HEAD"]);
+        send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/checkout"),
+            Some(json!({"ref": "main"})),
+        )
+        .await;
+        let (st, merged_sha) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/merge"),
+            Some(json!({"ref": &rev_sha})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(merged_sha["operation"], "merge");
+
+        let (st, reverted) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/revert"),
+            Some(json!({"sha": &rev_sha})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(reverted["operation"], "revert");
+
+        let (st, force_del) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/branch/delete"),
+            Some(json!({"name": "topic-renamed", "force": true})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(force_del["operation"], "branch-delete");
+
+        // Rebase conflict -> resolve -> continue -> reset hard.
+        let diverge_sha = run_git(&repo, &["rev-parse", "HEAD"]);
+        run_git(&repo, &["checkout", "-b", "rb-side", &diverge_sha]);
+        std::fs::write(repo.join("shared.txt"), "side\nline2\n").unwrap();
+        run_git(&repo, &["add", "shared.txt"]);
+        run_git(&repo, &["commit", "-m", "side shared"]);
+        run_git(&repo, &["checkout", "main"]);
+        std::fs::write(repo.join("shared.txt"), "main\nline2\n").unwrap();
+        run_git(&repo, &["add", "shared.txt"]);
+        run_git(&repo, &["commit", "-m", "main shared"]);
+        let main_tip = run_git(&repo, &["rev-parse", "HEAD"]);
+        run_git(&repo, &["checkout", "rb-side"]);
+
+        let (st, rb_conflict) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/rebase"),
+            Some(json!({"ref": "main"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(rb_conflict["code"], "workspace_git_conflict");
+
+        std::fs::write(repo.join("shared.txt"), "resolved\nline2\n").unwrap();
+        send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/stage"),
+            Some(json!({"paths": ["shared.txt"]})),
+        )
+        .await;
+        let (st, cont) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/continue"),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(cont["operation"], "continue");
+        assert!(cont["inProgressOp"].is_null());
+
+        let (st, reset_res) = send_json(
+            Method::POST,
+            format!("/api/room/{room_id}/workspace/git/reset"),
+            Some(json!({"sha": &main_tip, "mode": "hard"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(reset_res["operation"], "reset");
+        assert_eq!(reset_res["headSha"], main_tip);
+
+        // 5. Negative HTTP contracts: 422 / 404 / 409
+        for (method, uri, body, expected_status, expected_code) in [
+            (
+                Method::GET,
+                format!("/api/room/{room_id}/workspace/git/stashes/abc"),
+                None,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "validation_error",
+            ),
+            (
+                Method::GET,
+                format!("/api/room/{room_id}/workspace/git/stashes/1000"),
+                None,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "validation_error",
+            ),
+            (
+                Method::GET,
+                format!("/api/room/{room_id}/workspace/git/stashes/0"),
+                None,
+                StatusCode::NOT_FOUND,
+                "workspace_git_stash_not_found",
+            ),
+            (
+                Method::GET,
+                format!("/api/room/{room_id}/workspace/git/tag"),
+                None,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "validation_error",
+            ),
+            (
+                Method::GET,
+                format!("/api/room/{room_id}/workspace/git/tag?name=-bad"),
+                None,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "workspace_git_invalid_ref",
+            ),
+            (
+                Method::POST,
+                format!("/api/room/{room_id}/workspace/git/push"),
+                Some(json!({"force": true})),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "validation_error",
+            ),
+            (
+                Method::POST,
+                format!("/api/room/{room_id}/workspace/git/reset"),
+                Some(json!({"sha": &main_tip, "mode": "invalid"})),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "validation_error",
+            ),
+            (
+                Method::POST,
+                format!("/api/room/{room_id}/workspace/git/tags"),
+                Some(json!({"name": "no-msg", "annotated": true})),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "validation_error",
+            ),
+            (
+                Method::POST,
+                format!("/api/room/{room_id}/workspace/git/continue"),
+                Some(json!({})),
+                StatusCode::CONFLICT,
+                "workspace_git_no_op_in_progress",
+            ),
+        ] {
+            let (st, err) = send_json(method, uri.clone(), body).await;
             assert_eq!(st, expected_status, "uri={uri}");
             assert_eq!(err["code"], expected_code, "uri={uri}");
         }

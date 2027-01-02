@@ -3,12 +3,15 @@ import { describe, expect, it } from "vitest";
 import {
   GIT_GRAPH_DEFAULT_GEOMETRY,
   GIT_GRAPH_PALETTE_SIZE,
+  GIT_GRAPH_STASH_PREFIX,
   GIT_GRAPH_UNCOMMITTED_SHA,
   appendGitGraphLayout,
   buildGitGraphIncomingPath,
   buildGitGraphOutgoingPath,
   buildGitGraphPassThroughPath,
+  buildStashGraphRowLayout,
   buildUncommittedGraphRowLayout,
+  collectIncomingRailsForRow,
   computeGitGraphLayout,
   createGitGraphLayoutState,
   gitGraphLaneCenterX,
@@ -360,5 +363,105 @@ describe("gitGraphLayout", () => {
     expect(sanitized.colorIndex).toBe(GIT_GRAPH_PALETTE_SIZE - 1);
     expect(sanitized.laneCount).toBe(1);
     expect(sanitized.maxLanes).toBe(1);
+  });
+
+  it("builds stash virtual rows preserving pass-through rails and curving dashed edges into parent lanes", () => {
+    const graph = computeGitGraphLayout([
+      { sha: "m1", parents: ["a2", "b1"], isHead: true },
+      { sha: "a2", parents: ["a1"] },
+      { sha: "b1", parents: ["a1"] },
+      { sha: "a1", parents: [] },
+    ]);
+    const [m1, a2, b1] = graph.rows;
+    expect(m1!.isStash).toBeUndefined();
+    expect(a2!.isStash).toBeUndefined();
+
+    // Case 1: Stash placed directly above a top commit (no passing rails occupy parentLane)
+    const topStash = buildStashGraphRowLayout(m1!.lane, m1!.colorIndex, graph.maxLanes, {
+      sha: `${GIT_GRAPH_STASH_PREFIX}0`,
+      parentSha: m1!.sha,
+      passThroughRails: collectIncomingRailsForRow(m1!),
+    });
+    expect(topStash).toEqual({
+      sha: "__stash__0",
+      rowIndex: -1,
+      lane: 0,
+      colorIndex: m1!.colorIndex,
+      isHead: false,
+      isMerge: false,
+      isRoot: false,
+      isStash: true,
+      laneCount: 1,
+      maxLanes: 2,
+      passThroughRails: [],
+      incomingCurves: [],
+      outgoingEdges: [
+        {
+          parentSha: "m1",
+          parentIndex: 0,
+          fromLane: 0,
+          toLane: 0,
+          colorIndex: m1!.colorIndex,
+          kind: "first-parent",
+          dashed: true,
+        },
+      ],
+    });
+
+    // Case 2: Stash placed directly above b1 where lane 0 passes through and lane 1 enters b1
+    const incomingToB1 = collectIncomingRailsForRow(b1!);
+    expect(incomingToB1).toEqual([
+      { lane: 0, colorIndex: m1!.colorIndex },
+      { lane: 1, colorIndex: b1!.colorIndex },
+    ]);
+    const midStash = buildStashGraphRowLayout(b1!.lane, b1!.colorIndex, graph.maxLanes, {
+      sha: `${GIT_GRAPH_STASH_PREFIX}1`,
+      parentSha: b1!.sha,
+      passThroughRails: incomingToB1,
+    });
+    // Both lane 0 and lane 1 are occupied by incoming rails to b1, so stash takes lane 2 and curves to lane 1
+    expect(midStash.isStash).toBe(true);
+    expect(midStash.lane).toBe(2);
+    expect(midStash.laneCount).toBe(3);
+    expect(midStash.maxLanes).toBe(3);
+    expect(midStash.passThroughRails).toEqual(incomingToB1);
+    expect(midStash.outgoingEdges).toEqual([
+      {
+        parentSha: "b1",
+        parentIndex: 0,
+        fromLane: 2,
+        toLane: 1,
+        colorIndex: b1!.colorIndex,
+        kind: "first-parent",
+        dashed: true,
+      },
+    ]);
+    expect(buildGitGraphOutgoingPath(midStash.outgoingEdges[0]!)).toBe(
+      "M 44 14 C 44 21, 28 21, 28 28",
+    );
+
+    // Case 3: Passing rail only on lane 0 while parent sits on lane 1 -> stash takes parentLane=1 without breaking lane 0
+    const sideStash = buildStashGraphRowLayout(1, 3, 2, {
+      parentSha: "b1",
+      passThroughRails: [{ lane: 0, colorIndex: 0 }],
+    });
+    expect(sideStash.lane).toBe(1);
+    expect(sideStash.passThroughRails).toEqual([{ lane: 0, colorIndex: 0 }]);
+    expect(sideStash.outgoingEdges[0]).toMatchObject({
+      fromLane: 1,
+      toLane: 1,
+      dashed: true,
+    });
+    assertRowSeamContinuity([
+      {
+        ...sideStash,
+        incomingCurves: [],
+      },
+      {
+        ...b1!,
+        passThroughRails: [{ lane: 0, colorIndex: 0 }],
+        incomingCurves: [{ fromLane: 1, toLane: 1, colorIndex: 3 }],
+      },
+    ]);
   });
 });

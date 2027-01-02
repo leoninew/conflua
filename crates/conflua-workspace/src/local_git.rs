@@ -765,6 +765,18 @@ impl LocalWorkspaceGitReader {
         stdin_bytes: Option<&[u8]>,
         optional_locks: bool,
     ) -> Result<GitOutput, WorkspaceFilesError> {
+        self.run_git_with_env(root_path, args, timeout, stdin_bytes, optional_locks, &[])
+    }
+
+    pub(crate) fn run_git_with_env(
+        &self,
+        root_path: &str,
+        args: &[&str],
+        timeout: Duration,
+        stdin_bytes: Option<&[u8]>,
+        optional_locks: bool,
+        extra_envs: &[(&str, &str)],
+    ) -> Result<GitOutput, WorkspaceFilesError> {
         let mut cmd = Command::new("git");
         cmd.arg("-C")
             .arg(root_path)
@@ -779,6 +791,9 @@ impl LocalWorkspaceGitReader {
             .stderr(Stdio::piped());
         if optional_locks {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        for (key, value) in extra_envs {
+            cmd.env(key, value);
         }
 
         #[cfg(windows)]

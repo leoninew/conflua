@@ -28,6 +28,23 @@
         <button
           v-if="inProgressOp !== null"
           type="button"
+          class="ws-gg-conflict-btn is-primary"
+          :disabled="busy || conflictedFiles.length > 0"
+          :title="
+            conflictedFiles.length > 0
+              ? t('workspace.gitGraph.conflictContinueDisabledHint')
+              : t('workspace.gitGraph.conflictContinue')
+          "
+          data-testid="ws-gg-conflict-continue"
+          @click="emit('continue')"
+        >
+          <Play :size="12" aria-hidden="true" />
+          <span>{{ t("workspace.gitGraph.conflictContinue") }}</span>
+        </button>
+
+        <button
+          v-if="inProgressOp !== null"
+          type="button"
           class="ws-gg-conflict-btn is-destructive"
           :disabled="busy"
           data-testid="ws-gg-conflict-abort"
@@ -51,7 +68,13 @@
       </div>
     </div>
 
-    <p class="ws-gg-conflict-hint">{{ t("workspace.gitGraph.conflictBannerHint") }}</p>
+    <p class="ws-gg-conflict-hint">
+      {{
+        inProgressOp !== null && conflictedFiles.length === 0
+          ? t("workspace.gitGraph.conflictContinueReadyHint")
+          : t("workspace.gitGraph.conflictBannerHint")
+      }}
+    </p>
 
     <ul
       v-if="conflictedFiles.length > 0"
@@ -75,7 +98,7 @@
 </template>
 
 <script setup lang="ts">
-  import { AlertTriangle, ExternalLink, FileDiff, RotateCcw } from "@lucide/vue";
+  import { AlertTriangle, ExternalLink, FileDiff, Play, RotateCcw } from "@lucide/vue";
   import { computed } from "vue";
 
   import type { WorkspaceGitInProgressOp } from "@/services/workspaceFilesApi";
@@ -97,6 +120,7 @@
   );
 
   const emit = defineEmits<{
+    continue: [];
     abort: [];
     "open-external": [];
     "open-file": [path: string];
@@ -206,6 +230,16 @@
   .ws-gg-conflict-file-btn:focus-visible {
     outline: 2px solid hsl(var(--primary));
     outline-offset: -1px;
+  }
+
+  .ws-gg-conflict-btn.is-primary {
+    border-color: hsl(var(--primary-button));
+    background: hsl(var(--primary-button));
+    color: hsl(var(--primary-foreground));
+  }
+
+  .ws-gg-conflict-btn.is-primary:hover:not(:disabled) {
+    opacity: 0.92;
   }
 
   .ws-gg-conflict-btn.is-destructive {

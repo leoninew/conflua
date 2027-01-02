@@ -430,3 +430,118 @@ pub struct WorkspaceGitWriteResult {
     pub in_progress_op: Option<WorkspaceGitInProgressOp>,
     pub conflicted_files: Vec<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceGitResetMode {
+    Soft,
+    Mixed,
+    Hard,
+}
+
+impl WorkspaceGitResetMode {
+    pub fn git_flag(self) -> &'static str {
+        match self {
+            Self::Soft => "--soft",
+            Self::Mixed => "--mixed",
+            Self::Hard => "--hard",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Soft => "soft",
+            Self::Mixed => "mixed",
+            Self::Hard => "hard",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitRemoteItem {
+    pub name: String,
+    pub fetch_url: String,
+    pub push_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitRemotesResponse {
+    pub root_id: String,
+    pub remotes: Vec<WorkspaceGitRemoteItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitStashItem {
+    pub index: usize,
+    pub selector: String,
+    pub sha: String,
+    pub short_sha: String,
+    pub parent_sha: String,
+    pub branch_name: Option<String>,
+    pub created_at: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitStashesResponse {
+    pub root_id: String,
+    pub stashes: Vec<WorkspaceGitStashItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitStashDetailResponse {
+    pub root_id: String,
+    pub index: usize,
+    pub selector: String,
+    pub sha: String,
+    pub short_sha: String,
+    pub parent_sha: String,
+    pub branch_name: Option<String>,
+    pub created_at: String,
+    pub message: String,
+    pub files: Vec<WorkspaceGitCommitFileChange>,
+    pub total_files: usize,
+    pub truncated: bool,
+    pub stats: WorkspaceGitCommitStats,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitStashDiffResponse {
+    pub root_id: String,
+    pub index: usize,
+    pub selector: String,
+    pub sha: String,
+    pub parent_sha: String,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: WorkspaceGitFileStatus,
+    pub language_hint: String,
+    pub original_exists: bool,
+    pub modified_exists: bool,
+    pub original_content: String,
+    pub modified_content: String,
+    pub is_binary: bool,
+    pub truncated: bool,
+    pub unified_diff: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitTagDetailResponse {
+    pub root_id: String,
+    pub name: String,
+    pub full_name: String,
+    pub is_annotated: bool,
+    pub target_sha: String,
+    pub target_short_sha: String,
+    pub tagger_name: Option<String>,
+    pub tagger_email: Option<String>,
+    pub tagged_at: Option<String>,
+    pub message: String,
+}
