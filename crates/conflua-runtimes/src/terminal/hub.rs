@@ -779,6 +779,7 @@ impl TerminalHub {
             runtime: RuntimeKind::Codex,
             model: None,
             turn_id: Some(turn_id.clone()),
+            direct_turn_id: None,
             started_at: None,
         });
         let mut started_at: Option<DateTime<Utc>> = None;

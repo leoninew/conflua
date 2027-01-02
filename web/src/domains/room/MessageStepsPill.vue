@@ -1,6 +1,11 @@
 <template>
-  <div v-if="steps.length > 0" class="message-steps-pill" data-testid="message-steps-pill">
-    <div class="message-steps-header">
+  <div
+    v-if="steps.length > 0"
+    class="message-steps-pill"
+    :class="streaming ? 'is-streaming' : 'is-footer'"
+    data-testid="message-steps-pill"
+  >
+    <div v-if="streaming" class="message-steps-header">
       <button
         type="button"
         class="message-steps-toggle"
@@ -9,12 +14,28 @@
         :aria-label="t(expanded ? 'direct.stepsCollapse' : 'direct.stepsExpand')"
         @click.stop="expanded = !expanded"
       >
-        <AppSpinner
-          v-if="streaming && summaryStep.status === 'running'"
-          class="message-steps-spinner"
-        />
+        <AppSpinner v-if="summaryStep.status === 'running'" class="message-steps-spinner" />
         <AppIcon v-else :name="stepIconName(summaryStep.kind)" class="message-steps-toggle-icon" />
         <span class="message-steps-summary">{{ stepsHeaderLabel }}</span>
+        <span class="message-steps-count">
+          {{ t("direct.stepsSummary", { count: steps.length }) }}
+        </span>
+        <span v-if="formattedTotalDuration" class="message-steps-duration">
+          · {{ formattedTotalDuration }}
+        </span>
+        <AppIcon :name="expanded ? 'chevron-down' : 'chevron'" class="message-steps-chevron" />
+      </button>
+    </div>
+
+    <div v-else class="message-footer-bar">
+      <button
+        type="button"
+        class="message-steps-toggle is-compact"
+        data-testid="direct-steps-toggle"
+        :aria-expanded="expanded"
+        :aria-label="t(expanded ? 'direct.stepsCollapse' : 'direct.stepsExpand')"
+        @click.stop="expanded = !expanded"
+      >
         <span class="message-steps-count">
           {{ t("direct.stepsSummary", { count: steps.length }) }}
         </span>
@@ -32,9 +53,10 @@
       >
         {{ t("direct.openActivity") }}
       </button>
+      <slot name="footer-end" />
     </div>
 
-    <ul v-if="expanded" class="message-steps-list" data-testid="direct-steps-list">
+    <ul v-if="expanded" class="message-steps-list" data-testid="direct-steps-list" @click.stop>
       <li
         v-for="step in steps"
         :key="step.itemId"
@@ -43,7 +65,12 @@
       >
         <div class="message-step-row">
           <AppIcon :name="stepIconName(step.kind)" class="message-step-icon" />
-          <span class="message-step-kind">{{ t(`direct.stepKinds.${step.kind}`) }}</span>
+          <span
+            v-if="stepLabel(step) !== t(`direct.stepKinds.${step.kind}`)"
+            class="message-step-kind"
+          >
+            {{ t(`direct.stepKinds.${step.kind}`) }}
+          </span>
           <span class="message-step-title">{{ stepLabel(step) }}</span>
           <span
             v-if="step.durationMs !== undefined && step.durationMs !== null"
@@ -62,6 +89,13 @@
           </span>
         </div>
         <p v-if="step.error" class="message-step-error">{{ step.error }}</p>
+        <div
+          v-else-if="step.detail && step.kind === 'reasoning'"
+          class="message-step-reasoning"
+          data-step-kind="reasoning"
+        >
+          {{ step.detail }}
+        </div>
         <pre v-else-if="step.detail" class="message-step-detail">{{ step.detail }}</pre>
         <ul v-if="step.planEntries?.length" class="message-step-plan">
           <li v-for="(entry, index) in step.planEntries" :key="index">
@@ -114,6 +148,12 @@
         return rendered.summaryText;
       }
     }
+    if (step.kind === "reasoning" && (!step.title || step.title === "思考")) {
+      return t("direct.stepKinds.reasoning");
+    }
+    if (step.kind === "plan" && (!step.title || step.title === "执行计划")) {
+      return t("direct.stepKinds.plan");
+    }
     return step.title || t(`direct.stepKinds.${step.kind}`);
   }
 
@@ -152,12 +192,16 @@
 </script>
 
 <style scoped>
-  .message-steps-pill {
+  .message-steps-pill.is-streaming {
     margin: 6px 0 8px;
     border: 1px solid hsl(var(--border));
     border-radius: var(--radius-sm);
     background: hsl(var(--muted) / 0.35);
     overflow: hidden;
+  }
+  .message-steps-pill.is-footer {
+    display: flex;
+    flex-direction: column;
   }
   .message-steps-header {
     display: flex;
@@ -180,9 +224,31 @@
     line-height: var(--line-height-caption);
     text-align: left;
     cursor: pointer;
+    transition:
+      color 120ms,
+      background-color 120ms,
+      border-color 120ms;
+  }
+  .message-steps-toggle.is-compact {
+    flex: none;
+    gap: 4px;
+    padding: 2px 8px;
+    border: 1px solid transparent;
+    border-radius: 999px;
   }
   .message-steps-toggle:hover {
     color: hsl(var(--foreground));
+  }
+  .message-steps-toggle.is-compact:hover,
+  .message-steps-toggle.is-compact[aria-expanded="true"] {
+    border-color: hsl(var(--border));
+    background: hsl(var(--muted) / 0.5);
+    color: hsl(var(--foreground));
+  }
+  .message-steps-toggle:focus-visible,
+  .message-steps-activity-link:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
   }
   .message-steps-spinner,
   .message-steps-toggle-icon,
@@ -201,20 +267,26 @@
   .message-steps-count,
   .message-steps-duration {
     flex: none;
-    opacity: 0.78;
+    opacity: 0.82;
     white-space: nowrap;
   }
   .message-steps-activity-link {
+    display: inline-flex;
+    align-items: center;
     flex: none;
+    padding: 2px 6px;
     border: 0;
+    border-radius: var(--radius-sm);
     background: transparent;
     color: hsl(var(--primary));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
     cursor: pointer;
     white-space: nowrap;
+    transition: background-color 120ms;
   }
   .message-steps-activity-link:hover {
+    background: hsl(var(--primary) / 0.08);
     text-decoration: underline;
   }
   .message-steps-list {
@@ -222,8 +294,17 @@
     gap: 6px;
     margin: 0;
     padding: 6px 10px 8px;
-    border-top: 1px solid hsl(var(--border));
     list-style: none;
+  }
+  .message-steps-pill.is-streaming .message-steps-list {
+    border-top: 1px solid hsl(var(--border));
+  }
+  .message-steps-pill.is-footer .message-steps-list {
+    margin-top: 6px;
+    padding: 8px 10px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-sm);
+    background: hsl(var(--muted) / 0.32);
   }
   .message-step-item {
     display: grid;
@@ -266,6 +347,21 @@
   .message-step-status[data-tone="danger"] {
     color: hsl(var(--destructive));
   }
+  .message-step-reasoning {
+    margin: 2px 0 0;
+    padding: 6px 10px;
+    border-left: 2px solid hsl(var(--border));
+    border-radius: 0 4px 4px 0;
+    background: hsl(var(--background) / 0.5);
+    color: hsl(var(--muted-foreground));
+    font-family: inherit;
+    font-size: var(--font-size-caption);
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 180px;
+    overflow-y: auto;
+  }
   .message-step-detail {
     margin: 0;
     padding: 4px 6px;
@@ -285,5 +381,11 @@
     margin: 0;
     padding-left: 16px;
     color: hsl(var(--muted-foreground));
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .message-steps-toggle,
+    .message-steps-activity-link {
+      transition: none;
+    }
   }
 </style>

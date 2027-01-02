@@ -133,6 +133,9 @@ pub struct DirectTurnStart {
     /// Optional explicit turn ID filter. Leave `None` when the runtime assigns its own turn ID
     /// (e.g. Claude's `claude-turn-N` or Codex's server-generated turn ID) and rely on `after_seq`.
     pub turn_id: Option<String>,
+    /// Optional globally unique external turn ID (e.g. TSID) used for wire events,
+    /// snapshots, `directMeta.turnId`, and persistence while keeping `turn_id` for runtime filtering.
+    pub direct_turn_id: Option<String>,
     pub started_at: Option<String>,
 }
 
@@ -194,6 +197,7 @@ pub struct DirectTurnAggregator {
     session_id: String,
     runtime: RuntimeKind,
     model: Option<String>,
+    public_turn_id: Option<String>,
     bound_turn_id: Option<String>,
     started_at: String,
     emitted_started: bool,
@@ -209,11 +213,16 @@ pub struct DirectTurnAggregator {
 
 impl DirectTurnAggregator {
     pub fn new(start: DirectTurnStart) -> Self {
+        let public_turn_id = start
+            .direct_turn_id
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
         Self {
             channel_id: start.channel_id,
             session_id: start.session_id,
             runtime: start.runtime,
             model: start.model,
+            public_turn_id,
             bound_turn_id: start.turn_id,
             started_at: start.started_at.unwrap_or_else(utc_now_iso),
             emitted_started: false,
@@ -260,7 +269,10 @@ impl DirectTurnAggregator {
     }
 
     fn effective_turn_id(&self) -> String {
-        self.bound_turn_id.clone().unwrap_or_default()
+        self.public_turn_id
+            .clone()
+            .or_else(|| self.bound_turn_id.clone())
+            .unwrap_or_default()
     }
 
     fn ordered_steps(&self) -> Vec<DirectStepSummary> {
@@ -682,7 +694,7 @@ impl DirectTurnAggregator {
                 if !self.matches_or_binds_turn(turn_id, &mut out.events) {
                     return out;
                 }
-                let plan_item_id = format!("{turn_id}-plan");
+                let plan_item_id = format!("{}-plan", self.effective_turn_id());
                 let all_done = !entries.is_empty()
                     && entries
                         .iter()
@@ -1174,6 +1186,7 @@ mod tests {
             runtime,
             model: Some("test-model".into()),
             turn_id: None,
+            direct_turn_id: None,
             started_at: Some("2027-01-02T01:00:00.000Z".into()),
         }
     }
@@ -1612,5 +1625,111 @@ mod tests {
         assert_eq!(new_done.turn_id, "new-turn");
         assert_eq!(new_done.content, "fresh reply");
         assert_eq!(new_done.status, DirectTurnStatus::Completed);
+    }
+
+    #[test]
+    fn aggregator_uses_unique_direct_turn_id_while_filtering_runtime_turn_ids() {
+        let mut start = make_start("ch-uniq", "s-acp", RuntimeKind::Antigravity);
+        start.direct_turn_id = Some(" 01DIRECT_UNIQUE ".into());
+        let mut agg = DirectTurnAggregator::new(start);
+
+        // Initial snapshot immediately carries the globally unique external turn ID.
+        assert_eq!(agg.snapshot().turn_id, "01DIRECT_UNIQUE");
+
+        let started = agg.apply_event(&TerminalActivityEvent::TurnStarted {
+            seq: 1,
+            ts: String::new(),
+            turn_id: "acp-turn-1".into(),
+            prompt: Some("check".into()),
+            has_images: None,
+        });
+        assert!(matches!(
+            started.events.first(),
+            Some(DirectStreamEvent::Started { snapshot }) if snapshot.turn_id == "01DIRECT_UNIQUE"
+        ));
+
+        let reasoning = agg.apply_event(&TerminalActivityEvent::ReasoningDelta {
+            seq: 2,
+            ts: String::new(),
+            turn_id: "acp-turn-1".into(),
+            item_id: "r1".into(),
+            delta: "analyzing".into(),
+        });
+        assert!(matches!(
+            reasoning.events.first(),
+            Some(DirectStreamEvent::Step { turn_id, .. }) if turn_id == "01DIRECT_UNIQUE"
+        ));
+
+        let step = agg.apply_event(&TerminalActivityEvent::StepStarted {
+            seq: 3,
+            ts: String::new(),
+            turn_id: "acp-turn-1".into(),
+            item_id: "t1".into(),
+            kind: TerminalStepKind::Command,
+            title: "cargo test".into(),
+            server: None,
+            tool: None,
+            input: None,
+            conflua_summary: None,
+        });
+        assert!(matches!(
+            step.events.first(),
+            Some(DirectStreamEvent::Step { turn_id, .. }) if turn_id == "01DIRECT_UNIQUE"
+        ));
+
+        // Events from an unrelated runtime turn ID must still be filtered out.
+        let ignored = agg.apply_event(&TerminalActivityEvent::AssistantDelta {
+            seq: 4,
+            ts: String::new(),
+            turn_id: "acp-turn-2".into(),
+            item_id: "m-other".into(),
+            delta: "wrong turn".into(),
+        });
+        assert!(ignored.events.is_empty());
+
+        let plan = agg.apply_event(&TerminalActivityEvent::PlanUpdated {
+            seq: 5,
+            ts: String::new(),
+            turn_id: "acp-turn-1".into(),
+            entries: vec![TerminalPlanEntry {
+                text: "verify".into(),
+                status: TerminalPlanStatus::InProgress,
+            }],
+        });
+        assert!(matches!(
+            plan.events.first(),
+            Some(DirectStreamEvent::Step { turn_id, step, .. })
+                if turn_id == "01DIRECT_UNIQUE" && step.item_id == "01DIRECT_UNIQUE-plan"
+        ));
+
+        let delta = agg.apply_event(&TerminalActivityEvent::AssistantDelta {
+            seq: 6,
+            ts: String::new(),
+            turn_id: "acp-turn-1".into(),
+            item_id: "m1".into(),
+            delta: "All clear".into(),
+        });
+        assert!(matches!(
+            delta.events.first(),
+            Some(DirectStreamEvent::Delta { turn_id, content, .. })
+                if turn_id == "01DIRECT_UNIQUE" && content == "All clear"
+        ));
+
+        let finished = agg.apply_event(&TerminalActivityEvent::TurnFinished {
+            seq: 7,
+            ts: String::new(),
+            turn_id: "acp-turn-1".into(),
+            status: TerminalTurnStatus::Completed,
+            error: None,
+            duration_ms: Some(123),
+        });
+        let completion = finished.completion.expect("expected completion");
+        assert_eq!(completion.turn_id, "01DIRECT_UNIQUE");
+        assert_eq!(completion.content, "All clear");
+        assert_eq!(completion.steps.len(), 3);
+        assert!(matches!(
+            finished.events.first(),
+            Some(DirectStreamEvent::Finished { completion }) if completion.turn_id == "01DIRECT_UNIQUE"
+        ));
     }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRenderer, createSSRApp, h, nextTick, ssrContextKey, type Component } from "vue";
+import { createRenderer, createSSRApp, h, nextTick, ref, ssrContextKey, type Component } from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import DirectStreamingRow from "@/domains/direct/DirectStreamingRow.vue";
@@ -39,8 +39,30 @@ const activeTurn: DirectActiveTurnSnapshot = {
   startedAt: "2027-01-02T00:00:00.000Z",
 };
 
+const thinkingOnlyTurn: DirectActiveTurnSnapshot = {
+  ...activeTurn,
+  turnId: "turn-thinking",
+  content: "",
+  steps: [
+    {
+      itemId: "reason-1",
+      kind: "reasoning",
+      title: "思考",
+      status: "running",
+      detail: "Analyzing message footer alignment before drafting reply.",
+    },
+  ],
+};
+
+const awaitingFirstTokenTurn: DirectActiveTurnSnapshot = {
+  ...activeTurn,
+  turnId: "turn-awaiting",
+  content: "",
+  steps: [],
+};
+
 describe("DirectStreamingRow", () => {
-  it("renders left-aligned streaming markdown card with merged status/stop control and unified collapsible steps pill", async () => {
+  it("renders left-aligned streaming markdown card with merged status/stop control and collapsed steps pill once content arrives", async () => {
     const app = createSSRApp({
       render: () =>
         h(DirectStreamingRow, {
@@ -56,6 +78,7 @@ describe("DirectStreamingRow", () => {
     expect(html).toContain("claude-sonnet-4-6");
     expect(html).toContain("<strong>task</strong>");
     expect(html).not.toContain("direct-streaming-status");
+    expect(html).not.toContain('data-testid="direct-streaming-thinking"');
     expect(html).toMatch(/<span class="sr-only" role="status"[^>]*>生成中…<\/span>/);
     expect(html).toContain('data-testid="direct-stop-button"');
     expect(html).toContain('aria-label="生成中… · 停止生成"');
@@ -98,7 +121,39 @@ describe("DirectStreamingRow", () => {
     expect(stoppingButtonHtml).toContain("正在停止…");
   });
 
-  it("toggles step list expansion cleanly and renders failed/cancelled outcome banner with retry/dismiss", async () => {
+  it("renders thinking placeholder before first token and auto-expands live thinking steps while content is empty", async () => {
+    const waitingZhApp = createSSRApp({
+      render: () => h(DirectStreamingRow, { activeTurn: awaitingFirstTokenTurn }),
+    });
+    waitingZhApp.use(createAppI18n("zh-CN"));
+    const waitingZhHtml = await renderToString(waitingZhApp);
+    expect(waitingZhHtml).toContain('data-testid="direct-streaming-thinking"');
+    expect(waitingZhHtml).toContain("正在思考…");
+    expect(waitingZhHtml).not.toContain('data-testid="direct-steps-toggle"');
+
+    const waitingEnApp = createSSRApp({
+      render: () => h(DirectStreamingRow, { activeTurn: awaitingFirstTokenTurn }),
+    });
+    waitingEnApp.use(createAppI18n("en"));
+    const waitingEnHtml = await renderToString(waitingEnApp);
+    expect(waitingEnHtml).toContain('data-testid="direct-streaming-thinking"');
+    expect(waitingEnHtml).toContain("Thinking…");
+
+    const thinkingApp = createSSRApp({
+      render: () => h(DirectStreamingRow, { activeTurn: thinkingOnlyTurn }),
+    });
+    thinkingApp.use(createAppI18n("zh-CN"));
+    const thinkingHtml = await renderToString(thinkingApp);
+    expect(thinkingHtml).not.toContain('data-testid="direct-streaming-thinking"');
+    expect(thinkingHtml).toContain('data-testid="direct-steps-toggle"');
+    expect(thinkingHtml).toContain('aria-expanded="true"');
+    expect(thinkingHtml).toContain('data-testid="direct-steps-list"');
+    expect(thinkingHtml).toContain('data-step-kind="reasoning"');
+    expect(thinkingHtml).toContain("Analyzing message footer alignment before drafting reply.");
+    expect(thinkingHtml).not.toContain('data-testid="message-steps-open-activity"');
+  });
+
+  it("auto-expands on steps, collapses when content streams, respects manual toggle, and renders outcome banner", async () => {
     interface MockNode {
       tag: string;
       parent: MockNode | null;
@@ -120,19 +175,23 @@ describe("DirectStreamingRow", () => {
       nextSibling: () => null,
     });
 
-    let exposed: InstanceType<typeof DirectStreamingRow> | null = null;
+    type ExposedRow = InstanceType<typeof DirectStreamingRow> & {
+      $: { setupState: { handleStepsExpandedUpdate: (next: boolean) => void } };
+    };
+    let exposed: ExposedRow | null = null;
     const RowMount = {
       ...DirectStreamingRow,
       ssrRender: undefined,
       render: () => null,
     } as unknown as Component;
 
+    const currentTurn = ref<DirectActiveTurnSnapshot>(awaitingFirstTokenTurn);
     const app = renderer.createApp({
       render: () =>
         h(RowMount, {
-          activeTurn,
+          activeTurn: currentTurn.value,
           ref: (instance: unknown) => {
-            exposed = instance as InstanceType<typeof DirectStreamingRow> | null;
+            exposed = instance as ExposedRow | null;
           },
         }),
     });
@@ -141,7 +200,36 @@ describe("DirectStreamingRow", () => {
     app.mount({ tag: "root", parent: null, children: [] });
 
     expect(exposed!.stepsExpanded).toBe(false);
-    exposed!.stepsExpanded = true;
+
+    // Steps arrive before prose -> auto-expands
+    currentTurn.value = {
+      ...awaitingFirstTokenTurn,
+      steps: thinkingOnlyTurn.steps,
+    };
+    await nextTick();
+    expect(exposed!.stepsExpanded).toBe(true);
+
+    // Prose starts streaming -> auto-collapses
+    currentTurn.value = {
+      ...currentTurn.value,
+      content: "Here is the final answer.",
+    };
+    await nextTick();
+    expect(exposed!.stepsExpanded).toBe(false);
+
+    // Manual toggle locks user preference across subsequent updates within the same turn
+    exposed!.$.setupState.handleStepsExpandedUpdate(true);
+    await nextTick();
+    expect(exposed!.stepsExpanded).toBe(true);
+    currentTurn.value = {
+      ...currentTurn.value,
+      content: "Here is the final answer with more text.",
+    };
+    await nextTick();
+    expect(exposed!.stepsExpanded).toBe(true);
+
+    // Switching to a new turn resets manual lock and auto-expands when steps exist without content
+    currentTurn.value = thinkingOnlyTurn;
     await nextTick();
     expect(exposed!.stepsExpanded).toBe(true);
     app.unmount();

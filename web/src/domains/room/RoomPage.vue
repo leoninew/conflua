@@ -405,7 +405,6 @@
               :channels="orderedActiveChannels"
               :channel-key="timelineChannelKey"
               :readonly="isArchivedChannel"
-              :has-after-messages="busyChannelAgents.length > 0"
               :messages="timelineMessages"
               :has-more="
                 search.timelineFilterActive.value
@@ -479,15 +478,7 @@
               @close-member-session="closeMemberSession"
               @delete-member="mutations.openDelete({ kind: 'member', node: $event })"
               @select-channel="selectDetailChannel"
-            >
-              <template #after-messages>
-                <ChannelBusyActivityBar
-                  :members="busyChannelAgents"
-                  :sessions="snapshot?.sessions ?? []"
-                  @open-activity="openMemberActivity"
-                />
-              </template>
-            </MessageTimeline>
+            />
             <RoomComposer
               v-if="!isArchivedChannel"
               ref="composer"
@@ -763,7 +754,6 @@
   import MessageDetails from "@/domains/room/MessageDetails.vue";
   import MessageQueue from "@/domains/room/MessageQueue.vue";
   import DirectChatStage from "@/domains/direct/DirectChatStage.vue";
-  import ChannelBusyActivityBar from "@/domains/room/ChannelBusyActivityBar.vue";
   import MessageTimeline from "@/domains/room/MessageTimeline.vue";
   import { createComposerRouting } from "@/domains/room/composerRecipients";
   import type { WorkspaceImageContext } from "@/domains/room/messageMarkdown";
@@ -1033,11 +1023,6 @@
   } = useRoomResourceOrder(
     () => snapshot.value,
     () => currentChannelId.value,
-  );
-  const busyChannelAgents = computed(() =>
-    orderedMembers.value.filter(
-      (member) => member.kind === "agent" && !member.deletedAt && member.presence === "busy",
-    ),
   );
   const activeMembers = computed(
     () => snapshot.value?.members.filter((member) => !member.deletedAt) ?? [],

@@ -497,6 +497,12 @@ async fn direct_chat_lazy_create_stream_replay_persist_switch_interrupt_and_anti
     assert_eq!(send1["state"]["runtime"], "codex");
     assert_eq!(send1["state"]["model"], "gpt-5.4");
     assert!(send1["activeTurn"].is_object());
+    let turn1_id = send1["activeTurn"]["turnId"]
+        .as_str()
+        .expect("activeTurn.turnId should be populated immediately")
+        .to_string();
+    assert!(!turn1_id.is_empty());
+    assert_ne!(turn1_id, "turn-1");
 
     {
         let g = mock_rt.state.lock().unwrap();
@@ -649,7 +655,11 @@ async fn direct_chat_lazy_create_stream_replay_persist_switch_interrupt_and_anti
     assert_eq!(saved_reply.content, "Hello World!");
     assert_eq!(
         saved_reply.direct_meta.as_ref().unwrap().turn_id.as_deref(),
-        Some("turn-1")
+        Some(turn1_id.as_str())
+    );
+    assert_eq!(
+        saved_reply.publication_id.as_deref(),
+        Some(format!("direct-turn-{turn1_id}").as_str())
     );
     assert_eq!(
         saved_reply
@@ -1634,4 +1644,217 @@ async fn project_channel_agent_publish_snapshots_latest_turn_steps_without_self_
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(loaded["directMeta"]["steps"][0]["itemId"], "cmd-1");
+}
+
+#[tokio::test]
+async fn direct_chat_survives_restart_when_runtime_reuses_acp_turn_1() {
+    use conflua_http::direct_stream::{DirectStreamCoordinator, DirectTurnPersistContext};
+    use conflua_runtimes::traits::RuntimeKind;
+
+    let (_dir, storage, _state, _app, _mock_rt, direct_room, direct_ch, _proj_room, _proj_ch) =
+        setup_direct_app().await;
+    let dch = direct_ch.id.clone();
+
+    storage
+        .insert_member(
+            &direct_room.id,
+            &dch,
+            &Member {
+                id: "m_direct_acp".into(),
+                kind: MemberKind::Agent,
+                session_id: None,
+                group_id: None,
+                name: "Antigravity".into(),
+                initials: "AG".into(),
+                presence: Presence::Available,
+                activity: String::new(),
+                activity_source: "antigravity".into(),
+                observed_at: None,
+                deleted_at: None,
+                hosting_mode: conflua_domain::models::HostingMode::Managed,
+                last_external_seen_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let run_once = |coordinator: DirectStreamCoordinator,
+                    hub: TerminalHub,
+                    reply_text: &'static str,
+                    step_title: &'static str| {
+        let storage = storage.clone();
+        let room_id = direct_room.id.clone();
+        let channel_id = dch.clone();
+        async move {
+            let mut rx = coordinator.subscribe();
+            let snap = coordinator
+                .start_turn(
+                    &hub,
+                    "sess-acp-restart".into(),
+                    RuntimeKind::Antigravity,
+                    Some("gemini-2.5-pro".into()),
+                    0,
+                    DirectTurnPersistContext {
+                        storage,
+                        room_id,
+                        channel_id: channel_id.clone(),
+                        member_id: "m_direct_acp".into(),
+                        member_name: "Antigravity".into(),
+                        runtime: "antigravity".into(),
+                        model: Some("gemini-2.5-pro".into()),
+                        reasoning_effort: Some("high".into()),
+                    },
+                )
+                .unwrap();
+            let unique_turn_id = snap.turn_id.clone();
+            assert!(!unique_turn_id.is_empty());
+            assert_ne!(unique_turn_id, "acp-turn-1");
+
+            hub.append_event(
+                "sess-acp-restart",
+                TerminalActivityEvent::TurnStarted {
+                    seq: 0,
+                    ts: String::new(),
+                    turn_id: "acp-turn-1".into(),
+                    prompt: Some("hi".into()),
+                    has_images: Some(false),
+                },
+            );
+            hub.append_event(
+                "sess-acp-restart",
+                TerminalActivityEvent::ReasoningDelta {
+                    seq: 0,
+                    ts: String::new(),
+                    turn_id: "acp-turn-1".into(),
+                    item_id: "r-1".into(),
+                    delta: "thinking...".into(),
+                },
+            );
+            hub.append_event(
+                "sess-acp-restart",
+                TerminalActivityEvent::StepFinished {
+                    seq: 0,
+                    ts: String::new(),
+                    turn_id: "acp-turn-1".into(),
+                    item_id: "step-1".into(),
+                    kind: TerminalStepKind::Command,
+                    status: TerminalStepStatus::Completed,
+                    title: Some(step_title.into()),
+                    exit_code: Some(0),
+                    duration_ms: Some(25),
+                    output: Some("ok".into()),
+                    truncated: Some(false),
+                    error: None,
+                    files: None,
+                    conflua_summary: None,
+                },
+            );
+            hub.append_event(
+                "sess-acp-restart",
+                TerminalActivityEvent::AssistantDelta {
+                    seq: 0,
+                    ts: String::new(),
+                    turn_id: "acp-turn-1".into(),
+                    item_id: "msg-1".into(),
+                    delta: reply_text.into(),
+                },
+            );
+            hub.append_event(
+                "sess-acp-restart",
+                TerminalActivityEvent::TurnFinished {
+                    seq: 0,
+                    ts: String::new(),
+                    turn_id: "acp-turn-1".into(),
+                    status: TerminalTurnStatus::Completed,
+                    error: None,
+                    duration_ms: Some(80),
+                },
+            );
+
+            let mut saw_step = false;
+            let mut saw_delta = false;
+            let mut finished_msg_id = None;
+            for _ in 0..30 {
+                if let Ok(Ok(ev)) =
+                    tokio::time::timeout(Duration::from_millis(300), rx.recv()).await
+                {
+                    assert_eq!(ev.payload["turnId"], unique_turn_id);
+                    if ev.event_type == "direct_stream_step" {
+                        saw_step = true;
+                    }
+                    if ev.event_type == "direct_stream_delta" && ev.payload["content"] == reply_text
+                    {
+                        saw_delta = true;
+                    }
+                    if ev.event_type == "direct_stream_finished" {
+                        assert_eq!(ev.payload["status"], "completed");
+                        finished_msg_id = ev.payload["messageId"].as_str().map(ToOwned::to_owned);
+                        break;
+                    }
+                }
+            }
+            assert!(saw_step, "expected direct_stream_step");
+            assert!(saw_delta, "expected direct_stream_delta");
+            (
+                unique_turn_id,
+                finished_msg_id.expect("expected persisted messageId"),
+            )
+        }
+    };
+
+    // Simulate process #1 (epoch = 0, runtime counter starts at acp-turn-1).
+    let (turn_id_1, msg_id_1) = run_once(
+        DirectStreamCoordinator::new(),
+        TerminalHub::default(),
+        "Reply before restart",
+        "check step 1",
+    )
+    .await;
+
+    // Simulate process #2 after restart (fresh coordinator with epoch = 0, runtime resets to acp-turn-1).
+    let (turn_id_2, msg_id_2) = run_once(
+        DirectStreamCoordinator::new(),
+        TerminalHub::default(),
+        "Reply after restart",
+        "check step 2",
+    )
+    .await;
+
+    assert_ne!(turn_id_1, turn_id_2);
+    assert_ne!(msg_id_1, msg_id_2);
+
+    let m1 = storage
+        .find_message(&direct_room.id, &dch, &msg_id_1)
+        .await
+        .unwrap()
+        .unwrap();
+    let m2 = storage
+        .find_message(&direct_room.id, &dch, &msg_id_2)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(m1.content, "Reply before restart");
+    assert_eq!(m2.content, "Reply after restart");
+    assert_eq!(
+        m1.publication_id.as_deref(),
+        Some(format!("direct-turn-{turn_id_1}").as_str())
+    );
+    assert_eq!(
+        m2.publication_id.as_deref(),
+        Some(format!("direct-turn-{turn_id_2}").as_str())
+    );
+    assert_ne!(m1.publication_id, m2.publication_id);
+    assert_eq!(
+        m1.direct_meta.as_ref().unwrap().turn_id.as_deref(),
+        Some(turn_id_1.as_str())
+    );
+    assert_eq!(
+        m2.direct_meta.as_ref().unwrap().turn_id.as_deref(),
+        Some(turn_id_2.as_str())
+    );
+    assert_eq!(m1.direct_meta.as_ref().unwrap().steps.len(), 2);
+    assert_eq!(m2.direct_meta.as_ref().unwrap().steps.len(), 2);
+
+    storage.pool().close().await;
 }

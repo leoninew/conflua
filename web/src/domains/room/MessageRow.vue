@@ -258,13 +258,6 @@
           :capabilities="remainingCapabilities"
           :skill-descriptions="skillDescriptions"
         />
-        <MessageStepsPill
-          v-if="message.directMeta?.steps?.length"
-          :steps="message.directMeta.steps"
-          :duration-ms="message.directMeta.durationMs"
-          :can-open-full-activity="canOpenStepsActivity"
-          @open-activity="handleOpenAuthorActivity"
-        />
         <div class="message-content-shell" :class="{ 'is-collapsed': isCollapsed }">
           <!-- eslint-disable vue/no-v-html -->
           <div
@@ -275,15 +268,40 @@
             v-html="renderedContent"
           ></div>
           <!-- eslint-enable vue/no-v-html -->
-          <button
-            v-if="showCollapseToggle"
-            type="button"
-            class="message-collapse-toggle"
-            :aria-expanded="!isCollapsed"
-            @click.stop="emit('toggleCollapse', message.id)"
+        </div>
+        <div
+          v-if="hasSteps || showCollapseToggle"
+          class="message-footer"
+          data-testid="message-footer"
+        >
+          <MessageStepsPill
+            v-if="hasSteps"
+            :steps="messageSteps"
+            :duration-ms="message.directMeta?.durationMs"
+            :can-open-full-activity="canOpenStepsActivity"
+            @open-activity="handleOpenAuthorActivity"
           >
-            {{ isCollapsed ? t("timeline.expandMessage") : t("timeline.collapseMessage") }}
-          </button>
+            <template v-if="showCollapseToggle" #footer-end>
+              <button
+                type="button"
+                class="message-collapse-toggle"
+                :aria-expanded="!isCollapsed"
+                @click.stop="emit('toggleCollapse', message.id)"
+              >
+                {{ isCollapsed ? t("timeline.expandMessage") : t("timeline.collapseMessage") }}
+              </button>
+            </template>
+          </MessageStepsPill>
+          <div v-else class="message-footer-bar">
+            <button
+              type="button"
+              class="message-collapse-toggle"
+              :aria-expanded="!isCollapsed"
+              @click.stop="emit('toggleCollapse', message.id)"
+            >
+              {{ isCollapsed ? t("timeline.expandMessage") : t("timeline.collapseMessage") }}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -412,6 +430,9 @@
   const { t } = useI18n();
   const moreMenuMounted = ref(false);
   let skipCloseAutoFocus = false;
+
+  const messageSteps = computed(() => props.message.directMeta?.steps ?? []);
+  const hasSteps = computed(() => messageSteps.value.length > 0);
 
   const canOpenStepsActivity = computed(
     () =>

@@ -61,15 +61,27 @@
 
         <MessageStepsPill
           v-if="activeTurn.steps.length > 0"
-          v-model:expanded="stepsExpanded"
+          :expanded="stepsExpanded"
           :steps="activeTurn.steps"
           streaming
+          @update:expanded="handleStepsExpandedUpdate"
         />
 
-        <div class="direct-streaming-content">
-          <!-- eslint-disable-next-line vue/no-v-html -->
-          <div v-if="renderedHtml" class="message-content" v-html="renderedHtml" />
-          <span class="direct-streaming-cursor" aria-hidden="true" />
+        <div v-if="showThinkingPlaceholder || renderedHtml" class="direct-streaming-content">
+          <div
+            v-if="showThinkingPlaceholder"
+            class="direct-streaming-thinking"
+            data-testid="direct-streaming-thinking"
+            role="status"
+          >
+            <AppSpinner class="direct-streaming-thinking-spinner" />
+            <span>{{ t("direct.thinking") }}</span>
+          </div>
+          <template v-else>
+            <!-- eslint-disable-next-line vue/no-v-html -->
+            <div class="message-content" v-html="renderedHtml" />
+            <span class="direct-streaming-cursor" aria-hidden="true" />
+          </template>
         </div>
       </div>
     </div>
@@ -141,19 +153,47 @@
     dismissOutcome: [];
   }>();
 
+  function shouldAutoExpandSteps(turn: DirectActiveTurnSnapshot | null | undefined): boolean {
+    if (!turn) {
+      return false;
+    }
+    return turn.steps.length > 0 && !turn.content.trim();
+  }
+
   const { t } = useI18n();
-  const stepsExpanded = ref(false);
+  const userToggledSteps = ref(false);
+  const stepsExpanded = ref(shouldAutoExpandSteps(props.activeTurn));
 
   watch(
     () => props.activeTurn?.turnId,
     () => {
-      stepsExpanded.value = false;
+      userToggledSteps.value = false;
+      stepsExpanded.value = shouldAutoExpandSteps(props.activeTurn);
     },
   );
 
+  watch(
+    () => [props.activeTurn?.steps.length ?? 0, Boolean(props.activeTurn?.content.trim())] as const,
+    ([stepCount, hasContent]) => {
+      if (userToggledSteps.value) {
+        return;
+      }
+      if (stepCount > 0 && !hasContent) {
+        stepsExpanded.value = true;
+      } else if (hasContent) {
+        stepsExpanded.value = false;
+      }
+    },
+  );
+
+  function handleStepsExpandedUpdate(next: boolean): void {
+    userToggledSteps.value = true;
+    stepsExpanded.value = next;
+  }
+
   const renderedHtml = computed(() => {
     const content = props.activeTurn?.content ?? "";
-    if (!content) {
+    if (!content.trim()) {
       return "";
     }
     return renderMessage(content, [], {
@@ -162,6 +202,10 @@
       imageFailureText: t("timeline.imageFailed"),
     }).html;
   });
+
+  const showThinkingPlaceholder = computed(
+    () => Boolean(props.activeTurn) && props.activeTurn!.steps.length === 0 && !renderedHtml.value,
+  );
 
   const showOutcomeBanner = computed(() => {
     const outcome = props.lastOutcome;
@@ -281,6 +325,20 @@
   .direct-streaming-content {
     display: block;
     min-height: 20px;
+  }
+  .direct-streaming-thinking {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 0;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .direct-streaming-thinking-spinner {
+    flex: none;
+    width: 13px;
+    height: 13px;
   }
   .direct-streaming-cursor {
     display: inline-block;

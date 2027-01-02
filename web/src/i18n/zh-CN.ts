@@ -268,8 +268,6 @@ export default {
   timeline: {
     imageFailed: "图片加载失败",
     label: "消息时间线",
-    busyActivityLabel: "正在运行的成员",
-    busyAgentOpenActivity: "查看 {name} 的实时活动",
     loading: "正在加载讨论…",
     refreshing: "正在更新讨论…",
     unavailable: "暂时无法加载消息，请重试。",
@@ -403,6 +401,7 @@ export default {
     emptyTitle: "开始对话",
     emptyHint: "在下方选择智能体与模型即可直接开聊。",
     streaming: "生成中…",
+    thinking: "正在思考…",
     stop: "停止生成",
     stopping: "正在停止…",
     retry: "重试",

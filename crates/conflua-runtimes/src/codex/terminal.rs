@@ -1888,6 +1888,7 @@ sys.exit(1)
                     runtime: RuntimeKind::Codex,
                     model: Some("gpt-5".into()),
                     turn_id: None,
+                    direct_turn_id: None,
                     started_at: None,
                 },
                 0,

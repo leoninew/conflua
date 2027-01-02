@@ -141,12 +141,14 @@ impl DirectStreamCoordinator {
     ) -> Result<DirectActiveTurnSnapshot, TerminalCapacityExceededError> {
         let channel_id = persist_ctx.channel_id.clone();
         let epoch = self.current_epoch(&channel_id);
+        let direct_turn_id = new_tsid();
         let start = DirectTurnStart {
             channel_id: channel_id.clone(),
             session_id,
             runtime,
             model,
             turn_id: None,
+            direct_turn_id: Some(direct_turn_id),
             started_at: None,
         };
 
@@ -362,7 +364,7 @@ async fn finalize_and_persist_turn(
                 } else {
                     completion.turn_id.clone()
                 };
-                let pub_id = format!("direct-turn-{epoch}-{effective_turn_id}");
+                let pub_id = format!("direct-turn-{effective_turn_id}");
                 let mut msg = Message {
                     id: new_tsid(),
                     publication_id: Some(pub_id),
