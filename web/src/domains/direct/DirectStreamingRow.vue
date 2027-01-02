@@ -20,6 +20,40 @@
             <span v-if="activeTurn.model" class="direct-streaming-model" :title="activeTurn.model">
               · {{ activeTurn.model }}
             </span>
+            <span
+              v-if="showThinkingChip"
+              class="message-activity-chip is-streaming is-static"
+              data-testid="direct-streaming-thinking"
+              role="status"
+            >
+              <AppSpinner class="message-activity-chip-spinner" />
+              <span>{{ t("direct.thinking") }}</span>
+              <span v-if="elapsedLabel" class="message-activity-chip-duration">
+                · {{ elapsedLabel }}
+              </span>
+            </span>
+            <button
+              v-else-if="activeTurn.steps.length > 0"
+              type="button"
+              class="message-activity-chip is-streaming"
+              data-testid="direct-steps-toggle"
+              :aria-expanded="stepsExpanded"
+              :aria-label="t(stepsExpanded ? 'direct.stepsCollapse' : 'direct.stepsExpand')"
+              @click.stop="handleStepsExpandedUpdate(!stepsExpanded)"
+            >
+              <AppSpinner v-if="hasRunningStep" class="message-activity-chip-spinner" />
+              <AppIcon v-else name="brain" class="message-activity-chip-icon" />
+              <span class="message-activity-chip-count">
+                {{ t("direct.stepsSummary", { count: activeTurn.steps.length }) }}
+              </span>
+              <span v-if="elapsedLabel" class="message-activity-chip-duration">
+                · {{ elapsedLabel }}
+              </span>
+              <AppIcon
+                :name="stepsExpanded ? 'chevron-down' : 'chevron'"
+                class="message-activity-chip-chevron"
+              />
+            </button>
           </div>
           <div class="message-heading-meta direct-streaming-meta">
             <span class="sr-only" role="status">
@@ -59,29 +93,17 @@
           </div>
         </div>
 
-        <MessageStepsPill
-          v-if="activeTurn.steps.length > 0"
-          :expanded="stepsExpanded"
+        <InlineActivityPanel
+          v-if="activeTurn.steps.length > 0 && stepsExpanded"
           :steps="activeTurn.steps"
+          :turn-id="activeTurn.turnId"
           streaming
-          @update:expanded="handleStepsExpandedUpdate"
         />
 
-        <div v-if="showThinkingPlaceholder || renderedHtml" class="direct-streaming-content">
-          <div
-            v-if="showThinkingPlaceholder"
-            class="direct-streaming-thinking"
-            data-testid="direct-streaming-thinking"
-            role="status"
-          >
-            <AppSpinner class="direct-streaming-thinking-spinner" />
-            <span>{{ t("direct.thinking") }}</span>
-          </div>
-          <template v-else>
-            <!-- eslint-disable-next-line vue/no-v-html -->
-            <div class="message-content" v-html="renderedHtml" />
-            <span class="direct-streaming-cursor" aria-hidden="true" />
-          </template>
+        <div v-if="renderedHtml" class="direct-streaming-content">
+          <!-- eslint-disable-next-line vue/no-v-html -->
+          <div class="message-content" v-html="renderedHtml" />
+          <span class="direct-streaming-cursor" aria-hidden="true" />
         </div>
       </div>
     </div>
@@ -127,7 +149,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, ref, watch } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
@@ -135,7 +157,7 @@
   import AppSpinner from "@/components/AppSpinner.vue";
   import { runtimeDisplayName, runtimeIconName } from "@/domains/direct/directModelSelection";
   import { renderMessage } from "@/domains/room/messageMarkdown";
-  import MessageStepsPill from "@/domains/room/MessageStepsPill.vue";
+  import InlineActivityPanel from "@/domains/room/terminal/InlineActivityPanel.vue";
   import type { DirectActiveTurnSnapshot } from "@/services/directChatApi";
   import type { DirectTurnOutcome } from "@/stores/directChat";
 
@@ -163,6 +185,45 @@
   const { t } = useI18n();
   const userToggledSteps = ref(false);
   const stepsExpanded = ref(shouldAutoExpandSteps(props.activeTurn));
+  const nowMs = ref(Date.now());
+  const mounted = ref(false);
+  let elapsedTimer: ReturnType<typeof setInterval> | undefined;
+
+  function stopElapsedTimer(): void {
+    if (elapsedTimer !== undefined) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = undefined;
+    }
+  }
+
+  function syncElapsedTimer(): void {
+    stopElapsedTimer();
+    if (!mounted.value || !props.activeTurn?.startedAt) {
+      return;
+    }
+    nowMs.value = Date.now();
+    elapsedTimer = setInterval(() => {
+      nowMs.value = Date.now();
+    }, 1000);
+  }
+
+  onMounted(() => {
+    mounted.value = true;
+    syncElapsedTimer();
+  });
+
+  onBeforeUnmount(() => {
+    mounted.value = false;
+    stopElapsedTimer();
+  });
+
+  watch(
+    () => props.activeTurn?.startedAt,
+    () => {
+      nowMs.value = Date.now();
+      syncElapsedTimer();
+    },
+  );
 
   watch(
     () => props.activeTurn?.turnId,
@@ -203,9 +264,29 @@
     }).html;
   });
 
-  const showThinkingPlaceholder = computed(
+  const showThinkingChip = computed(
     () => Boolean(props.activeTurn) && props.activeTurn!.steps.length === 0 && !renderedHtml.value,
   );
+
+  const hasRunningStep = computed(() =>
+    Boolean(props.activeTurn?.steps.some((step) => step.status === "running")),
+  );
+
+  const elapsedLabel = computed(() => {
+    const startedAt = props.activeTurn?.startedAt;
+    if (!startedAt) {
+      return "";
+    }
+    const startedMs = Date.parse(startedAt);
+    if (!Number.isFinite(startedMs)) {
+      return "";
+    }
+    const seconds = Math.floor((nowMs.value - startedMs) / 1000);
+    if (seconds <= 0) {
+      return "";
+    }
+    return `${seconds}s`;
+  });
 
   const showOutcomeBanner = computed(() => {
     const outcome = props.lastOutcome;
@@ -232,6 +313,7 @@
   .direct-streaming-author {
     display: inline-flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
     flex: 1 1 auto;
     min-width: 0;
@@ -325,20 +407,6 @@
   .direct-streaming-content {
     display: block;
     min-height: 20px;
-  }
-  .direct-streaming-thinking {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 0;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-  }
-  .direct-streaming-thinking-spinner {
-    flex: none;
-    width: 13px;
-    height: 13px;
   }
   .direct-streaming-cursor {
     display: inline-block;

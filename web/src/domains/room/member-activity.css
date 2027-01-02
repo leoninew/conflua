@@ -376,7 +376,8 @@
   background: hsl(var(--muted) / 0.65);
 }
 
-.member-activity-drawer .activity-row-trigger:focus-visible {
+.member-activity-drawer .activity-row-trigger:focus-visible,
+.inline-activity-panel .activity-row-trigger:focus-visible {
   outline: 2px solid hsl(var(--primary));
   outline-offset: -2px;
 }
@@ -1131,6 +1132,25 @@
 .member-activity-retry-button:hover:not(:disabled) {
   border-color: hsl(var(--muted-foreground) / 0.4);
   background: hsl(var(--accent));
+}
+
+/* Inline activity panel inside direct-chat message bubbles */
+.inline-activity-panel {
+  margin: 6px 0 8px;
+  padding: 6px;
+  border: 1px solid hsl(var(--border) / 0.8);
+  border-radius: var(--radius-sm);
+  background: hsl(var(--muted) / 0.24);
+}
+
+.inline-activity-panel .activity-reasoning-body {
+  max-height: 220px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.inline-activity-panel .activity-code-block {
+  max-height: 200px;
 }
 
 @keyframes activity-pulse {

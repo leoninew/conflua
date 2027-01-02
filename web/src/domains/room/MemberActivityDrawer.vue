@@ -283,7 +283,7 @@
     isContextMenuOpen,
   } from "@/services/contextMenu";
 
-  const OUTSIDE_DISMISS_IGNORE_SELECTOR = `.app-navigation, .sidebar-member-activity-button, [data-resize-handle], [data-drawer-resize-handle], [role="dialog"], [role="alertdialog"], ${CONTEXT_MENU_HOST_SELECTOR}`;
+  const OUTSIDE_DISMISS_IGNORE_SELECTOR = `.app-navigation, .sidebar-member-activity-button, .message-activity-chip, [data-resize-handle], [data-drawer-resize-handle], [role="dialog"], [role="alertdialog"], ${CONTEXT_MENU_HOST_SELECTOR}`;
 
   export function shouldDismissActivityDrawerOnPointerDown(
     event: Pick<PointerEvent, "pointerType" | "button" | "target">,

@@ -49,7 +49,7 @@ const thinkingOnlyTurn: DirectActiveTurnSnapshot = {
       kind: "reasoning",
       title: "思考",
       status: "running",
-      detail: "Analyzing message footer alignment before drafting reply.",
+      detail: "Analyzing **header chip** alignment before drafting reply.",
     },
   ],
 };
@@ -62,7 +62,7 @@ const awaitingFirstTokenTurn: DirectActiveTurnSnapshot = {
 };
 
 describe("DirectStreamingRow", () => {
-  it("renders left-aligned streaming markdown card with merged status/stop control and collapsed steps pill once content arrives", async () => {
+  it("renders left-top header steps chip next to model and collapses inline activity panel once content arrives", async () => {
     const app = createSSRApp({
       render: () =>
         h(DirectStreamingRow, {
@@ -83,6 +83,14 @@ describe("DirectStreamingRow", () => {
     expect(html).toContain('data-testid="direct-stop-button"');
     expect(html).toContain('aria-label="生成中… · 停止生成"');
     expect(html).toContain('title="生成中… · 停止生成"');
+
+    const modelIndex = html.indexOf("direct-streaming-model");
+    const toggleIndex = html.indexOf('data-testid="direct-steps-toggle"');
+    const metaIndex = html.indexOf("direct-streaming-meta");
+    expect(modelIndex).toBeGreaterThan(-1);
+    expect(toggleIndex).toBeGreaterThan(modelIndex);
+    expect(toggleIndex).toBeLessThan(metaIndex);
+
     const stopButtonMatch = html.match(
       /<button[^>]*data-testid="direct-stop-button"[\s\S]*?<\/button>/,
     );
@@ -92,11 +100,11 @@ describe("DirectStreamingRow", () => {
     expect(stopButtonHtml).toContain("app-spinner");
     expect(stopButtonHtml).toContain("direct-stop-glyph");
     expect(stopButtonHtml).toContain("停止生成");
-    expect(html).toContain('data-testid="direct-steps-toggle"');
     expect(html).toContain('aria-expanded="false"');
     expect(html).toContain("已执行 2 个步骤");
     expect(html).not.toContain('data-testid="direct-open-activity"');
     expect(html).not.toContain('data-testid="message-steps-open-activity"');
+    expect(html).not.toContain('data-testid="inline-activity-panel"');
     expect(html).not.toContain('data-testid="direct-steps-list"');
 
     const stoppingApp = createSSRApp({
@@ -121,15 +129,20 @@ describe("DirectStreamingRow", () => {
     expect(stoppingButtonHtml).toContain("正在停止…");
   });
 
-  it("renders thinking placeholder before first token and auto-expands live thinking steps while content is empty", async () => {
+  it("renders thinking chip next to model before first token and auto-expands InlineActivityPanel while thinking", async () => {
     const waitingZhApp = createSSRApp({
       render: () => h(DirectStreamingRow, { activeTurn: awaitingFirstTokenTurn }),
     });
     waitingZhApp.use(createAppI18n("zh-CN"));
     const waitingZhHtml = await renderToString(waitingZhApp);
-    expect(waitingZhHtml).toContain('data-testid="direct-streaming-thinking"');
+    const waitingModelIndex = waitingZhHtml.indexOf("direct-streaming-model");
+    const waitingChipIndex = waitingZhHtml.indexOf('data-testid="direct-streaming-thinking"');
+    const waitingMetaIndex = waitingZhHtml.indexOf("direct-streaming-meta");
+    expect(waitingChipIndex).toBeGreaterThan(waitingModelIndex);
+    expect(waitingChipIndex).toBeLessThan(waitingMetaIndex);
     expect(waitingZhHtml).toContain("正在思考…");
     expect(waitingZhHtml).not.toContain('data-testid="direct-steps-toggle"');
+    expect(waitingZhHtml).not.toContain("direct-streaming-content");
 
     const waitingEnApp = createSSRApp({
       render: () => h(DirectStreamingRow, { activeTurn: awaitingFirstTokenTurn }),
@@ -147,9 +160,10 @@ describe("DirectStreamingRow", () => {
     expect(thinkingHtml).not.toContain('data-testid="direct-streaming-thinking"');
     expect(thinkingHtml).toContain('data-testid="direct-steps-toggle"');
     expect(thinkingHtml).toContain('aria-expanded="true"');
+    expect(thinkingHtml).toContain('data-testid="inline-activity-panel"');
     expect(thinkingHtml).toContain('data-testid="direct-steps-list"');
-    expect(thinkingHtml).toContain('data-step-kind="reasoning"');
-    expect(thinkingHtml).toContain("Analyzing message footer alignment before drafting reply.");
+    expect(thinkingHtml).toContain("activity-reasoning-row");
+    expect(thinkingHtml).toContain("<strong>header chip</strong>");
     expect(thinkingHtml).not.toContain('data-testid="message-steps-open-activity"');
   });
 

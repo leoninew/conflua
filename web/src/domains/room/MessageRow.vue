@@ -65,6 +65,38 @@
               @close-member-session="emit('closeMemberSession', $event)"
               @delete-member="emit('deleteMember', $event)"
             />
+            <template v-if="!directMode && hasSteps">
+              <button
+                v-if="canOpenStepsActivity"
+                type="button"
+                class="message-activity-chip is-drawer-trigger"
+                data-testid="message-steps-open-activity"
+                :title="t('direct.openActivity')"
+                :aria-label="t('direct.openActivity')"
+                @click.stop="handleOpenAuthorActivity"
+              >
+                <AppIcon name="brain" class="message-activity-chip-icon" />
+                <span class="message-activity-chip-count">
+                  {{ t("direct.stepsSummary", { count: messageSteps.length }) }}
+                </span>
+                <span v-if="formattedDuration" class="message-activity-chip-duration">
+                  · {{ formattedDuration }}
+                </span>
+              </button>
+              <span
+                v-else
+                class="message-activity-chip is-static"
+                data-testid="message-activity-summary"
+              >
+                <AppIcon name="brain" class="message-activity-chip-icon" />
+                <span class="message-activity-chip-count">
+                  {{ t("direct.stepsSummary", { count: messageSteps.length }) }}
+                </span>
+                <span v-if="formattedDuration" class="message-activity-chip-duration">
+                  · {{ formattedDuration }}
+                </span>
+              </span>
+            </template>
             <button
               v-if="sourceChannel && sourceChannel.navigable"
               type="button"
@@ -81,6 +113,27 @@
             <span v-if="directMode && message.directMeta?.model" class="message-direct-model">
               · {{ message.directMeta.model }}
             </span>
+            <button
+              v-if="directMode && hasSteps"
+              type="button"
+              class="message-activity-chip"
+              data-testid="direct-steps-toggle"
+              :aria-expanded="activityExpanded"
+              :aria-label="t(activityExpanded ? 'direct.stepsCollapse' : 'direct.stepsExpand')"
+              @click.stop="activityExpanded = !activityExpanded"
+            >
+              <AppIcon name="brain" class="message-activity-chip-icon" />
+              <span class="message-activity-chip-count">
+                {{ t("direct.stepsSummary", { count: messageSteps.length }) }}
+              </span>
+              <span v-if="formattedDuration" class="message-activity-chip-duration">
+                · {{ formattedDuration }}
+              </span>
+              <AppIcon
+                :name="activityExpanded ? 'chevron-down' : 'chevron'"
+                class="message-activity-chip-chevron"
+              />
+            </button>
             <div
               v-if="!directMode && recipients.length"
               class="message-mentions"
@@ -258,6 +311,11 @@
           :capabilities="remainingCapabilities"
           :skill-descriptions="skillDescriptions"
         />
+        <InlineActivityPanel
+          v-if="directMode && hasSteps && activityExpanded"
+          :steps="messageSteps"
+          :turn-id="message.directMeta?.turnId"
+        />
         <div class="message-content-shell" :class="{ 'is-collapsed': isCollapsed }">
           <!-- eslint-disable vue/no-v-html -->
           <div
@@ -269,30 +327,8 @@
           ></div>
           <!-- eslint-enable vue/no-v-html -->
         </div>
-        <div
-          v-if="hasSteps || showCollapseToggle"
-          class="message-footer"
-          data-testid="message-footer"
-        >
-          <MessageStepsPill
-            v-if="hasSteps"
-            :steps="messageSteps"
-            :duration-ms="message.directMeta?.durationMs"
-            :can-open-full-activity="canOpenStepsActivity"
-            @open-activity="handleOpenAuthorActivity"
-          >
-            <template v-if="showCollapseToggle" #footer-end>
-              <button
-                type="button"
-                class="message-collapse-toggle"
-                :aria-expanded="!isCollapsed"
-                @click.stop="emit('toggleCollapse', message.id)"
-              >
-                {{ isCollapsed ? t("timeline.expandMessage") : t("timeline.collapseMessage") }}
-              </button>
-            </template>
-          </MessageStepsPill>
-          <div v-else class="message-footer-bar">
+        <div v-if="showCollapseToggle" class="message-footer" data-testid="message-footer">
+          <div class="message-footer-bar">
             <button
               type="button"
               class="message-collapse-toggle"
@@ -323,9 +359,10 @@
   import { formatDirectSwitchNotice } from "@/domains/direct/directModelSelection";
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
   import MemberActionMenuButton from "@/domains/room/MemberActionMenuButton.vue";
-  import MessageStepsPill from "@/domains/room/MessageStepsPill.vue";
   import type { deliveryStage } from "@/domains/room/deliveryStage";
   import { isExternalMember } from "@/domains/room/memberStatusHint";
+  import InlineActivityPanel from "@/domains/room/terminal/InlineActivityPanel.vue";
+  import { formatStepDuration } from "@/domains/room/terminal/directStepsToActivityItems";
   import { canOpenMemberActivity } from "@/services/memberTerminal";
   import type { AgentRuntime, CapabilityReference, Member, RoomMessage } from "@/services/roomApi";
 
@@ -429,10 +466,21 @@
 
   const { t } = useI18n();
   const moreMenuMounted = ref(false);
+  const activityExpanded = ref(false);
   let skipCloseAutoFocus = false;
 
   const messageSteps = computed(() => props.message.directMeta?.steps ?? []);
   const hasSteps = computed(() => messageSteps.value.length > 0);
+  const formattedDuration = computed(() =>
+    formatStepDuration(props.message.directMeta?.durationMs),
+  );
+
+  watch(
+    () => props.message.id,
+    () => {
+      activityExpanded.value = false;
+    },
+  );
 
   const canOpenStepsActivity = computed(
     () =>
@@ -479,6 +527,10 @@
     skipCloseAutoFocus = false;
     event.preventDefault();
   }
+
+  defineExpose({
+    activityExpanded,
+  });
 </script>
 
 <style>
