@@ -324,9 +324,10 @@ describe("WorkspaceGitCommitDetail and Git Graph integration", () => {
     expect(mergeHtml).toContain("Parent 1 (bbbb2222)");
     expect(mergeHtml).toContain("Parent 2 (cccc3333)");
     expect(mergeHtml).toContain('data-testid="ws-gg-file-tree-dir"');
-    expect(mergeHtml).toContain("web/src/domains/workspace");
-    expect(mergeHtml).toContain('data-testid="ws-gg-files-view-toggle"');
-    expect(mergeHtml).toContain('data-testid="ws-gg-files-filter"');
+    expect(mergeHtml).toContain("web / src / domains / workspace");
+    expect(mergeHtml).toContain('data-testid="ws-gg-detail-view-tree"');
+    expect(mergeHtml).toContain('data-testid="ws-gg-detail-view-list"');
+    expect(mergeHtml).toContain('data-testid="ws-gg-detail-filter-toggle"');
 
     // Interactive tree/list toggle, filter, and context menu on WorkspaceGitChangedFiles
     vi.stubGlobal("window", {

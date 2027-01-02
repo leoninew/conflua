@@ -283,6 +283,11 @@ export const WORKSPACE_DEFAULT_MESSAGES = {
   "workspace.gitGraph.uncommittedDetailTitle": "Uncommitted Changes",
   "workspace.gitGraph.uncommittedDetailHint":
     "Click a file to inspect its read-only working tree diff.",
+  "workspace.gitGraph.uncommittedInlineSummary": "Displaying all uncommitted changes.",
+  "workspace.gitGraph.uncommittedInlineFilteredSummary":
+    'Displaying uncommitted changes matching path "{path}".',
+  "workspace.gitGraph.uncommittedInlineFilterToggle": "Filter uncommitted files",
+  "workspace.gitGraph.uncommittedInlineResizerAria": "Resize uncommitted changes panel",
   "workspace.gitGraph.uncommittedWorkingTreeLabel": "Working Tree",
   "workspace.gitGraph.branchFilterSelectedCount": "{count} selected",
   "workspace.gitGraph.branchFilterSearchPlaceholder": "Filter branches or tags...",
@@ -296,6 +301,11 @@ export const WORKSPACE_DEFAULT_MESSAGES = {
   "workspace.gitGraph.orderTopo": "Topological",
   "workspace.gitGraph.orderDate": "Date",
   "workspace.gitGraph.orderAuthorDate": "Author Date",
+  "workspace.gitGraph.settingsButton": "Graph settings",
+  "workspace.gitGraph.settingsTitle": "View preferences",
+  "workspace.gitGraph.settingsReset": "Reset",
+  "workspace.gitGraph.settingsFirstParentHint": "Follow only the first parent on merge commits",
+  "workspace.gitGraph.settingsShowStashesHint": "Display stash entries inline on the graph",
   "workspace.gitGraph.firstParent": "First Parent",
   "workspace.gitGraph.firstParentTooltip":
     "Follow only the first parent commit upon seeing a merge commit (--first-parent)",

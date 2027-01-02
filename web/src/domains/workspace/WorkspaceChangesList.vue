@@ -1497,15 +1497,38 @@
     color: hsl(var(--muted-foreground));
   }
 
-  .ws-section-action-btn:hover:not(:disabled),
-  .ws-row-action-btn:hover:not(:disabled) {
+  .ws-section-action-btn:hover:not(:disabled) {
     background: hsl(var(--muted));
     color: hsl(var(--foreground));
   }
 
-  .ws-row-action-btn.is-danger:hover:not(:disabled) {
-    background: hsl(var(--destructive) / 0.12);
+  .ws-row-action-btn {
+    transition: color 120ms ease;
+  }
+
+  .ws-row-action-btn:hover:not(:disabled) {
+    background: transparent;
+    color: hsl(var(--foreground));
+  }
+
+  .ws-change-row.is-selected .ws-row-action-btn {
+    color: hsl(var(--primary) / 0.72);
+  }
+
+  .ws-change-row.is-selected .ws-row-action-btn:hover:not(:disabled) {
+    background: transparent;
+    color: hsl(var(--primary));
+  }
+
+  .ws-row-action-btn.is-danger:hover:not(:disabled),
+  .ws-change-row.is-selected .ws-row-action-btn.is-danger:hover:not(:disabled) {
+    background: transparent;
     color: hsl(var(--destructive));
+  }
+
+  .ws-row-action-btn:focus-visible {
+    outline: 1px solid hsl(var(--muted-foreground) / 0.7);
+    outline-offset: -1px;
   }
 
   .ws-section-action-btn:disabled,

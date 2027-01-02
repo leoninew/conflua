@@ -22,80 +22,6 @@
             </option>
           </select>
         </label>
-
-        <WorkspaceGitBranchFilter
-          :local-branches="gitGraph.localBranches.value"
-          :remote-branches="gitGraph.remoteBranches.value"
-          :tags="gitGraph.tags.value"
-          :selected-branches="gitGraph.selectedBranches.value"
-          :disabled="!gitGraph.isSelectedRootGitRepo.value || gitGraph.refs.value.length === 0"
-          @toggle-branch="gitGraph.toggleBranch"
-          @set-branches="gitGraph.setBranches"
-          @clear="gitGraph.clearBranches"
-        />
-
-        <button
-          type="button"
-          class="ws-gg-toggle"
-          :class="{ 'is-active': gitGraph.includeRemotes.value }"
-          :aria-pressed="gitGraph.includeRemotes.value"
-          :disabled="!gitGraph.isSelectedRootGitRepo.value"
-          data-testid="ws-gg-include-remotes"
-          @click="gitGraph.setIncludeRemotes(!gitGraph.includeRemotes.value)"
-        >
-          <Globe :size="12" aria-hidden="true" />
-          <span>{{ t("workspace.gitGraph.showRemotes") }}</span>
-        </button>
-
-        <label class="ws-gg-select-wrap" :title="t('workspace.gitGraph.orderLabel')">
-          <select
-            class="ws-gg-select ws-gg-select-order"
-            :value="gitGraph.commitOrder.value"
-            :disabled="!gitGraph.isSelectedRootGitRepo.value"
-            :aria-label="t('workspace.gitGraph.orderLabel')"
-            data-testid="ws-gg-order-select"
-            @change="onOrderChange"
-          >
-            <option value="topo">{{ t("workspace.gitGraph.orderTopo") }}</option>
-            <option value="date">{{ t("workspace.gitGraph.orderDate") }}</option>
-            <option value="author-date">{{ t("workspace.gitGraph.orderAuthorDate") }}</option>
-          </select>
-        </label>
-
-        <button
-          type="button"
-          class="ws-gg-toggle"
-          :class="{ 'is-active': gitGraph.firstParent.value }"
-          :aria-pressed="gitGraph.firstParent.value"
-          :disabled="!gitGraph.isSelectedRootGitRepo.value"
-          :title="t('workspace.gitGraph.firstParentTooltip')"
-          data-testid="ws-gg-first-parent"
-          @click="gitGraph.toggleFirstParent()"
-        >
-          <GitCommitHorizontal :size="12" aria-hidden="true" />
-          <span>{{ t("workspace.gitGraph.firstParent") }}</span>
-        </button>
-
-        <button
-          type="button"
-          class="ws-gg-toggle"
-          :class="{ 'is-active': gitGraph.showStashes.value }"
-          :aria-pressed="gitGraph.showStashes.value"
-          :disabled="!gitGraph.isSelectedRootGitRepo.value"
-          :title="t('workspace.gitGraph.showStashesTooltip')"
-          data-testid="ws-gg-show-stashes"
-          @click="gitGraph.setShowStashes(!gitGraph.showStashes.value)"
-        >
-          <Archive :size="12" aria-hidden="true" />
-          <span>{{ t("workspace.gitGraph.showStashes") }}</span>
-          <span
-            v-if="gitGraph.stashes.value.length > 0"
-            class="ws-gg-toggle-count"
-            data-testid="ws-gg-stash-count"
-          >
-            {{ gitGraph.stashes.value.length }}
-          </span>
-        </button>
       </div>
 
       <div class="ws-gg-actions-group">
@@ -238,6 +164,161 @@
         >
           <RefreshCw :class="{ 'ws-gg-spin': isRefreshing }" :size="14" aria-hidden="true" />
         </button>
+
+        <div ref="settingsContainerRef" class="ws-gg-settings-wrap">
+          <button
+            ref="settingsTriggerRef"
+            type="button"
+            class="ws-gg-icon-btn ws-gg-settings-btn"
+            :class="{
+              'is-active': settingsOpen || hasCustomViewPreferences,
+            }"
+            :aria-expanded="settingsOpen"
+            aria-haspopup="dialog"
+            :disabled="!gitGraph.isSelectedRootGitRepo.value"
+            :title="t('workspace.gitGraph.settingsButton')"
+            :aria-label="t('workspace.gitGraph.settingsButton')"
+            data-testid="ws-gg-settings-btn"
+            @click="toggleSettingsOpen"
+          >
+            <Settings :size="14" aria-hidden="true" />
+            <span v-if="hasCustomViewPreferences" class="ws-gg-settings-dot" aria-hidden="true" />
+          </button>
+
+          <div
+            v-if="settingsOpen"
+            class="ws-gg-settings-popover"
+            role="dialog"
+            :aria-label="t('workspace.gitGraph.settingsTitle')"
+            data-testid="ws-gg-settings-popover"
+            @keydown.escape.stop.prevent="closeSettingsAndFocusTrigger"
+          >
+            <div class="ws-gg-settings-header">
+              <span class="ws-gg-settings-title">
+                {{ t("workspace.gitGraph.settingsTitle") }}
+              </span>
+              <button
+                v-if="hasCustomViewPreferences"
+                type="button"
+                class="ws-gg-settings-reset"
+                data-testid="ws-gg-settings-reset"
+                @click="onResetViewPreferences"
+              >
+                {{ t("workspace.gitGraph.settingsReset") }}
+              </button>
+            </div>
+
+            <div class="ws-gg-settings-section">
+              <span class="ws-gg-settings-label">{{ t("workspace.gitGraph.orderLabel") }}</span>
+              <div
+                class="ws-gg-settings-segmented"
+                role="radiogroup"
+                :aria-label="t('workspace.gitGraph.orderLabel')"
+                data-testid="ws-gg-order-select"
+              >
+                <button
+                  type="button"
+                  class="ws-gg-settings-seg-btn"
+                  :class="{ 'is-active': gitGraph.commitOrder.value === 'topo' }"
+                  role="radio"
+                  :aria-checked="gitGraph.commitOrder.value === 'topo'"
+                  data-order-value="topo"
+                  data-testid="ws-gg-order-topo"
+                  @click="onSelectCommitOrder('topo')"
+                >
+                  {{ t("workspace.gitGraph.orderTopo") }}
+                </button>
+                <button
+                  type="button"
+                  class="ws-gg-settings-seg-btn"
+                  :class="{ 'is-active': gitGraph.commitOrder.value === 'date' }"
+                  role="radio"
+                  :aria-checked="gitGraph.commitOrder.value === 'date'"
+                  data-order-value="date"
+                  data-testid="ws-gg-order-date"
+                  @click="onSelectCommitOrder('date')"
+                >
+                  {{ t("workspace.gitGraph.orderDate") }}
+                </button>
+                <button
+                  type="button"
+                  class="ws-gg-settings-seg-btn"
+                  :class="{ 'is-active': gitGraph.commitOrder.value === 'author-date' }"
+                  role="radio"
+                  :aria-checked="gitGraph.commitOrder.value === 'author-date'"
+                  data-order-value="author-date"
+                  data-testid="ws-gg-order-author-date"
+                  @click="onSelectCommitOrder('author-date')"
+                >
+                  {{ t("workspace.gitGraph.orderAuthorDate") }}
+                </button>
+              </div>
+            </div>
+
+            <div class="ws-gg-settings-section">
+              <button
+                type="button"
+                class="ws-gg-settings-switch-row"
+                role="switch"
+                :aria-checked="gitGraph.firstParent.value"
+                :title="t('workspace.gitGraph.firstParentTooltip')"
+                data-testid="ws-gg-first-parent"
+                @click="onToggleFirstParentPreference"
+              >
+                <span class="ws-gg-settings-switch-copy">
+                  <span class="ws-gg-settings-switch-title">
+                    <GitCommitHorizontal :size="12" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.firstParent") }}</span>
+                  </span>
+                  <span class="ws-gg-settings-switch-hint">
+                    {{ t("workspace.gitGraph.settingsFirstParentHint") }}
+                  </span>
+                </span>
+                <span
+                  class="ws-gg-settings-switch-track"
+                  :class="{ 'is-on': gitGraph.firstParent.value }"
+                  aria-hidden="true"
+                >
+                  <span class="ws-gg-settings-switch-thumb" />
+                </span>
+              </button>
+
+              <button
+                type="button"
+                class="ws-gg-settings-switch-row"
+                role="switch"
+                :aria-checked="gitGraph.showStashes.value"
+                :title="t('workspace.gitGraph.showStashesTooltip')"
+                data-testid="ws-gg-show-stashes"
+                @click="onToggleShowStashesPreference"
+              >
+                <span class="ws-gg-settings-switch-copy">
+                  <span class="ws-gg-settings-switch-title">
+                    <Archive :size="12" aria-hidden="true" />
+                    <span>{{ t("workspace.gitGraph.showStashes") }}</span>
+                    <span
+                      v-if="gitGraph.stashes.value.length > 0"
+                      class="ws-gg-toggle-count"
+                      data-testid="ws-gg-stash-count"
+                    >
+                      {{ gitGraph.stashes.value.length }}
+                    </span>
+                  </span>
+                  <span class="ws-gg-settings-switch-hint">
+                    {{ t("workspace.gitGraph.settingsShowStashesHint") }}
+                  </span>
+                </span>
+                <span
+                  class="ws-gg-settings-switch-track"
+                  :class="{ 'is-on': gitGraph.showStashes.value }"
+                  aria-hidden="true"
+                >
+                  <span class="ws-gg-settings-switch-thumb" />
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -425,7 +506,7 @@
       <p class="ws-gg-state-hint">{{ t("workspace.gitGraph.emptyRepoHint") }}</p>
     </div>
 
-    <div v-else class="ws-gg-body" :class="`is-layout-${effectiveDetailLayout}`">
+    <div v-else class="ws-gg-body">
       <div class="ws-gg-main-pane">
         <div
           v-if="gitGraph.logError.value"
@@ -481,18 +562,23 @@
                     class="ws-gg-row ws-gg-uncommitted-row"
                     :class="{
                       'is-selected': gitGraph.uncommittedSelected.value,
+                      'is-expanded':
+                        gitGraph.uncommittedSelected.value || compareInlineAnchor === 'uncommitted',
                       'is-compare-head': Boolean(gitGraph.compareTarget.value?.headIsWorking),
                     }"
                     :aria-selected="
                       gitGraph.uncommittedSelected.value ||
                       Boolean(gitGraph.compareTarget.value?.headIsWorking)
                     "
+                    :aria-expanded="
+                      gitGraph.uncommittedSelected.value || compareInlineAnchor === 'uncommitted'
+                    "
                     :data-commit-sha="GIT_GRAPH_UNCOMMITTED_SHA"
                     data-testid="ws-gg-uncommitted-row"
                     tabindex="0"
                     @click="onUncommittedRowClick($event)"
-                    @keydown.enter.self.prevent="gitGraph.selectUncommitted(true)"
-                    @keydown.space.self.prevent="gitGraph.selectUncommitted(true)"
+                    @keydown.enter.self.prevent="onToggleUncommittedRow"
+                    @keydown.space.self.prevent="onToggleUncommittedRow"
                   >
                     <td
                       class="ws-gg-cell ws-gg-cell-graph"
@@ -557,231 +643,1106 @@
                     </td>
                   </tr>
 
-                  <template v-for="item in displayRows" :key="item.key">
-                    <tr
-                      v-if="item.kind === 'stash'"
-                      class="ws-gg-row ws-gg-stash-row"
-                      :class="{
-                        'is-selected': gitGraph.selectedStashIndex.value === item.stash.index,
-                      }"
-                      :aria-selected="gitGraph.selectedStashIndex.value === item.stash.index"
-                      :data-stash-index="item.stash.index"
-                      data-testid="ws-gg-stash-row"
-                      tabindex="0"
-                      @click="onSelectStashRow(item.stash.index)"
-                      @keydown.enter.self.prevent="onSelectStashRow(item.stash.index)"
-                      @keydown.space.self.prevent="onSelectStashRow(item.stash.index)"
-                    >
-                      <td
-                        class="ws-gg-cell ws-gg-cell-graph"
-                        :style="{
-                          width: `${graphColumnWidth}px`,
-                          minWidth: `${graphColumnWidth}px`,
-                        }"
-                      >
-                        <WorkspaceGitGraphSvgCell :row="item.layout" :max-lanes="graphMaxLanes" />
-                      </td>
-                      <td class="ws-gg-cell ws-gg-cell-desc">
-                        <div class="ws-gg-desc-inner">
-                          <span
-                            class="ws-gg-ref-badge is-stash"
-                            :title="item.stash.selector"
-                            data-testid="ws-gg-stash-badge"
-                          >
-                            <Archive :size="10" aria-hidden="true" />
-                            <span>{{ item.stash.selector }}</span>
-                          </span>
-                          <span
-                            class="ws-gg-subject"
-                            :class="{ 'is-empty': !item.stash.message }"
-                            :title="
-                              item.stash.message || t('workspace.gitGraph.stashDefaultMessage')
-                            "
-                          >
-                            {{ item.stash.message || t("workspace.gitGraph.stashDefaultMessage") }}
-                          </span>
-                        </div>
-                      </td>
-                      <td
-                        class="ws-gg-cell ws-gg-cell-date"
-                        :title="formatFullCommitDate(item.stash.createdAt)"
-                      >
-                        {{ formatShortCommitDate(item.stash.createdAt) }}
-                      </td>
-                      <td
-                        class="ws-gg-cell ws-gg-cell-author"
-                        :title="item.stash.branchName || t('workspace.gitGraph.stashBadge')"
-                      >
-                        {{ item.stash.branchName || t("workspace.gitGraph.stashBadge") }}
-                      </td>
-                      <td class="ws-gg-cell ws-gg-cell-commit">
-                        <button
-                          type="button"
-                          class="ws-gg-sha-btn"
-                          :class="{ 'is-copied': copiedSha === item.stash.sha }"
-                          :title="
-                            copiedSha === item.stash.sha
-                              ? t('workspace.gitGraph.copiedSha', { sha: item.stash.shortSha })
-                              : t('workspace.gitGraph.copySha', { sha: item.stash.sha })
-                          "
-                          :aria-label="
-                            copiedSha === item.stash.sha
-                              ? t('workspace.gitGraph.copiedSha', { sha: item.stash.shortSha })
-                              : t('workspace.gitGraph.copySha', { sha: item.stash.sha })
-                          "
-                          data-testid="ws-gg-copy-stash-sha"
-                          @click.stop="copyCommitSha(item.stash.sha)"
-                        >
-                          <span class="ws-gg-sha-text">{{ item.stash.shortSha }}</span>
-                          <Check
-                            v-if="copiedSha === item.stash.sha"
-                            :size="11"
-                            aria-hidden="true"
-                          />
-                          <Copy v-else class="ws-gg-copy-icon" :size="11" aria-hidden="true" />
-                        </button>
-                      </td>
-                    </tr>
+                  <WorkspaceGitInlineDetailRow
+                    v-if="showUncommittedRow && gitGraph.uncommittedSelected.value"
+                    :row-layout="uncommittedRowLayout"
+                    :max-lanes="graphMaxLanes"
+                    :graph-column-width="graphColumnWidth"
+                    :height-px="uncommittedInlineHeightPx"
+                    :narrow="isInlineNarrow"
+                    row-test-id="ws-gg-uncommitted-panel"
+                    rail-test-id="ws-gg-uncommitted-inline-rail"
+                    resizer-test-id="ws-gg-uncommitted-resizer"
+                    :resizer-aria-label="t('workspace.gitGraph.uncommittedInlineResizerAria')"
+                    @resize-start="onInlineResizerMouseDown"
+                    @resize-reset="onResetInlineDetailHeight"
+                  >
+                    <div class="ws-gg-uc-inline-body" :class="{ 'is-narrow': isInlineNarrow }">
+                      <div class="ws-gg-uc-inline-summary">
+                        <p class="ws-gg-uc-inline-summary-text">
+                          {{
+                            gitGraph.pathFilter.value
+                              ? t("workspace.gitGraph.uncommittedInlineFilteredSummary", {
+                                  path: gitGraph.pathFilter.value,
+                                })
+                              : t("workspace.gitGraph.uncommittedInlineSummary")
+                          }}
+                        </p>
 
-                    <tr
-                      v-else
-                      class="ws-gg-row"
-                      :class="commitRowClass(item.commit.sha)"
-                      :aria-selected="isRowSelectedOrCompared(item.commit.sha)"
-                      :data-commit-sha="item.commit.sha"
-                      data-testid="ws-gg-row"
-                      tabindex="0"
-                      @click="onCommitRowClick($event, item.commit.sha)"
-                      @keydown.enter.self.prevent="onSelectCommitRow(item.commit.sha)"
-                      @keydown.space.self.prevent="onSelectCommitRow(item.commit.sha)"
-                    >
-                      <td
-                        class="ws-gg-cell ws-gg-cell-graph"
-                        :style="{
-                          width: `${graphColumnWidth}px`,
-                          minWidth: `${graphColumnWidth}px`,
-                        }"
-                      >
-                        <WorkspaceGitGraphSvgCell
-                          v-if="item.layout"
-                          :row="item.layout"
-                          :max-lanes="graphMaxLanes"
-                        />
-                      </td>
-                      <td class="ws-gg-cell ws-gg-cell-desc">
-                        <div class="ws-gg-desc-inner">
+                        <div class="ws-gg-uc-inline-meta">
                           <span
-                            v-if="gitGraph.compareTarget.value?.baseSha === item.commit.sha"
-                            class="ws-gg-compare-pill is-base"
-                            data-testid="ws-gg-compare-base-badge"
+                            v-if="uncommittedCounts.staged > 0"
+                            class="ws-gg-uc-badge is-staged"
                           >
-                            {{ t("workspace.gitGraph.compareBaseBadge") }}
+                            {{
+                              t("workspace.gitGraph.uncommittedStagedCount", {
+                                count: uncommittedCounts.staged,
+                              })
+                            }}
                           </span>
                           <span
-                            v-else-if="
-                              !gitGraph.compareTarget.value?.headIsWorking &&
-                              gitGraph.compareTarget.value?.headSha === item.commit.sha
+                            v-if="uncommittedCounts.unstaged > 0"
+                            class="ws-gg-uc-badge is-unstaged"
+                          >
+                            {{
+                              t("workspace.gitGraph.uncommittedUnstagedCount", {
+                                count: uncommittedCounts.unstaged,
+                              })
+                            }}
+                          </span>
+                          <span
+                            v-if="uncommittedCounts.conflicted > 0"
+                            class="ws-gg-uc-badge is-conflicted"
+                          >
+                            {{
+                              t("workspace.gitGraph.uncommittedConflictedCount", {
+                                count: uncommittedCounts.conflicted,
+                              })
+                            }}
+                          </span>
+                          <span
+                            v-if="
+                              uncommittedTotalStats.insertions > 0 ||
+                              uncommittedTotalStats.deletions > 0
                             "
-                            class="ws-gg-compare-pill is-head"
-                            data-testid="ws-gg-compare-head-badge"
+                            class="ws-gg-uc-inline-totals"
                           >
-                            {{ t("workspace.gitGraph.compareHeadBadge") }}
-                          </span>
-                          <span
-                            v-else-if="
-                              !gitGraph.compareTarget.value &&
-                              gitGraph.compareAnchorSha.value === item.commit.sha
-                            "
-                            class="ws-gg-compare-pill is-anchor"
-                            data-testid="ws-gg-compare-anchor-badge"
-                          >
-                            {{ t("workspace.gitGraph.compareAnchorBadge") }}
-                          </span>
-
-                          <span
-                            v-if="item.commit.isHead && gitGraph.isDetached.value"
-                            class="ws-gg-ref-badge is-head"
-                            data-testid="ws-gg-ref-badge"
-                          >
-                            {{ t("workspace.gitGraph.headBadge") }}
-                          </span>
-                          <span
-                            v-for="refItem in item.commit.refs"
-                            :key="refItem.fullName"
-                            class="ws-gg-ref-badge"
-                            :class="refBadgeClass(refItem)"
-                            :title="formatRefBadgeTitle(refItem)"
-                            :data-ref-full-name="refItem.fullName"
-                            data-testid="ws-gg-ref-badge"
-                          >
-                            <Tag v-if="refItem.kind === 'tag'" :size="10" aria-hidden="true" />
-                            <Globe
-                              v-else-if="refItem.kind === 'remote'"
-                              :size="10"
-                              aria-hidden="true"
-                            />
-                            <GitBranch v-else :size="10" aria-hidden="true" />
-                            <span class="ws-gg-ref-name">{{ refItem.name }}</span>
                             <span
-                              v-if="hasOtherWorktreeCheckout(refItem)"
-                              class="ws-gg-worktree-badge"
-                              :title="formatWorktreeTooltip(refItem.checkedOutWorktree!)"
-                              data-testid="ws-gg-worktree-badge"
+                              v-if="uncommittedTotalStats.insertions > 0"
+                              class="ws-gg-uc-stat-add"
                             >
-                              <FolderGit2 :size="10" aria-hidden="true" />
-                              <span>{{ formatWorktreeLabel(refItem.checkedOutWorktree!) }}</span>
+                              +{{ uncommittedTotalStats.insertions }}
+                            </span>
+                            <span
+                              v-if="uncommittedTotalStats.deletions > 0"
+                              class="ws-gg-uc-stat-del"
+                            >
+                              -{{ uncommittedTotalStats.deletions }}
                             </span>
                           </span>
-                          <span
-                            class="ws-gg-subject"
-                            :class="{ 'is-empty': !item.commit.subject }"
-                            :title="item.commit.subject || t('workspace.gitGraph.noSubject')"
-                          >
-                            {{ item.commit.subject || t("workspace.gitGraph.noSubject") }}
-                          </span>
                         </div>
-                      </td>
-                      <td
-                        class="ws-gg-cell ws-gg-cell-date"
-                        :title="formatFullCommitDate(item.commit.committedAt)"
-                      >
-                        {{ formatShortCommitDate(item.commit.committedAt) }}
-                      </td>
-                      <td
-                        class="ws-gg-cell ws-gg-cell-author"
-                        :title="formatAuthorTitle(item.commit.authorName, item.commit.authorEmail)"
-                      >
-                        {{ item.commit.authorName }}
-                      </td>
-                      <td class="ws-gg-cell ws-gg-cell-commit">
+
+                        <div class="ws-gg-uc-inline-footer">
+                          <p class="ws-gg-uc-inline-hint">
+                            {{ t("workspace.gitGraph.uncommittedDetailHint") }}
+                          </p>
+                          <button
+                            type="button"
+                            class="ws-gg-uc-inline-stash-btn"
+                            :disabled="isActionBusy"
+                            data-testid="ws-gg-uncommitted-stash-btn"
+                            @click="onContextOpenStashPush"
+                          >
+                            <Archive :size="12" aria-hidden="true" />
+                            <span>{{ t("workspace.gitGraph.menuStashPush") }}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="ws-gg-uc-inline-files">
+                        <WorkspaceGitChangedFiles
+                          ref="uncommittedFilesRef"
+                          variant="inline"
+                          :view-mode="uncommittedFilesViewMode"
+                          :show-filter="uncommittedFilterOpen"
+                          :files="filteredUncommittedFiles"
+                          :total-files="filteredUncommittedFiles.length"
+                          :truncated="Boolean(currentRootChanges?.truncated)"
+                          mode="uncommitted"
+                          :can-view-snapshot="false"
+                          @select-file="onOpenUncommittedFileDiff"
+                          @view-working-file="onOpenWorkingFile"
+                          @view-file-history="onViewFileHistory"
+                          @update:view-mode="setUncommittedFilesViewMode"
+                        />
+                      </div>
+
+                      <div class="ws-gg-uc-inline-rail" role="toolbar">
                         <button
                           type="button"
-                          class="ws-gg-sha-btn"
-                          :class="{ 'is-copied': copiedSha === item.commit.sha }"
+                          class="ws-gg-uc-rail-btn"
+                          :title="t('workspace.gitGraph.detailClose')"
+                          :aria-label="t('workspace.gitGraph.detailClose')"
+                          data-testid="ws-gg-uncommitted-close"
+                          @click="gitGraph.selectUncommitted(false)"
+                        >
+                          <X :size="14" aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
+                          class="ws-gg-uc-rail-btn"
+                          :class="{ 'is-active': uncommittedFilesViewMode === 'tree' }"
+                          :title="t('workspace.gitGraph.filesViewTree')"
+                          :aria-label="t('workspace.gitGraph.filesViewTree')"
+                          :aria-pressed="uncommittedFilesViewMode === 'tree'"
+                          data-testid="ws-gg-uncommitted-view-tree"
+                          @click="setUncommittedFilesViewMode('tree')"
+                        >
+                          <FolderTree :size="13" aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
+                          class="ws-gg-uc-rail-btn"
+                          :class="{ 'is-active': uncommittedFilesViewMode === 'list' }"
+                          :title="t('workspace.gitGraph.filesViewList')"
+                          :aria-label="t('workspace.gitGraph.filesViewList')"
+                          :aria-pressed="uncommittedFilesViewMode === 'list'"
+                          data-testid="ws-gg-uncommitted-view-list"
+                          @click="setUncommittedFilesViewMode('list')"
+                        >
+                          <List :size="13" aria-hidden="true" />
+                        </button>
+
+                        <span class="ws-gg-uc-rail-sep" aria-hidden="true" />
+
+                        <button
+                          v-if="uncommittedFilesViewMode === 'tree' && uncommittedHasDirs"
+                          type="button"
+                          class="ws-gg-uc-rail-btn"
                           :title="
-                            copiedSha === item.commit.sha
-                              ? t('workspace.gitGraph.copiedSha', { sha: item.commit.shortSha })
-                              : t('workspace.gitGraph.copySha', { sha: item.commit.sha })
+                            uncommittedAllDirsExpanded
+                              ? t('workspace.gitGraph.filesCollapseAll')
+                              : t('workspace.gitGraph.filesExpandAll')
                           "
                           :aria-label="
-                            copiedSha === item.commit.sha
-                              ? t('workspace.gitGraph.copiedSha', { sha: item.commit.shortSha })
-                              : t('workspace.gitGraph.copySha', { sha: item.commit.sha })
+                            uncommittedAllDirsExpanded
+                              ? t('workspace.gitGraph.filesCollapseAll')
+                              : t('workspace.gitGraph.filesExpandAll')
                           "
-                          data-testid="ws-gg-copy-sha"
-                          @click.stop="copyCommitSha(item.commit.sha)"
+                          data-testid="ws-gg-uncommitted-expand-toggle"
+                          @click="onToggleUncommittedExpandAll"
                         >
-                          <span class="ws-gg-sha-text">{{ item.commit.shortSha }}</span>
-                          <Check
-                            v-if="copiedSha === item.commit.sha"
-                            :size="11"
+                          <ChevronsDownUp
+                            v-if="uncommittedAllDirsExpanded"
+                            :size="13"
                             aria-hidden="true"
                           />
-                          <Copy v-else class="ws-gg-copy-icon" :size="11" aria-hidden="true" />
+                          <ChevronsUpDown v-else :size="13" aria-hidden="true" />
                         </button>
-                      </td>
-                    </tr>
+
+                        <button
+                          type="button"
+                          class="ws-gg-uc-rail-btn"
+                          :class="{ 'is-active': uncommittedFilterOpen }"
+                          :title="t('workspace.gitGraph.uncommittedInlineFilterToggle')"
+                          :aria-label="t('workspace.gitGraph.uncommittedInlineFilterToggle')"
+                          :aria-pressed="uncommittedFilterOpen"
+                          data-testid="ws-gg-uncommitted-filter-toggle"
+                          @click="onToggleUncommittedFilter"
+                        >
+                          <Search :size="13" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </WorkspaceGitInlineDetailRow>
+
+                  <WorkspaceGitInlineDetailRow
+                    v-else-if="
+                      (showUncommittedRow && compareInlineAnchor === 'uncommitted') ||
+                      compareInlineAnchor === 'fallback'
+                    "
+                    :row-layout="
+                      compareInlineAnchor === 'uncommitted' ? uncommittedRowLayout : null
+                    "
+                    :max-lanes="graphMaxLanes"
+                    :graph-column-width="graphColumnWidth"
+                    :height-px="compareInlineHeightPx"
+                    :narrow="isInlineNarrow"
+                    row-test-id="ws-gg-compare-panel"
+                    rail-test-id="ws-gg-compare-inline-rail"
+                    resizer-test-id="ws-gg-compare-resizer"
+                    :resizer-aria-label="t('workspace.gitGraph.detailResizerAria')"
+                    @resize-start="onInlineResizerMouseDown"
+                    @resize-reset="onResetInlineDetailHeight"
+                  >
+                    <div class="ws-gg-uc-inline-body" :class="{ 'is-narrow': isInlineNarrow }">
+                      <div class="ws-gg-uc-inline-summary">
+                        <div class="ws-gg-inline-panel-head">
+                          <ArrowLeftRight :size="13" aria-hidden="true" />
+                          <span class="ws-gg-mono ws-gg-inline-panel-title">
+                            {{ compareHeaderTitle }}
+                          </span>
+                        </div>
+
+                        <div
+                          v-if="gitGraph.compareLoading.value && !gitGraph.compareDetail.value"
+                          class="ws-gg-panel-state"
+                          data-testid="ws-gg-compare-loading"
+                        >
+                          <LoaderCircle class="ws-gg-spin" :size="16" aria-hidden="true" />
+                          <span>{{ t("workspace.gitGraph.compareLoading") }}</span>
+                        </div>
+
+                        <div
+                          v-else-if="gitGraph.compareError.value && !gitGraph.compareDetail.value"
+                          class="ws-gg-panel-state is-error"
+                          data-testid="ws-gg-compare-error"
+                        >
+                          <AlertCircle :size="16" aria-hidden="true" />
+                          <span>{{ t("workspace.gitGraph.compareLoadError") }}</span>
+                          <button type="button" class="ws-gg-action-btn" @click="onRetryCompare">
+                            {{ t("workspace.sidebar.retry") }}
+                          </button>
+                        </div>
+
+                        <template v-else-if="gitGraph.compareDetail.value">
+                          <div class="ws-gg-compare-inline-endpoints">
+                            <div class="ws-gg-compare-endpoint">
+                              <span class="ws-gg-compare-pill is-base">
+                                {{ t("workspace.gitGraph.compareBaseBadge") }}
+                              </span>
+                              <span class="ws-gg-mono">{{
+                                gitGraph.compareDetail.value.baseCommit.shortSha
+                              }}</span>
+                              <span class="ws-gg-compare-subject">
+                                {{
+                                  gitGraph.compareDetail.value.baseCommit.subject ||
+                                  t("workspace.gitGraph.noSubject")
+                                }}
+                              </span>
+                            </div>
+                            <div class="ws-gg-compare-endpoint">
+                              <span class="ws-gg-compare-pill is-head">
+                                {{ t("workspace.gitGraph.compareHeadBadge") }}
+                              </span>
+                              <template v-if="gitGraph.compareDetail.value.headIsWorking">
+                                <span class="ws-gg-compare-subject">
+                                  {{ t("workspace.gitGraph.compareDiffWorkingLabel") }}
+                                </span>
+                              </template>
+                              <template v-else-if="gitGraph.compareDetail.value.headCommit">
+                                <span class="ws-gg-mono">
+                                  {{ gitGraph.compareDetail.value.headCommit.shortSha }}
+                                </span>
+                                <span class="ws-gg-compare-subject">
+                                  {{
+                                    gitGraph.compareDetail.value.headCommit.subject ||
+                                    t("workspace.gitGraph.noSubject")
+                                  }}
+                                </span>
+                              </template>
+                            </div>
+                          </div>
+
+                          <div class="ws-gg-uc-inline-footer">
+                            <div class="ws-gg-inline-stats-caption">
+                              <span>
+                                {{
+                                  t("workspace.gitGraph.filesChanged", {
+                                    count: gitGraph.compareDetail.value.totalFiles,
+                                  })
+                                }}
+                              </span>
+                              <span
+                                v-if="gitGraph.compareDetail.value.stats.insertions > 0"
+                                class="ws-gg-uc-stat-add"
+                              >
+                                +{{ gitGraph.compareDetail.value.stats.insertions }}
+                              </span>
+                              <span
+                                v-if="gitGraph.compareDetail.value.stats.deletions > 0"
+                                class="ws-gg-uc-stat-del"
+                              >
+                                -{{ gitGraph.compareDetail.value.stats.deletions }}
+                              </span>
+                            </div>
+                            <button
+                              v-if="
+                                gitGraph.compareTarget.value &&
+                                !gitGraph.compareTarget.value.headIsWorking
+                              "
+                              type="button"
+                              class="ws-gg-uc-inline-stash-btn"
+                              :disabled="gitGraph.compareLoading.value"
+                              data-testid="ws-gg-compare-swap"
+                              @click="gitGraph.swapCompareDirection()"
+                            >
+                              <ArrowLeftRight :size="12" aria-hidden="true" />
+                              <span>{{ t("workspace.gitGraph.compareSwapDirection") }}</span>
+                            </button>
+                          </div>
+                        </template>
+                      </div>
+
+                      <div class="ws-gg-uc-inline-files">
+                        <WorkspaceGitChangedFiles
+                          v-if="gitGraph.compareDetail.value"
+                          ref="compareFilesRef"
+                          variant="inline"
+                          :view-mode="uncommittedFilesViewMode"
+                          :show-filter="compareFilterOpen"
+                          :files="gitGraph.compareDetail.value.files"
+                          :total-files="gitGraph.compareDetail.value.totalFiles"
+                          :truncated="gitGraph.compareDetail.value.truncated"
+                          :stats="gitGraph.compareDetail.value.stats"
+                          :empty-text="t('workspace.gitGraph.compareNoChanges')"
+                          mode="compare"
+                          :can-view-snapshot="false"
+                          @select-file="onOpenCompareDiff"
+                          @view-working-file="onOpenWorkingFile"
+                          @view-file-history="onViewFileHistory"
+                          @update:view-mode="setUncommittedFilesViewMode"
+                        />
+                      </div>
+
+                      <div class="ws-gg-uc-inline-rail" role="toolbar">
+                        <button
+                          type="button"
+                          class="ws-gg-uc-rail-btn"
+                          :title="t('workspace.gitGraph.compareClose')"
+                          :aria-label="t('workspace.gitGraph.compareClose')"
+                          data-testid="ws-gg-compare-close"
+                          @click="gitGraph.clearCompare()"
+                        >
+                          <X :size="14" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          class="ws-gg-uc-rail-btn"
+                          :class="{ 'is-active': uncommittedFilesViewMode === 'tree' }"
+                          :title="t('workspace.gitGraph.filesViewTree')"
+                          :aria-label="t('workspace.gitGraph.filesViewTree')"
+                          :aria-pressed="uncommittedFilesViewMode === 'tree'"
+                          @click="setUncommittedFilesViewMode('tree')"
+                        >
+                          <FolderTree :size="13" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          class="ws-gg-uc-rail-btn"
+                          :class="{ 'is-active': uncommittedFilesViewMode === 'list' }"
+                          :title="t('workspace.gitGraph.filesViewList')"
+                          :aria-label="t('workspace.gitGraph.filesViewList')"
+                          :aria-pressed="uncommittedFilesViewMode === 'list'"
+                          @click="setUncommittedFilesViewMode('list')"
+                        >
+                          <List :size="13" aria-hidden="true" />
+                        </button>
+                        <span class="ws-gg-uc-rail-sep" aria-hidden="true" />
+                        <button
+                          type="button"
+                          class="ws-gg-uc-rail-btn"
+                          :class="{ 'is-active': compareFilterOpen }"
+                          :title="t('workspace.gitGraph.filesFilterPlaceholder')"
+                          :aria-label="t('workspace.gitGraph.filesFilterPlaceholder')"
+                          :aria-pressed="compareFilterOpen"
+                          @click="onToggleCompareFilter"
+                        >
+                          <Search :size="13" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </WorkspaceGitInlineDetailRow>
+
+                  <template v-for="item in displayRows" :key="item.key">
+                    <template v-if="item.kind === 'stash'">
+                      <tr
+                        class="ws-gg-row ws-gg-stash-row"
+                        :class="{
+                          'is-selected': gitGraph.selectedStashIndex.value === item.stash.index,
+                          'is-expanded': gitGraph.selectedStashIndex.value === item.stash.index,
+                        }"
+                        :aria-selected="gitGraph.selectedStashIndex.value === item.stash.index"
+                        :aria-expanded="gitGraph.selectedStashIndex.value === item.stash.index"
+                        :data-stash-index="item.stash.index"
+                        data-testid="ws-gg-stash-row"
+                        tabindex="0"
+                        @click="onToggleStashRow(item.stash.index)"
+                        @keydown.enter.self.prevent="onToggleStashRow(item.stash.index)"
+                        @keydown.space.self.prevent="onToggleStashRow(item.stash.index)"
+                      >
+                        <td
+                          class="ws-gg-cell ws-gg-cell-graph"
+                          :style="{
+                            width: `${graphColumnWidth}px`,
+                            minWidth: `${graphColumnWidth}px`,
+                          }"
+                        >
+                          <WorkspaceGitGraphSvgCell :row="item.layout" :max-lanes="graphMaxLanes" />
+                        </td>
+                        <td class="ws-gg-cell ws-gg-cell-desc">
+                          <div class="ws-gg-desc-inner">
+                            <span
+                              class="ws-gg-ref-badge is-stash"
+                              :title="item.stash.selector"
+                              data-testid="ws-gg-stash-badge"
+                            >
+                              <Archive :size="10" aria-hidden="true" />
+                              <span>{{ item.stash.selector }}</span>
+                            </span>
+                            <span
+                              class="ws-gg-subject"
+                              :class="{ 'is-empty': !item.stash.message }"
+                              :title="
+                                item.stash.message || t('workspace.gitGraph.stashDefaultMessage')
+                              "
+                            >
+                              {{
+                                item.stash.message || t("workspace.gitGraph.stashDefaultMessage")
+                              }}
+                            </span>
+                          </div>
+                        </td>
+                        <td
+                          class="ws-gg-cell ws-gg-cell-date"
+                          :title="formatFullCommitDate(item.stash.createdAt)"
+                        >
+                          {{ formatShortCommitDate(item.stash.createdAt) }}
+                        </td>
+                        <td
+                          class="ws-gg-cell ws-gg-cell-author"
+                          :title="item.stash.branchName || t('workspace.gitGraph.stashBadge')"
+                        >
+                          {{ item.stash.branchName || t("workspace.gitGraph.stashBadge") }}
+                        </td>
+                        <td class="ws-gg-cell ws-gg-cell-commit">
+                          <button
+                            type="button"
+                            class="ws-gg-sha-btn"
+                            :class="{ 'is-copied': copiedSha === item.stash.sha }"
+                            :title="
+                              copiedSha === item.stash.sha
+                                ? t('workspace.gitGraph.copiedSha', { sha: item.stash.shortSha })
+                                : t('workspace.gitGraph.copySha', { sha: item.stash.sha })
+                            "
+                            :aria-label="
+                              copiedSha === item.stash.sha
+                                ? t('workspace.gitGraph.copiedSha', { sha: item.stash.shortSha })
+                                : t('workspace.gitGraph.copySha', { sha: item.stash.sha })
+                            "
+                            data-testid="ws-gg-copy-stash-sha"
+                            @click.stop="copyCommitSha(item.stash.sha)"
+                          >
+                            <span class="ws-gg-sha-text">{{ item.stash.shortSha }}</span>
+                            <Check
+                              v-if="copiedSha === item.stash.sha"
+                              :size="11"
+                              aria-hidden="true"
+                            />
+                            <Copy v-else class="ws-gg-copy-icon" :size="11" aria-hidden="true" />
+                          </button>
+                        </td>
+                      </tr>
+
+                      <WorkspaceGitInlineDetailRow
+                        v-if="gitGraph.selectedStashIndex.value === item.stash.index"
+                        :row-layout="item.layout"
+                        :max-lanes="graphMaxLanes"
+                        :graph-column-width="graphColumnWidth"
+                        :height-px="stashInlineHeightPx"
+                        :narrow="isInlineNarrow"
+                        row-test-id="ws-gg-stash-panel"
+                        rail-test-id="ws-gg-stash-inline-rail"
+                        resizer-test-id="ws-gg-stash-resizer"
+                        :resizer-aria-label="t('workspace.gitGraph.detailResizerAria')"
+                        @resize-start="onInlineResizerMouseDown"
+                        @resize-reset="onResetInlineDetailHeight"
+                      >
+                        <div class="ws-gg-uc-inline-body" :class="{ 'is-narrow': isInlineNarrow }">
+                          <div class="ws-gg-uc-inline-summary">
+                            <div class="ws-gg-inline-panel-head">
+                              <Archive :size="13" aria-hidden="true" />
+                              <span class="ws-gg-mono ws-gg-inline-panel-title">
+                                {{ activeStashSelector }}
+                              </span>
+                            </div>
+
+                            <div
+                              v-if="
+                                gitGraph.stashDetailLoading.value && !gitGraph.stashDetail.value
+                              "
+                              class="ws-gg-panel-state"
+                              data-testid="ws-gg-stash-loading"
+                            >
+                              <LoaderCircle class="ws-gg-spin" :size="16" aria-hidden="true" />
+                              <span>{{ t("workspace.gitGraph.stashDetailLoading") }}</span>
+                            </div>
+
+                            <div
+                              v-else-if="
+                                gitGraph.stashDetailError.value && !gitGraph.stashDetail.value
+                              "
+                              class="ws-gg-panel-state is-error"
+                              data-testid="ws-gg-stash-error"
+                            >
+                              <AlertCircle :size="16" aria-hidden="true" />
+                              <span>{{ t("workspace.gitGraph.stashDetailLoadError") }}</span>
+                              <button
+                                type="button"
+                                class="ws-gg-action-btn"
+                                @click="onRetryStashDetail"
+                              >
+                                {{ t("workspace.sidebar.retry") }}
+                              </button>
+                            </div>
+
+                            <template v-else-if="gitGraph.stashDetail.value">
+                              <p class="ws-gg-uc-inline-summary-text">
+                                {{
+                                  gitGraph.stashDetail.value.message ||
+                                  t("workspace.gitGraph.stashDefaultMessage")
+                                }}
+                              </p>
+
+                              <div class="ws-gg-stash-inline-meta">
+                                <span class="ws-gg-stash-meta-item">
+                                  <span class="ws-gg-stash-meta-label">
+                                    {{ t("workspace.gitGraph.stashDetailParentLabel") }}:
+                                  </span>
+                                  <button
+                                    type="button"
+                                    class="ws-gg-stash-parent-link ws-gg-mono"
+                                    @click="onSelectParent(gitGraph.stashDetail.value.parentSha)"
+                                  >
+                                    {{ gitGraph.stashDetail.value.parentSha.slice(0, 8) }}
+                                  </button>
+                                </span>
+                                <span
+                                  v-if="gitGraph.stashDetail.value.branchName"
+                                  class="ws-gg-stash-meta-item"
+                                >
+                                  <span class="ws-gg-stash-meta-label">
+                                    {{ t("workspace.gitGraph.stashDetailBranchLabel") }}:
+                                  </span>
+                                  <span>{{ gitGraph.stashDetail.value.branchName }}</span>
+                                </span>
+                                <span
+                                  v-if="gitGraph.stashDetail.value.createdAt"
+                                  class="ws-gg-stash-meta-item"
+                                >
+                                  <span class="ws-gg-stash-meta-label">
+                                    {{ t("workspace.gitGraph.stashDetailCreatedLabel") }}:
+                                  </span>
+                                  <span>{{
+                                    formatFullCommitDate(gitGraph.stashDetail.value.createdAt)
+                                  }}</span>
+                                </span>
+                              </div>
+
+                              <div v-if="activeStashSummary" class="ws-gg-stash-inline-actions">
+                                <button
+                                  type="button"
+                                  class="ws-gg-panel-btn"
+                                  :disabled="isActionBusy"
+                                  data-testid="ws-gg-stash-panel-apply"
+                                  @click="onContextStashApply(activeStashSummary)"
+                                >
+                                  {{ t("workspace.gitGraph.menuStashApply") }}
+                                </button>
+                                <button
+                                  type="button"
+                                  class="ws-gg-panel-btn"
+                                  :disabled="isActionBusy"
+                                  data-testid="ws-gg-stash-panel-pop"
+                                  @click="onContextStashPop(activeStashSummary)"
+                                >
+                                  {{ t("workspace.gitGraph.menuStashPop") }}
+                                </button>
+                                <button
+                                  type="button"
+                                  class="ws-gg-panel-btn is-danger"
+                                  :disabled="isActionBusy"
+                                  data-testid="ws-gg-stash-panel-drop"
+                                  @click="onContextStashDrop(activeStashSummary)"
+                                >
+                                  {{ t("workspace.gitGraph.menuStashDrop") }}
+                                </button>
+                              </div>
+                            </template>
+                          </div>
+
+                          <div class="ws-gg-uc-inline-files">
+                            <WorkspaceGitChangedFiles
+                              v-if="gitGraph.stashDetail.value"
+                              ref="stashFilesRef"
+                              variant="inline"
+                              :view-mode="uncommittedFilesViewMode"
+                              :show-filter="stashFilterOpen"
+                              :files="gitGraph.stashDetail.value.files"
+                              :total-files="gitGraph.stashDetail.value.totalFiles"
+                              :truncated="gitGraph.stashDetail.value.truncated"
+                              :stats="gitGraph.stashDetail.value.stats"
+                              :empty-text="t('workspace.gitGraph.stashNoChangedFiles')"
+                              mode="stash"
+                              :can-view-snapshot="false"
+                              @select-file="onOpenStashFileDiff"
+                              @view-working-file="onOpenWorkingFile"
+                              @view-file-history="onViewFileHistory"
+                              @update:view-mode="setUncommittedFilesViewMode"
+                            />
+                          </div>
+
+                          <div class="ws-gg-uc-inline-rail" role="toolbar">
+                            <button
+                              type="button"
+                              class="ws-gg-uc-rail-btn"
+                              :title="t('workspace.gitGraph.detailClose')"
+                              :aria-label="t('workspace.gitGraph.detailClose')"
+                              data-testid="ws-gg-stash-close"
+                              @click="gitGraph.selectStash(null)"
+                            >
+                              <X :size="14" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              class="ws-gg-uc-rail-btn"
+                              :class="{ 'is-active': uncommittedFilesViewMode === 'tree' }"
+                              :title="t('workspace.gitGraph.filesViewTree')"
+                              :aria-label="t('workspace.gitGraph.filesViewTree')"
+                              :aria-pressed="uncommittedFilesViewMode === 'tree'"
+                              @click="setUncommittedFilesViewMode('tree')"
+                            >
+                              <FolderTree :size="13" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              class="ws-gg-uc-rail-btn"
+                              :class="{ 'is-active': uncommittedFilesViewMode === 'list' }"
+                              :title="t('workspace.gitGraph.filesViewList')"
+                              :aria-label="t('workspace.gitGraph.filesViewList')"
+                              :aria-pressed="uncommittedFilesViewMode === 'list'"
+                              @click="setUncommittedFilesViewMode('list')"
+                            >
+                              <List :size="13" aria-hidden="true" />
+                            </button>
+                            <span class="ws-gg-uc-rail-sep" aria-hidden="true" />
+                            <button
+                              type="button"
+                              class="ws-gg-uc-rail-btn"
+                              :class="{ 'is-active': stashFilterOpen }"
+                              :title="t('workspace.gitGraph.filesFilterPlaceholder')"
+                              :aria-label="t('workspace.gitGraph.filesFilterPlaceholder')"
+                              :aria-pressed="stashFilterOpen"
+                              @click="onToggleStashFilter"
+                            >
+                              <Search :size="13" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      </WorkspaceGitInlineDetailRow>
+                    </template>
+
+                    <template v-else>
+                      <tr
+                        class="ws-gg-row"
+                        :class="commitRowClass(item.commit.sha)"
+                        :aria-selected="isRowSelectedOrCompared(item.commit.sha)"
+                        :aria-expanded="
+                          item.commit.sha === gitGraph.selectedCommitSha.value ||
+                          compareInlineAnchor === item.commit.sha
+                        "
+                        :data-commit-sha="item.commit.sha"
+                        data-testid="ws-gg-row"
+                        tabindex="0"
+                        @click="onCommitRowClick($event, item.commit.sha)"
+                        @keydown.enter.self.prevent="onToggleCommitRow(item.commit.sha)"
+                        @keydown.space.self.prevent="onToggleCommitRow(item.commit.sha)"
+                      >
+                        <td
+                          class="ws-gg-cell ws-gg-cell-graph"
+                          :style="{
+                            width: `${graphColumnWidth}px`,
+                            minWidth: `${graphColumnWidth}px`,
+                          }"
+                        >
+                          <WorkspaceGitGraphSvgCell
+                            v-if="item.layout"
+                            :row="item.layout"
+                            :max-lanes="graphMaxLanes"
+                          />
+                        </td>
+                        <td class="ws-gg-cell ws-gg-cell-desc">
+                          <div class="ws-gg-desc-inner">
+                            <span
+                              v-if="gitGraph.compareTarget.value?.baseSha === item.commit.sha"
+                              class="ws-gg-compare-pill is-base"
+                              data-testid="ws-gg-compare-base-badge"
+                            >
+                              {{ t("workspace.gitGraph.compareBaseBadge") }}
+                            </span>
+                            <span
+                              v-else-if="
+                                !gitGraph.compareTarget.value?.headIsWorking &&
+                                gitGraph.compareTarget.value?.headSha === item.commit.sha
+                              "
+                              class="ws-gg-compare-pill is-head"
+                              data-testid="ws-gg-compare-head-badge"
+                            >
+                              {{ t("workspace.gitGraph.compareHeadBadge") }}
+                            </span>
+                            <span
+                              v-else-if="
+                                !gitGraph.compareTarget.value &&
+                                gitGraph.compareAnchorSha.value === item.commit.sha
+                              "
+                              class="ws-gg-compare-pill is-anchor"
+                              data-testid="ws-gg-compare-anchor-badge"
+                            >
+                              {{ t("workspace.gitGraph.compareAnchorBadge") }}
+                            </span>
+
+                            <span
+                              v-if="item.commit.isHead && gitGraph.isDetached.value"
+                              class="ws-gg-ref-badge is-head"
+                              data-testid="ws-gg-ref-badge"
+                            >
+                              {{ t("workspace.gitGraph.headBadge") }}
+                            </span>
+                            <span
+                              v-for="refItem in item.commit.refs"
+                              :key="refItem.fullName"
+                              class="ws-gg-ref-badge"
+                              :class="refBadgeClass(refItem)"
+                              :title="formatRefBadgeTitle(refItem)"
+                              :data-ref-full-name="refItem.fullName"
+                              data-testid="ws-gg-ref-badge"
+                            >
+                              <Tag v-if="refItem.kind === 'tag'" :size="10" aria-hidden="true" />
+                              <Globe
+                                v-else-if="refItem.kind === 'remote'"
+                                :size="10"
+                                aria-hidden="true"
+                              />
+                              <GitBranch v-else :size="10" aria-hidden="true" />
+                              <span class="ws-gg-ref-name">{{ refItem.name }}</span>
+                              <span
+                                v-if="hasOtherWorktreeCheckout(refItem)"
+                                class="ws-gg-worktree-badge"
+                                :title="formatWorktreeTooltip(refItem.checkedOutWorktree!)"
+                                data-testid="ws-gg-worktree-badge"
+                              >
+                                <FolderGit2 :size="10" aria-hidden="true" />
+                                <span>{{ formatWorktreeLabel(refItem.checkedOutWorktree!) }}</span>
+                              </span>
+                            </span>
+                            <span
+                              class="ws-gg-subject"
+                              :class="{ 'is-empty': !item.commit.subject }"
+                              :title="item.commit.subject || t('workspace.gitGraph.noSubject')"
+                            >
+                              {{ item.commit.subject || t("workspace.gitGraph.noSubject") }}
+                            </span>
+                          </div>
+                        </td>
+                        <td
+                          class="ws-gg-cell ws-gg-cell-date"
+                          :title="formatFullCommitDate(item.commit.committedAt)"
+                        >
+                          {{ formatShortCommitDate(item.commit.committedAt) }}
+                        </td>
+                        <td
+                          class="ws-gg-cell ws-gg-cell-author"
+                          :title="
+                            formatAuthorTitle(item.commit.authorName, item.commit.authorEmail)
+                          "
+                        >
+                          {{ item.commit.authorName }}
+                        </td>
+                        <td class="ws-gg-cell ws-gg-cell-commit">
+                          <button
+                            type="button"
+                            class="ws-gg-sha-btn"
+                            :class="{ 'is-copied': copiedSha === item.commit.sha }"
+                            :title="
+                              copiedSha === item.commit.sha
+                                ? t('workspace.gitGraph.copiedSha', { sha: item.commit.shortSha })
+                                : t('workspace.gitGraph.copySha', { sha: item.commit.sha })
+                            "
+                            :aria-label="
+                              copiedSha === item.commit.sha
+                                ? t('workspace.gitGraph.copiedSha', { sha: item.commit.shortSha })
+                                : t('workspace.gitGraph.copySha', { sha: item.commit.sha })
+                            "
+                            data-testid="ws-gg-copy-sha"
+                            @click.stop="copyCommitSha(item.commit.sha)"
+                          >
+                            <span class="ws-gg-sha-text">{{ item.commit.shortSha }}</span>
+                            <Check
+                              v-if="copiedSha === item.commit.sha"
+                              :size="11"
+                              aria-hidden="true"
+                            />
+                            <Copy v-else class="ws-gg-copy-icon" :size="11" aria-hidden="true" />
+                          </button>
+                        </td>
+                      </tr>
+
+                      <WorkspaceGitInlineDetailRow
+                        v-if="gitGraph.selectedCommitSha.value === item.commit.sha"
+                        :row-layout="item.layout ?? null"
+                        :max-lanes="graphMaxLanes"
+                        :graph-column-width="graphColumnWidth"
+                        :height-px="commitInlineHeightPx"
+                        :narrow="isInlineNarrow"
+                        rail-test-id="ws-gg-commit-inline-rail"
+                        resizer-test-id="ws-gg-commit-resizer"
+                        :resizer-aria-label="t('workspace.gitGraph.detailResizerAria')"
+                        @resize-start="onInlineResizerMouseDown"
+                        @resize-reset="onResetInlineDetailHeight"
+                      >
+                        <WorkspaceGitCommitDetail
+                          :detail="gitGraph.commitDetail.value"
+                          :loading="gitGraph.commitDetailLoading.value"
+                          :error="gitGraph.commitDetailError.value"
+                          :selected-sha="gitGraph.selectedCommitSha.value"
+                          :selected-commit-summary="gitGraph.selectedCommit.value"
+                          :selected-parent-index="gitGraph.selectedParentIndex.value"
+                          :parent-out-of-view-hint="parentOutOfViewHint"
+                          :can-quote-to-chat="canQuoteToChat"
+                          :narrow="isInlineNarrow"
+                          :files-view-mode="uncommittedFilesViewMode"
+                          @close="onCloseDetail"
+                          @retry="onRetryDetail"
+                          @select-parent="onSelectParent"
+                          @select-parent-index="gitGraph.selectCommitParentIndex"
+                          @open-commit-diff="onOpenCommitDiff"
+                          @open-commit-file="onOpenCommitFile"
+                          @open-working-file="onOpenWorkingFile"
+                          @view-file-history="onViewFileHistory"
+                          @quote-commit="emit('quote-commit', $event)"
+                          @update:files-view-mode="setUncommittedFilesViewMode"
+                        />
+                      </WorkspaceGitInlineDetailRow>
+
+                      <WorkspaceGitInlineDetailRow
+                        v-else-if="compareInlineAnchor === item.commit.sha"
+                        :row-layout="item.layout ?? null"
+                        :max-lanes="graphMaxLanes"
+                        :graph-column-width="graphColumnWidth"
+                        :height-px="compareInlineHeightPx"
+                        :narrow="isInlineNarrow"
+                        row-test-id="ws-gg-compare-panel"
+                        rail-test-id="ws-gg-compare-inline-rail"
+                        resizer-test-id="ws-gg-compare-resizer"
+                        :resizer-aria-label="t('workspace.gitGraph.detailResizerAria')"
+                        @resize-start="onInlineResizerMouseDown"
+                        @resize-reset="onResetInlineDetailHeight"
+                      >
+                        <div class="ws-gg-uc-inline-body" :class="{ 'is-narrow': isInlineNarrow }">
+                          <div class="ws-gg-uc-inline-summary">
+                            <div class="ws-gg-inline-panel-head">
+                              <ArrowLeftRight :size="13" aria-hidden="true" />
+                              <span class="ws-gg-mono ws-gg-inline-panel-title">
+                                {{ compareHeaderTitle }}
+                              </span>
+                            </div>
+
+                            <div
+                              v-if="gitGraph.compareLoading.value && !gitGraph.compareDetail.value"
+                              class="ws-gg-panel-state"
+                              data-testid="ws-gg-compare-loading"
+                            >
+                              <LoaderCircle class="ws-gg-spin" :size="16" aria-hidden="true" />
+                              <span>{{ t("workspace.gitGraph.compareLoading") }}</span>
+                            </div>
+
+                            <div
+                              v-else-if="
+                                gitGraph.compareError.value && !gitGraph.compareDetail.value
+                              "
+                              class="ws-gg-panel-state is-error"
+                              data-testid="ws-gg-compare-error"
+                            >
+                              <AlertCircle :size="16" aria-hidden="true" />
+                              <span>{{ t("workspace.gitGraph.compareLoadError") }}</span>
+                              <button
+                                type="button"
+                                class="ws-gg-action-btn"
+                                @click="onRetryCompare"
+                              >
+                                {{ t("workspace.sidebar.retry") }}
+                              </button>
+                            </div>
+
+                            <template v-else-if="gitGraph.compareDetail.value">
+                              <div class="ws-gg-compare-inline-endpoints">
+                                <div class="ws-gg-compare-endpoint">
+                                  <span class="ws-gg-compare-pill is-base">
+                                    {{ t("workspace.gitGraph.compareBaseBadge") }}
+                                  </span>
+                                  <span class="ws-gg-mono">{{
+                                    gitGraph.compareDetail.value.baseCommit.shortSha
+                                  }}</span>
+                                  <span class="ws-gg-compare-subject">
+                                    {{
+                                      gitGraph.compareDetail.value.baseCommit.subject ||
+                                      t("workspace.gitGraph.noSubject")
+                                    }}
+                                  </span>
+                                </div>
+                                <div class="ws-gg-compare-endpoint">
+                                  <span class="ws-gg-compare-pill is-head">
+                                    {{ t("workspace.gitGraph.compareHeadBadge") }}
+                                  </span>
+                                  <template v-if="gitGraph.compareDetail.value.headIsWorking">
+                                    <span class="ws-gg-compare-subject">
+                                      {{ t("workspace.gitGraph.compareDiffWorkingLabel") }}
+                                    </span>
+                                  </template>
+                                  <template v-else-if="gitGraph.compareDetail.value.headCommit">
+                                    <span class="ws-gg-mono">
+                                      {{ gitGraph.compareDetail.value.headCommit.shortSha }}
+                                    </span>
+                                    <span class="ws-gg-compare-subject">
+                                      {{
+                                        gitGraph.compareDetail.value.headCommit.subject ||
+                                        t("workspace.gitGraph.noSubject")
+                                      }}
+                                    </span>
+                                  </template>
+                                </div>
+                              </div>
+
+                              <div class="ws-gg-uc-inline-footer">
+                                <div class="ws-gg-inline-stats-caption">
+                                  <span>
+                                    {{
+                                      t("workspace.gitGraph.filesChanged", {
+                                        count: gitGraph.compareDetail.value.totalFiles,
+                                      })
+                                    }}
+                                  </span>
+                                  <span
+                                    v-if="gitGraph.compareDetail.value.stats.insertions > 0"
+                                    class="ws-gg-uc-stat-add"
+                                  >
+                                    +{{ gitGraph.compareDetail.value.stats.insertions }}
+                                  </span>
+                                  <span
+                                    v-if="gitGraph.compareDetail.value.stats.deletions > 0"
+                                    class="ws-gg-uc-stat-del"
+                                  >
+                                    -{{ gitGraph.compareDetail.value.stats.deletions }}
+                                  </span>
+                                </div>
+                                <button
+                                  v-if="
+                                    gitGraph.compareTarget.value &&
+                                    !gitGraph.compareTarget.value.headIsWorking
+                                  "
+                                  type="button"
+                                  class="ws-gg-uc-inline-stash-btn"
+                                  :disabled="gitGraph.compareLoading.value"
+                                  data-testid="ws-gg-compare-swap"
+                                  @click="gitGraph.swapCompareDirection()"
+                                >
+                                  <ArrowLeftRight :size="12" aria-hidden="true" />
+                                  <span>{{ t("workspace.gitGraph.compareSwapDirection") }}</span>
+                                </button>
+                              </div>
+                            </template>
+                          </div>
+
+                          <div class="ws-gg-uc-inline-files">
+                            <WorkspaceGitChangedFiles
+                              v-if="gitGraph.compareDetail.value"
+                              ref="compareFilesRef"
+                              variant="inline"
+                              :view-mode="uncommittedFilesViewMode"
+                              :show-filter="compareFilterOpen"
+                              :files="gitGraph.compareDetail.value.files"
+                              :total-files="gitGraph.compareDetail.value.totalFiles"
+                              :truncated="gitGraph.compareDetail.value.truncated"
+                              :stats="gitGraph.compareDetail.value.stats"
+                              :empty-text="t('workspace.gitGraph.compareNoChanges')"
+                              mode="compare"
+                              :can-view-snapshot="false"
+                              @select-file="onOpenCompareDiff"
+                              @view-working-file="onOpenWorkingFile"
+                              @view-file-history="onViewFileHistory"
+                              @update:view-mode="setUncommittedFilesViewMode"
+                            />
+                          </div>
+
+                          <div class="ws-gg-uc-inline-rail" role="toolbar">
+                            <button
+                              type="button"
+                              class="ws-gg-uc-rail-btn"
+                              :title="t('workspace.gitGraph.compareClose')"
+                              :aria-label="t('workspace.gitGraph.compareClose')"
+                              data-testid="ws-gg-compare-close"
+                              @click="gitGraph.clearCompare()"
+                            >
+                              <X :size="14" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              class="ws-gg-uc-rail-btn"
+                              :class="{ 'is-active': uncommittedFilesViewMode === 'tree' }"
+                              :title="t('workspace.gitGraph.filesViewTree')"
+                              :aria-label="t('workspace.gitGraph.filesViewTree')"
+                              :aria-pressed="uncommittedFilesViewMode === 'tree'"
+                              @click="setUncommittedFilesViewMode('tree')"
+                            >
+                              <FolderTree :size="13" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              class="ws-gg-uc-rail-btn"
+                              :class="{ 'is-active': uncommittedFilesViewMode === 'list' }"
+                              :title="t('workspace.gitGraph.filesViewList')"
+                              :aria-label="t('workspace.gitGraph.filesViewList')"
+                              :aria-pressed="uncommittedFilesViewMode === 'list'"
+                              @click="setUncommittedFilesViewMode('list')"
+                            >
+                              <List :size="13" aria-hidden="true" />
+                            </button>
+                            <span class="ws-gg-uc-rail-sep" aria-hidden="true" />
+                            <button
+                              type="button"
+                              class="ws-gg-uc-rail-btn"
+                              :class="{ 'is-active': compareFilterOpen }"
+                              :title="t('workspace.gitGraph.filesFilterPlaceholder')"
+                              :aria-label="t('workspace.gitGraph.filesFilterPlaceholder')"
+                              :aria-pressed="compareFilterOpen"
+                              @click="onToggleCompareFilter"
+                            >
+                              <Search :size="13" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      </WorkspaceGitInlineDetailRow>
+                    </template>
                   </template>
+
+                  <WorkspaceGitInlineDetailRow
+                    v-if="isSelectedCommitOutOfView"
+                    :row-layout="null"
+                    :max-lanes="graphMaxLanes"
+                    :graph-column-width="graphColumnWidth"
+                    :height-px="commitInlineHeightPx"
+                    :narrow="isInlineNarrow"
+                    rail-test-id="ws-gg-commit-inline-rail"
+                    resizer-test-id="ws-gg-commit-resizer"
+                    :resizer-aria-label="t('workspace.gitGraph.detailResizerAria')"
+                    @resize-start="onInlineResizerMouseDown"
+                    @resize-reset="onResetInlineDetailHeight"
+                  >
+                    <WorkspaceGitCommitDetail
+                      :detail="gitGraph.commitDetail.value"
+                      :loading="gitGraph.commitDetailLoading.value"
+                      :error="gitGraph.commitDetailError.value"
+                      :selected-sha="gitGraph.selectedCommitSha.value"
+                      :selected-commit-summary="gitGraph.selectedCommit.value"
+                      :selected-parent-index="gitGraph.selectedParentIndex.value"
+                      :parent-out-of-view-hint="parentOutOfViewHint"
+                      :can-quote-to-chat="canQuoteToChat"
+                      :narrow="isInlineNarrow"
+                      :files-view-mode="uncommittedFilesViewMode"
+                      @close="onCloseDetail"
+                      @retry="onRetryDetail"
+                      @select-parent="onSelectParent"
+                      @select-parent-index="gitGraph.selectCommitParentIndex"
+                      @open-commit-diff="onOpenCommitDiff"
+                      @open-commit-file="onOpenCommitFile"
+                      @open-working-file="onOpenWorkingFile"
+                      @view-file-history="onViewFileHistory"
+                      @quote-commit="emit('quote-commit', $event)"
+                      @update:files-view-mode="setUncommittedFilesViewMode"
+                    />
+                  </WorkspaceGitInlineDetailRow>
                 </tbody>
               </table>
             </div>
@@ -1391,387 +2352,6 @@
           </div>
         </footer>
       </div>
-
-      <template v-if="hasActiveDetailPane">
-        <div
-          class="ws-gg-detail-resizer"
-          :class="`is-${effectiveDetailLayout}`"
-          role="separator"
-          :aria-orientation="effectiveDetailLayout === 'right' ? 'vertical' : 'horizontal'"
-          :aria-label="t('workspace.gitGraph.detailResizerAria')"
-          data-testid="ws-gg-detail-resizer"
-          @mousedown.prevent="onDetailResizerMouseDown"
-        />
-
-        <div class="ws-gg-detail-pane" :style="detailPaneStyle">
-          <WorkspaceGitCommitDetail
-            v-if="gitGraph.selectedCommitSha.value"
-            :detail="gitGraph.commitDetail.value"
-            :loading="gitGraph.commitDetailLoading.value"
-            :error="gitGraph.commitDetailError.value"
-            :selected-sha="gitGraph.selectedCommitSha.value"
-            :selected-commit-summary="gitGraph.selectedCommit.value"
-            :selected-parent-index="gitGraph.selectedParentIndex.value"
-            :parent-out-of-view-hint="parentOutOfViewHint"
-            :layout="effectiveDetailLayout"
-            :can-quote-to-chat="canQuoteToChat"
-            @close="onCloseDetail"
-            @retry="onRetryDetail"
-            @toggle-layout="toggleDetailLayout"
-            @select-parent="onSelectParent"
-            @select-parent-index="gitGraph.selectCommitParentIndex"
-            @open-commit-diff="onOpenCommitDiff"
-            @open-commit-file="onOpenCommitFile"
-            @open-working-file="onOpenWorkingFile"
-            @view-file-history="onViewFileHistory"
-            @quote-commit="emit('quote-commit', $event)"
-          />
-
-          <aside
-            v-else-if="gitGraph.compareTarget.value"
-            class="ws-gg-side-panel"
-            data-testid="ws-gg-compare-panel"
-          >
-            <header class="ws-gg-side-panel-header">
-              <div class="ws-gg-side-panel-title-wrap">
-                <ArrowLeftRight :size="13" aria-hidden="true" />
-                <span class="ws-gg-side-panel-title ws-gg-mono">
-                  {{ compareHeaderTitle }}
-                </span>
-              </div>
-              <div class="ws-gg-side-panel-actions">
-                <button
-                  v-if="!gitGraph.compareTarget.value.headIsWorking"
-                  type="button"
-                  class="ws-gg-panel-btn"
-                  :disabled="gitGraph.compareLoading.value"
-                  :title="t('workspace.gitGraph.compareSwapDirection')"
-                  :aria-label="t('workspace.gitGraph.compareSwapDirection')"
-                  data-testid="ws-gg-compare-swap"
-                  @click="gitGraph.swapCompareDirection()"
-                >
-                  <ArrowLeftRight :size="12" aria-hidden="true" />
-                  <span>{{ t("workspace.gitGraph.compareSwapDirection") }}</span>
-                </button>
-                <button
-                  type="button"
-                  class="ws-gg-panel-icon-btn"
-                  :title="
-                    effectiveDetailLayout === 'right'
-                      ? t('workspace.gitGraph.detailLayoutSwitchBottom')
-                      : t('workspace.gitGraph.detailLayoutSwitchRight')
-                  "
-                  :aria-label="
-                    effectiveDetailLayout === 'right'
-                      ? t('workspace.gitGraph.detailLayoutSwitchBottom')
-                      : t('workspace.gitGraph.detailLayoutSwitchRight')
-                  "
-                  data-testid="ws-gg-detail-layout-toggle"
-                  @click="toggleDetailLayout"
-                >
-                  <Rows2 v-if="effectiveDetailLayout === 'right'" :size="13" aria-hidden="true" />
-                  <Columns2 v-else :size="13" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  class="ws-gg-panel-icon-btn"
-                  :title="t('workspace.gitGraph.compareClose')"
-                  :aria-label="t('workspace.gitGraph.compareClose')"
-                  data-testid="ws-gg-compare-close"
-                  @click="gitGraph.clearCompare()"
-                >
-                  <X :size="14" aria-hidden="true" />
-                </button>
-              </div>
-            </header>
-
-            <div
-              v-if="gitGraph.compareLoading.value && !gitGraph.compareDetail.value"
-              class="ws-gg-panel-state"
-              data-testid="ws-gg-compare-loading"
-            >
-              <LoaderCircle class="ws-gg-spin" :size="16" aria-hidden="true" />
-              <span>{{ t("workspace.gitGraph.compareLoading") }}</span>
-            </div>
-
-            <div
-              v-else-if="gitGraph.compareError.value && !gitGraph.compareDetail.value"
-              class="ws-gg-panel-state is-error"
-              data-testid="ws-gg-compare-error"
-            >
-              <AlertCircle :size="16" aria-hidden="true" />
-              <span>{{ t("workspace.gitGraph.compareLoadError") }}</span>
-              <button type="button" class="ws-gg-action-btn" @click="onRetryCompare">
-                {{ t("workspace.sidebar.retry") }}
-              </button>
-            </div>
-
-            <template v-else-if="gitGraph.compareDetail.value">
-              <div class="ws-gg-compare-summary">
-                <div class="ws-gg-compare-endpoint">
-                  <span class="ws-gg-compare-pill is-base">
-                    {{ t("workspace.gitGraph.compareBaseBadge") }}
-                  </span>
-                  <span class="ws-gg-mono">{{
-                    gitGraph.compareDetail.value.baseCommit.shortSha
-                  }}</span>
-                  <span class="ws-gg-compare-subject">
-                    {{
-                      gitGraph.compareDetail.value.baseCommit.subject ||
-                      t("workspace.gitGraph.noSubject")
-                    }}
-                  </span>
-                </div>
-                <div class="ws-gg-compare-endpoint">
-                  <span class="ws-gg-compare-pill is-head">
-                    {{ t("workspace.gitGraph.compareHeadBadge") }}
-                  </span>
-                  <template v-if="gitGraph.compareDetail.value.headIsWorking">
-                    <span class="ws-gg-compare-subject">
-                      {{ t("workspace.gitGraph.compareDiffWorkingLabel") }}
-                    </span>
-                  </template>
-                  <template v-else-if="gitGraph.compareDetail.value.headCommit">
-                    <span class="ws-gg-mono">
-                      {{ gitGraph.compareDetail.value.headCommit.shortSha }}
-                    </span>
-                    <span class="ws-gg-compare-subject">
-                      {{
-                        gitGraph.compareDetail.value.headCommit.subject ||
-                        t("workspace.gitGraph.noSubject")
-                      }}
-                    </span>
-                  </template>
-                </div>
-              </div>
-
-              <WorkspaceGitChangedFiles
-                :files="gitGraph.compareDetail.value.files"
-                :total-files="gitGraph.compareDetail.value.totalFiles"
-                :truncated="gitGraph.compareDetail.value.truncated"
-                :stats="gitGraph.compareDetail.value.stats"
-                :empty-text="t('workspace.gitGraph.compareNoChanges')"
-                mode="compare"
-                :can-view-snapshot="false"
-                @select-file="onOpenCompareDiff"
-                @view-working-file="onOpenWorkingFile"
-                @view-file-history="onViewFileHistory"
-              />
-            </template>
-          </aside>
-
-          <aside
-            v-else-if="gitGraph.uncommittedSelected.value"
-            class="ws-gg-side-panel"
-            data-testid="ws-gg-uncommitted-panel"
-          >
-            <header class="ws-gg-side-panel-header">
-              <div class="ws-gg-side-panel-title-wrap">
-                <FileDiff :size="13" aria-hidden="true" />
-                <span class="ws-gg-side-panel-title">
-                  {{
-                    t("workspace.gitGraph.uncommittedChanges", {
-                      count: filteredUncommittedFiles.length,
-                    })
-                  }}
-                </span>
-              </div>
-              <div class="ws-gg-side-panel-actions">
-                <button
-                  type="button"
-                  class="ws-gg-panel-icon-btn"
-                  :title="
-                    effectiveDetailLayout === 'right'
-                      ? t('workspace.gitGraph.detailLayoutSwitchBottom')
-                      : t('workspace.gitGraph.detailLayoutSwitchRight')
-                  "
-                  :aria-label="
-                    effectiveDetailLayout === 'right'
-                      ? t('workspace.gitGraph.detailLayoutSwitchBottom')
-                      : t('workspace.gitGraph.detailLayoutSwitchRight')
-                  "
-                  data-testid="ws-gg-detail-layout-toggle"
-                  @click="toggleDetailLayout"
-                >
-                  <Rows2 v-if="effectiveDetailLayout === 'right'" :size="13" aria-hidden="true" />
-                  <Columns2 v-else :size="13" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  class="ws-gg-panel-icon-btn"
-                  :title="t('workspace.gitGraph.detailClose')"
-                  :aria-label="t('workspace.gitGraph.detailClose')"
-                  data-testid="ws-gg-uncommitted-close"
-                  @click="gitGraph.selectUncommitted(false)"
-                >
-                  <X :size="14" aria-hidden="true" />
-                </button>
-              </div>
-            </header>
-
-            <p class="ws-gg-uncommitted-hint">
-              {{ t("workspace.gitGraph.uncommittedDetailHint") }}
-            </p>
-
-            <WorkspaceGitChangedFiles
-              :files="filteredUncommittedFiles"
-              :total-files="filteredUncommittedFiles.length"
-              :truncated="Boolean(currentRootChanges?.truncated)"
-              mode="uncommitted"
-              :can-view-snapshot="false"
-              @select-file="onOpenUncommittedFileDiff"
-              @view-working-file="onOpenWorkingFile"
-              @view-file-history="onViewFileHistory"
-            />
-          </aside>
-
-          <aside
-            v-else-if="gitGraph.selectedStashIndex.value !== null"
-            class="ws-gg-side-panel"
-            data-testid="ws-gg-stash-panel"
-          >
-            <header class="ws-gg-side-panel-header">
-              <div class="ws-gg-side-panel-title-wrap">
-                <Archive :size="13" aria-hidden="true" />
-                <span class="ws-gg-side-panel-title ws-gg-mono">
-                  {{ activeStashSelector }}
-                </span>
-              </div>
-              <div class="ws-gg-side-panel-actions">
-                <template v-if="activeStashSummary">
-                  <button
-                    type="button"
-                    class="ws-gg-panel-btn"
-                    :disabled="isActionBusy"
-                    data-testid="ws-gg-stash-panel-apply"
-                    @click="onContextStashApply(activeStashSummary)"
-                  >
-                    {{ t("workspace.gitGraph.menuStashApply") }}
-                  </button>
-                  <button
-                    type="button"
-                    class="ws-gg-panel-btn"
-                    :disabled="isActionBusy"
-                    data-testid="ws-gg-stash-panel-pop"
-                    @click="onContextStashPop(activeStashSummary)"
-                  >
-                    {{ t("workspace.gitGraph.menuStashPop") }}
-                  </button>
-                  <button
-                    type="button"
-                    class="ws-gg-panel-btn is-danger"
-                    :disabled="isActionBusy"
-                    data-testid="ws-gg-stash-panel-drop"
-                    @click="onContextStashDrop(activeStashSummary)"
-                  >
-                    {{ t("workspace.gitGraph.menuStashDrop") }}
-                  </button>
-                </template>
-                <button
-                  type="button"
-                  class="ws-gg-panel-icon-btn"
-                  :title="
-                    effectiveDetailLayout === 'right'
-                      ? t('workspace.gitGraph.detailLayoutSwitchBottom')
-                      : t('workspace.gitGraph.detailLayoutSwitchRight')
-                  "
-                  :aria-label="
-                    effectiveDetailLayout === 'right'
-                      ? t('workspace.gitGraph.detailLayoutSwitchBottom')
-                      : t('workspace.gitGraph.detailLayoutSwitchRight')
-                  "
-                  data-testid="ws-gg-detail-layout-toggle"
-                  @click="toggleDetailLayout"
-                >
-                  <Rows2 v-if="effectiveDetailLayout === 'right'" :size="13" aria-hidden="true" />
-                  <Columns2 v-else :size="13" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  class="ws-gg-panel-icon-btn"
-                  :title="t('workspace.gitGraph.detailClose')"
-                  :aria-label="t('workspace.gitGraph.detailClose')"
-                  data-testid="ws-gg-stash-close"
-                  @click="gitGraph.selectStash(null)"
-                >
-                  <X :size="14" aria-hidden="true" />
-                </button>
-              </div>
-            </header>
-
-            <div
-              v-if="gitGraph.stashDetailLoading.value && !gitGraph.stashDetail.value"
-              class="ws-gg-panel-state"
-              data-testid="ws-gg-stash-loading"
-            >
-              <LoaderCircle class="ws-gg-spin" :size="16" aria-hidden="true" />
-              <span>{{ t("workspace.gitGraph.stashDetailLoading") }}</span>
-            </div>
-
-            <div
-              v-else-if="gitGraph.stashDetailError.value && !gitGraph.stashDetail.value"
-              class="ws-gg-panel-state is-error"
-              data-testid="ws-gg-stash-error"
-            >
-              <AlertCircle :size="16" aria-hidden="true" />
-              <span>{{ t("workspace.gitGraph.stashDetailLoadError") }}</span>
-              <button type="button" class="ws-gg-action-btn" @click="onRetryStashDetail">
-                {{ t("workspace.sidebar.retry") }}
-              </button>
-            </div>
-
-            <template v-else-if="gitGraph.stashDetail.value">
-              <div class="ws-gg-stash-summary">
-                <p class="ws-gg-stash-summary-message">
-                  {{
-                    gitGraph.stashDetail.value.message ||
-                    t("workspace.gitGraph.stashDefaultMessage")
-                  }}
-                </p>
-                <div class="ws-gg-stash-summary-meta">
-                  <span class="ws-gg-stash-meta-item">
-                    <span class="ws-gg-stash-meta-label">
-                      {{ t("workspace.gitGraph.stashDetailParentLabel") }}:
-                    </span>
-                    <button
-                      type="button"
-                      class="ws-gg-stash-parent-link ws-gg-mono"
-                      @click="onSelectParent(gitGraph.stashDetail.value.parentSha)"
-                    >
-                      {{ gitGraph.stashDetail.value.parentSha.slice(0, 8) }}
-                    </button>
-                  </span>
-                  <span v-if="gitGraph.stashDetail.value.branchName" class="ws-gg-stash-meta-item">
-                    <span class="ws-gg-stash-meta-label">
-                      {{ t("workspace.gitGraph.stashDetailBranchLabel") }}:
-                    </span>
-                    <span>{{ gitGraph.stashDetail.value.branchName }}</span>
-                  </span>
-                  <span v-if="gitGraph.stashDetail.value.createdAt" class="ws-gg-stash-meta-item">
-                    <span class="ws-gg-stash-meta-label">
-                      {{ t("workspace.gitGraph.stashDetailCreatedLabel") }}:
-                    </span>
-                    <span>{{ formatFullCommitDate(gitGraph.stashDetail.value.createdAt) }}</span>
-                  </span>
-                </div>
-              </div>
-
-              <WorkspaceGitChangedFiles
-                :files="gitGraph.stashDetail.value.files"
-                :total-files="gitGraph.stashDetail.value.totalFiles"
-                :truncated="gitGraph.stashDetail.value.truncated"
-                :stats="gitGraph.stashDetail.value.stats"
-                :empty-text="t('workspace.gitGraph.stashNoChangedFiles')"
-                mode="stash"
-                :can-view-snapshot="false"
-                @select-file="onOpenStashFileDiff"
-                @view-working-file="onOpenWorkingFile"
-                @view-file-history="onViewFileHistory"
-              />
-            </template>
-          </aside>
-        </div>
-      </template>
     </div>
 
     <div
@@ -1958,13 +2538,15 @@
     ArrowUp,
     ArrowUpRight,
     Check,
-    Columns2,
+    ChevronsDownUp,
+    ChevronsUpDown,
     Copy,
     Download,
     FileDiff,
     FileText,
     FileWarning,
     FolderGit2,
+    FolderTree,
     GitBranch,
     GitBranchPlus,
     GitCommitHorizontal,
@@ -1972,6 +2554,7 @@
     Globe,
     History,
     Info,
+    List,
     LoaderCircle,
     LocateFixed,
     MessageSquareQuote,
@@ -1979,8 +2562,8 @@
     Play,
     RefreshCw,
     RotateCcw,
-    Rows2,
     Search,
+    Settings,
     SlidersHorizontal,
     Tag,
     Trash2,
@@ -2065,11 +2648,11 @@
   import WorkspaceGitBranchDialog, {
     type WorkspaceGitBranchDialogMode,
   } from "./WorkspaceGitBranchDialog.vue";
-  import WorkspaceGitBranchFilter from "./WorkspaceGitBranchFilter.vue";
   import WorkspaceGitChangedFiles from "./WorkspaceGitChangedFiles.vue";
   import WorkspaceGitCommitDetail from "./WorkspaceGitCommitDetail.vue";
   import WorkspaceGitConflictBanner from "./WorkspaceGitConflictBanner.vue";
   import WorkspaceGitGraphSvgCell from "./WorkspaceGitGraphSvgCell.vue";
+  import WorkspaceGitInlineDetailRow from "./WorkspaceGitInlineDetailRow.vue";
   import WorkspaceGitResetDialog from "./WorkspaceGitResetDialog.vue";
   import WorkspaceGitStashDialog from "./WorkspaceGitStashDialog.vue";
   import WorkspaceGitTagDialog from "./WorkspaceGitTagDialog.vue";
@@ -2077,17 +2660,44 @@
   import { useWorkspaceText } from "./workspaceI18n";
   import { normalizeRelativePath } from "./workspacePaths";
 
-  const DETAIL_LAYOUT_STORAGE_KEY = "conflua.gitGraph.detailLayout";
-  const DETAIL_HEIGHT_STORAGE_KEY = "conflua.gitGraph.detailHeight";
-  const DETAIL_WIDTH_STORAGE_KEY = "conflua.gitGraph.detailWidth";
-  const MIN_DETAIL_HEIGHT = 160;
-  const MAX_DETAIL_HEIGHT = 560;
-  const DEFAULT_DETAIL_HEIGHT = 260;
-  const MIN_DETAIL_WIDTH = 280;
-  const MAX_DETAIL_WIDTH = 760;
-  const DEFAULT_DETAIL_WIDTH = 420;
-  const NARROW_LAYOUT_BREAKPOINT = 860;
+  const FILES_VIEW_MODE_STORAGE_KEY = "conflua.gitGraph.filesViewMode";
+  const INLINE_DETAIL_HEIGHT_STORAGE_KEY = "conflua.gitGraph.inlineDetailHeight";
+  const COMMIT_ORDER_STORAGE_KEY = "conflua.gitGraph.commitOrder";
+  const FIRST_PARENT_STORAGE_KEY = "conflua.gitGraph.firstParent";
+  const SHOW_STASHES_STORAGE_KEY = "conflua.gitGraph.showStashes";
+  const MIN_INLINE_HEIGHT = 140;
+  const MAX_INLINE_HEIGHT = 560;
+  const DEFAULT_INLINE_MAX_HEIGHT = 300;
+  const DEFAULT_COMMIT_INLINE_MAX_HEIGHT = 340;
+  const INLINE_NARROW_BREAKPOINT = 680;
   const AUTO_LOAD_SCROLL_THRESHOLD = 120;
+
+  function readStoredFilesViewMode(): "tree" | "list" {
+    return readStorageString(FILES_VIEW_MODE_STORAGE_KEY) === "list" ? "list" : "tree";
+  }
+
+  function readOptionalStoredHeight(key: string, min: number, max: number): number | null {
+    const raw = readStorageString(key);
+    if (!raw) {
+      return null;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      return null;
+    }
+    return clampNumber(parsed, min, max);
+  }
+
+  function removeStorageKey(key: string): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+    try {
+      window.localStorage?.removeItem(key);
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+  }
 
   function readStorageString(key: string): string | null {
     if (typeof window === "undefined") {
@@ -2113,22 +2723,6 @@
 
   function clampNumber(value: number, min: number, max: number): number {
     return Math.max(min, Math.min(max, Math.round(value)));
-  }
-
-  function readStoredLayout(): "bottom" | "right" {
-    return readStorageString(DETAIL_LAYOUT_STORAGE_KEY) === "right" ? "right" : "bottom";
-  }
-
-  function readStoredDimension(key: string, fallback: number, min: number, max: number): number {
-    const raw = readStorageString(key);
-    if (!raw) {
-      return fallback;
-    }
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) {
-      return fallback;
-    }
-    return clampNumber(parsed, min, max);
   }
 
   const props = withDefaults(
@@ -2162,32 +2756,51 @@
     activeChannelId: () => props.workspace.activeChannelId.value,
   });
 
+  function readStoredCommitOrder(): WorkspaceGitLogOrder {
+    const raw = readStorageString(COMMIT_ORDER_STORAGE_KEY);
+    if (raw === "date" || raw === "author-date" || raw === "topo") {
+      return raw;
+    }
+    return "topo";
+  }
+
+  function readStoredBoolean(key: string, fallback: boolean): boolean {
+    const raw = readStorageString(key);
+    if (raw === "true") {
+      return true;
+    }
+    if (raw === "false") {
+      return false;
+    }
+    return fallback;
+  }
+
   const rootSectionRef = ref<HTMLElement | null>(null);
+  const settingsContainerRef = ref<HTMLElement | null>(null);
+  const settingsTriggerRef = ref<HTMLButtonElement | null>(null);
+  const settingsOpen = ref(false);
   const copiedSha = ref<string | null>(null);
   const tableScrollRef = ref<HTMLElement | null>(null);
+  const uncommittedFilesRef = ref<InstanceType<typeof WorkspaceGitChangedFiles> | null>(null);
+  const compareFilesRef = ref<InstanceType<typeof WorkspaceGitChangedFiles> | null>(null);
+  const stashFilesRef = ref<InstanceType<typeof WorkspaceGitChangedFiles> | null>(null);
+  const uncommittedFilesViewMode = ref<"tree" | "list">(readStoredFilesViewMode());
+  const uncommittedFilterOpen = ref(false);
+  const compareFilterOpen = ref(false);
+  const stashFilterOpen = ref(false);
+  const inlineDetailHeight = ref<number | null>(
+    readOptionalStoredHeight(
+      INLINE_DETAIL_HEIGHT_STORAGE_KEY,
+      MIN_INLINE_HEIGHT,
+      MAX_INLINE_HEIGHT,
+    ),
+  );
   const parentOutOfViewHint = ref(false);
   const syncFeedback = ref<string | null>(null);
   const mutatingOp = ref<string | null>(null);
   const lastConflictFiles = ref<string[]>([]);
   const filtersExpanded = ref(false);
   const pathDraft = ref("");
-  const detailLayout = ref<"bottom" | "right">(readStoredLayout());
-  const detailHeight = ref(
-    readStoredDimension(
-      DETAIL_HEIGHT_STORAGE_KEY,
-      DEFAULT_DETAIL_HEIGHT,
-      MIN_DETAIL_HEIGHT,
-      MAX_DETAIL_HEIGHT,
-    ),
-  );
-  const detailWidth = ref(
-    readStoredDimension(
-      DETAIL_WIDTH_STORAGE_KEY,
-      DEFAULT_DETAIL_WIDTH,
-      MIN_DETAIL_WIDTH,
-      MAX_DETAIL_WIDTH,
-    ),
-  );
   const containerWidth = ref(1200);
 
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2392,6 +3005,13 @@
       !gitGraph.selectedRootId.value || !gitGraph.isSelectedRootGitRepo.value || isActionBusy.value,
   );
 
+  const hasCustomViewPreferences = computed(
+    () =>
+      gitGraph.commitOrder.value !== "topo" ||
+      gitGraph.firstParent.value ||
+      !gitGraph.showStashes.value,
+  );
+
   const hasAdvancedFilterValues = computed(() =>
     Boolean(gitGraph.authorQuery.value.trim() || gitGraph.activePathFilter.value),
   );
@@ -2500,18 +3120,118 @@
     ),
   );
 
-  const effectiveDetailLayout = computed<"bottom" | "right">(() =>
-    containerWidth.value < NARROW_LAYOUT_BREAKPOINT ? "bottom" : detailLayout.value,
+  const uncommittedTotalStats = computed(() => {
+    let insertions = 0;
+    let deletions = 0;
+    for (const file of filteredUncommittedFiles.value) {
+      if (typeof file.insertions === "number" && file.insertions > 0) {
+        insertions += file.insertions;
+      }
+      if (typeof file.deletions === "number" && file.deletions > 0) {
+        deletions += file.deletions;
+      }
+    }
+    return { insertions, deletions };
+  });
+
+  const uncommittedHasDirs = computed(() =>
+    filteredUncommittedFiles.value.some((file) => normalizeRelativePath(file.path).includes("/")),
   );
 
-  const hasActiveDetailPane = computed(() =>
-    Boolean(
-      gitGraph.selectedCommitSha.value ||
-      gitGraph.compareTarget.value ||
-      gitGraph.uncommittedSelected.value ||
-      gitGraph.selectedStashIndex.value !== null,
-    ),
-  );
+  const uncommittedAllDirsExpanded = computed(() => {
+    const exposed = uncommittedFilesRef.value as { allDirsExpanded?: boolean } | null;
+    return exposed?.allDirsExpanded ?? true;
+  });
+
+  const isInlineNarrow = computed(() => containerWidth.value < INLINE_NARROW_BREAKPOINT);
+
+  function estimateFileTreeRows(files: readonly { path: string }[]): number {
+    const dirs = new Set<string>();
+    for (const file of files) {
+      const normalized = normalizeRelativePath(file.path);
+      const parts = normalized.split("/");
+      let acc = "";
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i]!;
+        dirs.add(acc);
+      }
+    }
+    return files.length + dirs.size;
+  }
+
+  const uncommittedInlineHeightPx = computed(() => {
+    if (inlineDetailHeight.value !== null) {
+      return inlineDetailHeight.value;
+    }
+    return clampNumber(
+      estimateFileTreeRows(filteredUncommittedFiles.value) * 25 + 28,
+      168,
+      DEFAULT_INLINE_MAX_HEIGHT,
+    );
+  });
+
+  const commitInlineHeightPx = computed(() => {
+    if (inlineDetailHeight.value !== null) {
+      return inlineDetailHeight.value;
+    }
+    const detail = gitGraph.commitDetail.value;
+    if (!detail) {
+      return 210;
+    }
+    const fileRows = estimateFileTreeRows(detail.files);
+    const bodyLines = detail.body.trim() ? detail.body.trim().split(/\r?\n/).length : 0;
+    const metaHeight = 148 + bodyLines * 20 + (detail.refs.length > 0 ? 24 : 0);
+    const filesHeight = fileRows * 25 + 32 + (detail.parents.length > 1 ? 32 : 0);
+    return clampNumber(Math.max(metaHeight, filesHeight), 210, DEFAULT_COMMIT_INLINE_MAX_HEIGHT);
+  });
+
+  const stashInlineHeightPx = computed(() => {
+    if (inlineDetailHeight.value !== null) {
+      return inlineDetailHeight.value;
+    }
+    const files = gitGraph.stashDetail.value?.files ?? [];
+    return clampNumber(estimateFileTreeRows(files) * 25 + 48, 196, DEFAULT_INLINE_MAX_HEIGHT);
+  });
+
+  const compareInlineHeightPx = computed(() => {
+    if (inlineDetailHeight.value !== null) {
+      return inlineDetailHeight.value;
+    }
+    const files = gitGraph.compareDetail.value?.files ?? [];
+    return clampNumber(estimateFileTreeRows(files) * 25 + 48, 196, DEFAULT_INLINE_MAX_HEIGHT);
+  });
+
+  const loadedCommitShaSet = computed(() => {
+    const set = new Set<string>();
+    for (const item of displayRows.value) {
+      if (item.kind === "commit") {
+        set.add(item.commit.sha);
+      }
+    }
+    return set;
+  });
+
+  const isSelectedCommitOutOfView = computed(() => {
+    const sha = gitGraph.selectedCommitSha.value;
+    return Boolean(sha && !loadedCommitShaSet.value.has(sha));
+  });
+
+  const compareInlineAnchor = computed<string | null>(() => {
+    const target = gitGraph.compareTarget.value;
+    if (!target) {
+      return null;
+    }
+    if (target.headIsWorking && showUncommittedRow.value) {
+      return "uncommitted";
+    }
+    if (target.headSha && loadedCommitShaSet.value.has(target.headSha)) {
+      return target.headSha;
+    }
+    if (loadedCommitShaSet.value.has(target.baseSha)) {
+      return target.baseSha;
+    }
+    return "fallback";
+  });
 
   const activeStashSummary = computed<WorkspaceGitStash | null>(() => {
     if (gitGraph.stashDetail.value) {
@@ -2539,13 +3259,6 @@
       return [];
     }
     return gitGraph.remotes.value;
-  });
-
-  const detailPaneStyle = computed(() => {
-    if (effectiveDetailLayout.value === "right") {
-      return { width: `${detailWidth.value}px`, flexBasis: `${detailWidth.value}px` };
-    }
-    return { height: `${detailHeight.value}px`, flexBasis: `${detailHeight.value}px` };
   });
 
   const compareHeaderTitle = computed(() => {
@@ -2793,8 +3506,10 @@
 
   function commitRowClass(sha: string): Record<string, boolean> {
     const compare = gitGraph.compareTarget.value;
+    const expanded = sha === gitGraph.selectedCommitSha.value || compareInlineAnchor.value === sha;
     return {
       "is-selected": sha === gitGraph.selectedCommitSha.value,
+      "is-expanded": expanded,
       "is-compare-base": compare?.baseSha === sha,
       "is-compare-head": Boolean(compare && !compare.headIsWorking && compare.headSha === sha),
       "is-compare-anchor": !compare && gitGraph.compareAnchorSha.value === sha,
@@ -2931,11 +3646,110 @@
     }
   }
 
-  function onOrderChange(event: Event): void {
-    const value = (event.target as HTMLSelectElement | null)?.value as
-      WorkspaceGitLogOrder | undefined;
-    if (value === "topo" || value === "date" || value === "author-date") {
-      void gitGraph.setCommitOrder(value);
+  function onSelectCommitOrder(order: WorkspaceGitLogOrder): void {
+    writeStorageString(COMMIT_ORDER_STORAGE_KEY, order);
+    void gitGraph.setCommitOrder(order);
+  }
+
+  function onToggleFirstParentPreference(): void {
+    const next = !gitGraph.firstParent.value;
+    writeStorageString(FIRST_PARENT_STORAGE_KEY, String(next));
+    void gitGraph.setFirstParent(next);
+  }
+
+  function onToggleShowStashesPreference(): void {
+    const next = !gitGraph.showStashes.value;
+    writeStorageString(SHOW_STASHES_STORAGE_KEY, String(next));
+    gitGraph.setShowStashes(next);
+  }
+
+  function onResetViewPreferences(): void {
+    writeStorageString(COMMIT_ORDER_STORAGE_KEY, "topo");
+    writeStorageString(FIRST_PARENT_STORAGE_KEY, "false");
+    writeStorageString(SHOW_STASHES_STORAGE_KEY, "true");
+    gitGraph.setShowStashes(true);
+    if (gitGraph.firstParent.value) {
+      void gitGraph.setFirstParent(false);
+    }
+    if (gitGraph.commitOrder.value !== "topo") {
+      void gitGraph.setCommitOrder("topo");
+    }
+  }
+
+  function closeSettings(): void {
+    settingsOpen.value = false;
+  }
+
+  function closeSettingsAndFocusTrigger(): void {
+    settingsOpen.value = false;
+    settingsTriggerRef.value?.focus();
+  }
+
+  function toggleSettingsOpen(): void {
+    if (!gitGraph.isSelectedRootGitRepo.value) {
+      return;
+    }
+    settingsOpen.value = !settingsOpen.value;
+  }
+
+  function onSettingsDocumentPointerDown(event: Event): void {
+    if (!settingsOpen.value) {
+      return;
+    }
+    const container = settingsContainerRef.value;
+    const target = event.target;
+    if (container && target instanceof Node && container.contains(target)) {
+      return;
+    }
+    closeSettings();
+  }
+
+  let settingsListenersAttached = false;
+  function attachSettingsListeners(): void {
+    if (settingsListenersAttached || typeof document === "undefined") {
+      return;
+    }
+    document.addEventListener("pointerdown", onSettingsDocumentPointerDown, true);
+    settingsListenersAttached = true;
+  }
+
+  function detachSettingsListeners(): void {
+    if (!settingsListenersAttached || typeof document === "undefined") {
+      return;
+    }
+    document.removeEventListener("pointerdown", onSettingsDocumentPointerDown, true);
+    settingsListenersAttached = false;
+  }
+
+  watch(settingsOpen, (isOpen) => {
+    if (isOpen) {
+      attachSettingsListeners();
+    } else {
+      detachSettingsListeners();
+    }
+  });
+
+  watch(
+    () => gitGraph.isSelectedRootGitRepo.value,
+    (isGitRepo) => {
+      if (!isGitRepo && settingsOpen.value) {
+        closeSettings();
+      }
+    },
+  );
+
+  {
+    const savedOrder = readStoredCommitOrder();
+    if (savedOrder !== gitGraph.commitOrder.value) {
+      gitGraph.commitOrder.value = savedOrder;
+    }
+    const savedFirstParent = readStoredBoolean(FIRST_PARENT_STORAGE_KEY, false);
+    if (savedFirstParent !== gitGraph.firstParent.value) {
+      gitGraph.firstParent.value = savedFirstParent;
+    }
+    const savedShowStashes = readStoredBoolean(SHOW_STASHES_STORAGE_KEY, true);
+    if (savedShowStashes !== gitGraph.showStashes.value) {
+      gitGraph.showStashes.value = savedShowStashes;
     }
   }
 
@@ -2969,9 +3783,25 @@
     void gitGraph.selectCommit(sha);
   }
 
+  function onToggleCommitRow(sha: string): void {
+    if (gitGraph.selectedCommitSha.value === sha) {
+      onCloseDetail();
+      return;
+    }
+    onSelectCommitRow(sha);
+  }
+
   function onSelectStashRow(index: number): void {
     parentOutOfViewHint.value = false;
     void gitGraph.selectStash(index);
+  }
+
+  function onToggleStashRow(index: number): void {
+    if (gitGraph.selectedStashIndex.value === index) {
+      void gitGraph.selectStash(null);
+      return;
+    }
+    onSelectStashRow(index);
   }
 
   function onRetryStashDetail(): void {
@@ -2987,7 +3817,11 @@
       void gitGraph.toggleCompareCommit(sha);
       return;
     }
-    onSelectCommitRow(sha);
+    onToggleCommitRow(sha);
+  }
+
+  function onToggleUncommittedRow(): void {
+    gitGraph.selectUncommitted(!gitGraph.uncommittedSelected.value);
   }
 
   function onUncommittedRowClick(event: MouseEvent): void {
@@ -3001,7 +3835,97 @@
         return;
       }
     }
-    gitGraph.selectUncommitted(true);
+    onToggleUncommittedRow();
+  }
+
+  function setUncommittedFilesViewMode(mode: "tree" | "list"): void {
+    uncommittedFilesViewMode.value = mode;
+    writeStorageString(FILES_VIEW_MODE_STORAGE_KEY, mode);
+  }
+
+  function onToggleUncommittedExpandAll(): void {
+    uncommittedFilesRef.value?.toggleExpandAllDirs();
+  }
+
+  function onToggleUncommittedFilter(): void {
+    if (uncommittedFilterOpen.value) {
+      uncommittedFilterOpen.value = false;
+      const exposed = uncommittedFilesRef.value as { filterQuery?: string } | null;
+      if (exposed && "filterQuery" in exposed) {
+        exposed.filterQuery = "";
+      }
+    } else {
+      uncommittedFilterOpen.value = true;
+    }
+  }
+
+  function onToggleCompareFilter(): void {
+    if (compareFilterOpen.value) {
+      compareFilterOpen.value = false;
+      const exposed = compareFilesRef.value as { filterQuery?: string } | null;
+      if (exposed && "filterQuery" in exposed) {
+        exposed.filterQuery = "";
+      }
+    } else {
+      compareFilterOpen.value = true;
+    }
+  }
+
+  function onToggleStashFilter(): void {
+    if (stashFilterOpen.value) {
+      stashFilterOpen.value = false;
+      const exposed = stashFilesRef.value as { filterQuery?: string } | null;
+      if (exposed && "filterQuery" in exposed) {
+        exposed.filterQuery = "";
+      }
+    } else {
+      stashFilterOpen.value = true;
+    }
+  }
+
+  function onInlineResizerMouseDown(event: MouseEvent): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+    cleanupActiveDrag();
+    const startY = event.clientY;
+    const shell = (event.currentTarget as HTMLElement | null)?.parentElement ?? null;
+    const measuredHeight = shell?.getBoundingClientRect().height ?? 0;
+    const startHeight =
+      inlineDetailHeight.value ??
+      clampNumber(
+        measuredHeight > 0 ? measuredHeight : DEFAULT_INLINE_MAX_HEIGHT,
+        MIN_INLINE_HEIGHT,
+        MAX_INLINE_HEIGHT,
+      );
+
+    const onMove = (moveEvent: MouseEvent) => {
+      const delta = moveEvent.clientY - startY;
+      inlineDetailHeight.value = clampNumber(
+        startHeight + delta,
+        MIN_INLINE_HEIGHT,
+        MAX_INLINE_HEIGHT,
+      );
+    };
+
+    const onUp = () => {
+      if (inlineDetailHeight.value !== null) {
+        writeStorageString(INLINE_DETAIL_HEIGHT_STORAGE_KEY, String(inlineDetailHeight.value));
+      }
+      cleanupActiveDrag();
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    activeDragCleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }
+
+  function onResetInlineDetailHeight(): void {
+    inlineDetailHeight.value = null;
+    removeStorageKey(INLINE_DETAIL_HEIGHT_STORAGE_KEY);
   }
 
   function onContextSelectForCompare(commit: WorkspaceGitCommit): void {
@@ -3108,6 +4032,11 @@
 
   function onGraphKeydown(event: KeyboardEvent): void {
     if (event.key === "Escape") {
+      if (settingsOpen.value) {
+        event.preventDefault();
+        closeSettingsAndFocusTrigger();
+        return;
+      }
       if (gitGraph.isComparing.value || gitGraph.compareAnchorSha.value) {
         event.preventDefault();
         gitGraph.clearCompare();
@@ -3186,54 +4115,11 @@
     }
   }
 
-  function toggleDetailLayout(): void {
-    const next = detailLayout.value === "right" ? "bottom" : "right";
-    detailLayout.value = next;
-    writeStorageString(DETAIL_LAYOUT_STORAGE_KEY, next);
-  }
-
   function cleanupActiveDrag(): void {
     if (activeDragCleanup) {
       activeDragCleanup();
       activeDragCleanup = null;
     }
-  }
-
-  function onDetailResizerMouseDown(event: MouseEvent): void {
-    if (typeof window === "undefined") {
-      return;
-    }
-    cleanupActiveDrag();
-    const layout = effectiveDetailLayout.value;
-    const startX = event.clientX;
-    const startY = event.clientY;
-    const startSize = layout === "right" ? detailWidth.value : detailHeight.value;
-
-    const onMove = (moveEvent: MouseEvent) => {
-      if (layout === "right") {
-        const delta = startX - moveEvent.clientX;
-        detailWidth.value = clampNumber(startSize + delta, MIN_DETAIL_WIDTH, MAX_DETAIL_WIDTH);
-      } else {
-        const delta = startY - moveEvent.clientY;
-        detailHeight.value = clampNumber(startSize + delta, MIN_DETAIL_HEIGHT, MAX_DETAIL_HEIGHT);
-      }
-    };
-
-    const onUp = () => {
-      if (layout === "right") {
-        writeStorageString(DETAIL_WIDTH_STORAGE_KEY, String(detailWidth.value));
-      } else {
-        writeStorageString(DETAIL_HEIGHT_STORAGE_KEY, String(detailHeight.value));
-      }
-      cleanupActiveDrag();
-    };
-
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    activeDragCleanup = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
   }
 
   async function onSelectParent(parentSha: string): Promise<void> {
@@ -5019,6 +5905,7 @@
 
   if (getCurrentScope()) {
     onScopeDispose(() => {
+      detachSettingsListeners();
       abortPendingMutation();
       abortTagDetail();
       cleanupActiveDrag();
@@ -5056,10 +5943,10 @@
     isActionBusy,
     showUncommittedRow,
     filteredUncommittedFiles,
-    detailLayout,
-    effectiveDetailLayout,
-    detailHeight,
-    detailWidth,
+    uncommittedFilesViewMode,
+    uncommittedFilterOpen,
+    settingsOpen,
+    hasCustomViewPreferences,
     filtersExpanded,
     pathDraft,
     onClickFetch,
@@ -5068,6 +5955,12 @@
     onClickContinue,
     onClickAbort,
     onClickRefresh,
+    toggleSettingsOpen,
+    closeSettings,
+    onSelectCommitOrder,
+    onToggleFirstParentPreference,
+    onToggleShowStashesPreference,
+    onResetViewPreferences,
     onConfirmActionDialog,
     onUpdateActionDialogCheckbox,
     onUpdateActionDialogRemote,
@@ -5109,8 +6002,12 @@
     onOpenConflictFile,
     onOpenConflictExternal,
     onCommitRowClick,
+    onToggleCommitRow,
     onUncommittedRowClick,
+    onToggleUncommittedRow,
+    setUncommittedFilesViewMode,
     onSelectStashRow,
+    onToggleStashRow,
     onJumpToHead,
     onTableScroll,
     onGraphKeydown,
@@ -5123,7 +6020,6 @@
     onOpenStashFileDiff,
     onOpenWorkingFile,
     onViewFileHistory,
-    toggleDetailLayout,
     copyCommitSubject,
     copyCommitFullMessage,
     copyNamedRef,
@@ -5385,6 +6281,210 @@
     color: hsl(var(--primary));
   }
 
+  .ws-gg-settings-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .ws-gg-settings-btn {
+    position: relative;
+  }
+
+  .ws-gg-settings-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    background: hsl(var(--primary));
+  }
+
+  .ws-gg-settings-popover {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    width: 280px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-sm);
+    background: hsl(var(--card));
+    color: hsl(var(--foreground));
+    box-shadow: var(--shadow-lg, 0 10px 28px rgba(0, 0, 0, 0.18));
+    overflow: hidden;
+  }
+
+  .ws-gg-settings-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid hsl(var(--border));
+    background: hsl(var(--background) / 0.45);
+  }
+
+  .ws-gg-settings-title {
+    font-size: var(--font-size-caption);
+    font-weight: 600;
+    color: hsl(var(--foreground));
+  }
+
+  .ws-gg-settings-reset {
+    height: 20px;
+    padding: 0 6px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--card));
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .ws-gg-settings-reset:hover {
+    background: hsl(var(--muted));
+    color: hsl(var(--foreground));
+  }
+
+  .ws-gg-settings-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    border-bottom: 1px solid hsl(var(--border) / 0.65);
+  }
+
+  .ws-gg-settings-section:last-child {
+    border-bottom: 0;
+  }
+
+  .ws-gg-settings-label {
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    font-weight: 600;
+  }
+
+  .ws-gg-settings-segmented {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    gap: 3px;
+    padding: 2px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--background) / 0.6);
+  }
+
+  .ws-gg-settings-seg-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: calc(var(--radius-xs) - 1px);
+    background: transparent;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .ws-gg-settings-seg-btn:hover {
+    color: hsl(var(--foreground));
+  }
+
+  .ws-gg-settings-seg-btn.is-active {
+    background: hsl(var(--primary) / 0.14);
+    color: hsl(var(--primary));
+    font-weight: 600;
+  }
+
+  .ws-gg-settings-switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    padding: 5px 6px;
+    margin: 0 -6px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: hsl(var(--foreground));
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .ws-gg-settings-switch-row:hover {
+    background: hsl(var(--foreground) / 0.04);
+  }
+
+  .ws-gg-settings-switch-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .ws-gg-settings-switch-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--font-size-caption);
+    font-weight: 500;
+    color: hsl(var(--foreground));
+  }
+
+  .ws-gg-settings-switch-hint {
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    line-height: 1.3;
+  }
+
+  .ws-gg-settings-switch-track {
+    position: relative;
+    flex-shrink: 0;
+    width: 30px;
+    height: 17px;
+    border-radius: 999px;
+    background: hsl(var(--muted-foreground) / 0.35);
+    transition: background-color 140ms ease;
+  }
+
+  .ws-gg-settings-switch-track.is-on {
+    background: hsl(var(--primary));
+  }
+
+  .ws-gg-settings-switch-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 999px;
+    background: hsl(var(--card));
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    transition: transform 140ms ease;
+  }
+
+  .ws-gg-settings-switch-track.is-on .ws-gg-settings-switch-thumb {
+    transform: translateX(13px);
+  }
+
+  .ws-gg-settings-seg-btn:focus-visible,
+  .ws-gg-settings-switch-row:focus-visible,
+  .ws-gg-settings-reset:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: -1px;
+  }
+
   .ws-gg-advanced-filters {
     display: flex;
     align-items: center;
@@ -5492,17 +6592,10 @@
   .ws-gg-body {
     display: flex;
     flex: 1 1 0;
+    flex-direction: column;
     min-width: 0;
     min-height: 0;
     overflow: hidden;
-  }
-
-  .ws-gg-body.is-layout-bottom {
-    flex-direction: column;
-  }
-
-  .ws-gg-body.is-layout-right {
-    flex-direction: row;
   }
 
   .ws-gg-main-pane {
@@ -5514,34 +6607,52 @@
     overflow: hidden;
   }
 
-  .ws-gg-detail-resizer {
-    position: relative;
-    flex-shrink: 0;
-    background: hsl(var(--border));
-    transition: background-color 120ms ease;
-    user-select: none;
+  .ws-gg-inline-panel-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-caption);
+    font-weight: 600;
   }
 
-  .ws-gg-detail-resizer.is-bottom {
-    height: 4px;
-    cursor: row-resize;
-  }
-
-  .ws-gg-detail-resizer.is-right {
-    width: 4px;
-    cursor: col-resize;
-  }
-
-  .ws-gg-detail-resizer:hover {
-    background: hsl(var(--primary) / 0.65);
-  }
-
-  .ws-gg-detail-pane {
-    display: flex;
-    flex: 0 0 auto;
-    min-width: 0;
-    min-height: 0;
+  .ws-gg-inline-panel-title {
     overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ws-gg-compare-inline-endpoints {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: var(--font-size-caption);
+  }
+
+  .ws-gg-inline-stats-caption {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ws-gg-stash-inline-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+  }
+
+  .ws-gg-stash-inline-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: auto;
+    padding-top: 6px;
   }
 
   .ws-gg-side-panel {
@@ -5672,14 +6783,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: hsl(var(--muted-foreground));
-  }
-
-  .ws-gg-uncommitted-hint {
-    margin: 0;
-    padding: 6px 12px;
-    border-bottom: 1px solid hsl(var(--border) / 0.7);
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
   }
 
   .ws-gg-state {
@@ -5849,6 +6952,172 @@
     font-style: italic;
     font-weight: 600;
     color: hsl(var(--foreground));
+  }
+
+  .ws-gg-row.is-expanded .ws-gg-cell:not(.ws-gg-cell-graph) {
+    box-shadow: none;
+  }
+
+  .ws-gg-uc-inline-body {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .ws-gg-uc-inline-body.is-narrow {
+    flex-wrap: wrap;
+  }
+
+  .ws-gg-uc-inline-summary {
+    display: flex;
+    flex: 0 0 42%;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 180px;
+    max-width: 440px;
+    padding: 10px 14px;
+    border-right: 1px solid hsl(var(--border) / 0.65);
+    overflow: auto;
+  }
+
+  .ws-gg-uc-inline-body.is-narrow .ws-gg-uc-inline-summary {
+    flex: 1 0 calc(100% - 30px);
+    max-width: none;
+    border-right: 0;
+    border-bottom: 1px solid hsl(var(--border) / 0.65);
+  }
+
+  .ws-gg-uc-inline-summary-text {
+    margin: 0;
+    color: hsl(var(--foreground) / 0.92);
+    font-size: var(--font-size-caption);
+    line-height: 1.5;
+  }
+
+  .ws-gg-uc-inline-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .ws-gg-uc-inline-totals {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: 2px;
+    font-size: var(--font-size-micro);
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+  }
+
+  .ws-gg-uc-stat-add {
+    color: hsl(var(--success));
+  }
+
+  .ws-gg-uc-stat-del {
+    color: hsl(var(--destructive));
+  }
+
+  .ws-gg-uc-inline-footer {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: auto;
+    padding-top: 6px;
+  }
+
+  .ws-gg-uc-inline-hint {
+    margin: 0;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    line-height: 1.4;
+  }
+
+  .ws-gg-uc-inline-stash-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 9px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--card));
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-micro);
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .ws-gg-uc-inline-stash-btn:hover:not(:disabled) {
+    background: hsl(var(--muted));
+  }
+
+  .ws-gg-uc-inline-stash-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .ws-gg-uc-inline-files {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .ws-gg-uc-inline-rail {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    width: 30px;
+    padding: 5px 3px;
+    border-left: 1px solid hsl(var(--border) / 0.65);
+    background: hsl(var(--card) / 0.55);
+  }
+
+  .ws-gg-uc-rail-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: hsl(var(--muted-foreground));
+    cursor: pointer;
+  }
+
+  .ws-gg-uc-rail-btn:hover {
+    border-color: hsl(var(--border));
+    background: hsl(var(--muted));
+    color: hsl(var(--foreground));
+  }
+
+  .ws-gg-uc-rail-btn.is-active {
+    border-color: hsl(var(--primary) / 0.35);
+    background: hsl(var(--primary) / 0.14);
+    color: hsl(var(--primary));
+  }
+
+  .ws-gg-uc-rail-btn:focus-visible,
+  .ws-gg-uc-inline-stash-btn:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: -1px;
+  }
+
+  .ws-gg-uc-rail-sep {
+    width: 14px;
+    height: 1px;
+    margin: 2px 0;
+    background: hsl(var(--border) / 0.7);
   }
 
   .ws-gg-uc-badge {

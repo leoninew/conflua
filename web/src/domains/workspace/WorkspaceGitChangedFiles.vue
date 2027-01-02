@@ -1,6 +1,10 @@
 <template>
-  <div class="ws-gg-cf" :class="{ 'is-mobile': mobile }" data-testid="ws-gg-changed-files">
-    <div class="ws-gg-cf-header">
+  <div
+    class="ws-gg-cf"
+    :class="{ 'is-mobile': mobile, 'is-inline': isInlineVariant }"
+    data-testid="ws-gg-changed-files"
+  >
+    <div v-if="!isInlineVariant" class="ws-gg-cf-header">
       <span class="ws-gg-cf-count">
         {{ t("workspace.gitGraph.filesChanged", { count: displayedTotalCount }) }}
       </span>
@@ -16,7 +20,7 @@
 
       <div class="ws-gg-cf-controls">
         <button
-          v-if="viewMode === 'tree' && treeResult.dirCount > 0"
+          v-if="activeViewMode === 'tree' && treeResult.dirCount > 0"
           type="button"
           class="ws-gg-cf-icon-btn"
           :title="
@@ -39,28 +43,28 @@
         <button
           type="button"
           class="ws-gg-cf-icon-btn"
-          :class="{ 'is-active': viewMode === 'tree' }"
+          :class="{ 'is-active': activeViewMode === 'tree' }"
           :title="
-            viewMode === 'tree'
+            activeViewMode === 'tree'
               ? t('workspace.gitGraph.filesViewList')
               : t('workspace.gitGraph.filesViewTree')
           "
           :aria-label="
-            viewMode === 'tree'
+            activeViewMode === 'tree'
               ? t('workspace.gitGraph.filesViewList')
               : t('workspace.gitGraph.filesViewTree')
           "
-          :aria-pressed="viewMode === 'tree'"
+          :aria-pressed="activeViewMode === 'tree'"
           data-testid="ws-gg-files-view-toggle"
           @click="toggleViewMode"
         >
-          <FolderTree v-if="viewMode === 'tree'" :size="12" aria-hidden="true" />
+          <FolderTree v-if="activeViewMode === 'tree'" :size="12" aria-hidden="true" />
           <List v-else :size="12" aria-hidden="true" />
         </button>
       </div>
     </div>
 
-    <div v-if="files.length > 0" class="ws-gg-cf-filter-row">
+    <div v-if="shouldShowFilterRow" class="ws-gg-cf-filter-row">
       <Search class="ws-gg-cf-filter-icon" :size="11" aria-hidden="true" />
       <input
         v-model="filterQuery"
@@ -105,13 +109,13 @@
       {{ t("workspace.gitGraph.filesFilterEmpty", { query: filterQuery.trim() }) }}
     </p>
 
-    <ul v-else-if="viewMode === 'tree'" class="ws-gg-cf-list" role="tree">
+    <ul v-else-if="activeViewMode === 'tree'" class="ws-gg-cf-list" role="tree">
       <li v-for="item in flatTreeItems" :key="item.key">
         <button
           v-if="item.kind === 'dir'"
           type="button"
           class="ws-gg-cf-dir-row"
-          :style="{ paddingLeft: `${item.depth * 14 + 10}px` }"
+          :style="{ paddingLeft: `${item.depth * 14 + (isInlineVariant ? 8 : 10)}px` }"
           role="treeitem"
           :aria-expanded="item.expanded"
           :title="item.path"
@@ -120,6 +124,7 @@
           @click="toggleDir(item.path)"
         >
           <ChevronRight
+            v-if="!isInlineVariant"
             class="ws-gg-cf-chevron"
             :class="{ 'is-open': item.expanded }"
             :size="12"
@@ -132,15 +137,17 @@
             aria-hidden="true"
           />
           <Folder v-else class="ws-gg-cf-dir-icon" :size="13" aria-hidden="true" />
-          <span class="ws-gg-cf-dir-name">{{ item.name }}</span>
-          <span class="ws-gg-cf-dir-count">{{ item.fileCount }}</span>
+          <span class="ws-gg-cf-dir-name">
+            {{ isInlineVariant ? formatInlineDirName(item.name) : item.name }}
+          </span>
+          <span v-if="!isInlineVariant" class="ws-gg-cf-dir-count">{{ item.fileCount }}</span>
         </button>
 
         <button
           v-else
           type="button"
           class="ws-gg-cf-file-row"
-          :style="{ paddingLeft: `${item.depth * 14 + 12}px` }"
+          :style="{ paddingLeft: `${item.depth * 14 + (isInlineVariant ? 10 : 12)}px` }"
           role="treeitem"
           :title="formatFileTitle(item.file)"
           :data-file-path="item.file.path"
@@ -149,42 +156,68 @@
           @contextmenu="onFileContextMenu($event, item.file)"
           @keydown="onFileKeydown($event, item.file)"
         >
-          <span class="ws-gg-file-status" :class="`is-${statusTone(item.file.status)}`">
-            {{ formatStatusLetter(item.file.status) }}
-          </span>
-
-          <span class="ws-gg-file-path-wrap">
-            <span class="ws-gg-file-name">
-              {{ item.file.oldPath ? formatRenameLabel(item.file) : item.name }}
-            </span>
-          </span>
-
-          <span v-if="isConflictedFile(item.file)" class="ws-gg-file-stage-pill is-conflict">
-            {{ t("workspace.changes.conflictBadge") }}
-          </span>
-          <span v-else-if="isStagedFile(item.file)" class="ws-gg-file-stage-pill is-staged">
-            {{ t("workspace.changes.sectionStaged") }}
-          </span>
-
-          <span class="ws-gg-file-stats">
-            <span v-if="item.file.isBinary" class="ws-gg-file-binary">
-              {{ t("workspace.gitGraph.binaryFile") }}
-            </span>
-            <template v-else>
-              <span
-                v-if="item.file.insertions !== null && item.file.insertions > 0"
-                class="ws-gg-stat-add"
-              >
-                +{{ item.file.insertions }}
+          <template v-if="isInlineVariant">
+            <FileText class="ws-gg-inline-file-icon" :size="13" aria-hidden="true" />
+            <span class="ws-gg-inline-file-copy">
+              <span class="ws-gg-inline-file-name" :class="inlineFileStatusClass(item.file)">
+                {{ item.file.oldPath ? formatRenameLabel(item.file) : item.name }}
               </span>
-              <span
-                v-if="item.file.deletions !== null && item.file.deletions > 0"
-                class="ws-gg-stat-del"
-              >
-                -{{ item.file.deletions }}
+              <span v-if="hasInlineLineStats(item.file)" class="ws-gg-inline-file-stats">
+                (<span class="ws-gg-stat-add">+{{ item.file.insertions ?? 0 }}</span>
+                <span class="ws-gg-inline-stats-sep">|</span>
+                <span class="ws-gg-stat-del">-{{ item.file.deletions ?? 0 }}</span
+                >)
               </span>
-            </template>
-          </span>
+              <span v-else-if="item.file.isBinary" class="ws-gg-inline-file-stats">
+                ({{ t("workspace.gitGraph.binaryFile") }})
+              </span>
+            </span>
+            <span v-if="isConflictedFile(item.file)" class="ws-gg-file-stage-pill is-conflict">
+              {{ t("workspace.changes.conflictBadge") }}
+            </span>
+            <span v-else-if="isStagedFile(item.file)" class="ws-gg-file-stage-pill is-staged">
+              {{ t("workspace.changes.sectionStaged") }}
+            </span>
+          </template>
+
+          <template v-else>
+            <span class="ws-gg-file-status" :class="`is-${statusTone(item.file.status)}`">
+              {{ formatStatusLetter(item.file.status) }}
+            </span>
+
+            <span class="ws-gg-file-path-wrap">
+              <span class="ws-gg-file-name">
+                {{ item.file.oldPath ? formatRenameLabel(item.file) : item.name }}
+              </span>
+            </span>
+
+            <span v-if="isConflictedFile(item.file)" class="ws-gg-file-stage-pill is-conflict">
+              {{ t("workspace.changes.conflictBadge") }}
+            </span>
+            <span v-else-if="isStagedFile(item.file)" class="ws-gg-file-stage-pill is-staged">
+              {{ t("workspace.changes.sectionStaged") }}
+            </span>
+
+            <span class="ws-gg-file-stats">
+              <span v-if="item.file.isBinary" class="ws-gg-file-binary">
+                {{ t("workspace.gitGraph.binaryFile") }}
+              </span>
+              <template v-else>
+                <span
+                  v-if="item.file.insertions !== null && item.file.insertions > 0"
+                  class="ws-gg-stat-add"
+                >
+                  +{{ item.file.insertions }}
+                </span>
+                <span
+                  v-if="item.file.deletions !== null && item.file.deletions > 0"
+                  class="ws-gg-stat-del"
+                >
+                  -{{ item.file.deletions }}
+                </span>
+              </template>
+            </span>
+          </template>
         </button>
       </li>
     </ul>
@@ -201,42 +234,71 @@
           @contextmenu="onFileContextMenu($event, file)"
           @keydown="onFileKeydown($event, file)"
         >
-          <span class="ws-gg-file-status" :class="`is-${statusTone(file.status)}`">
-            {{ formatStatusLetter(file.status) }}
-          </span>
-
-          <span class="ws-gg-file-path-wrap">
-            <template v-if="file.oldPath">
-              <span class="ws-gg-file-name">{{ formatRenameLabel(file) }}</span>
-            </template>
-            <template v-else>
-              <span class="ws-gg-file-name">{{ fileBaseName(file.path) }}</span>
-              <span v-if="fileParentDir(file.path)" class="ws-gg-file-dir">
+          <template v-if="isInlineVariant">
+            <FileText class="ws-gg-inline-file-icon" :size="13" aria-hidden="true" />
+            <span class="ws-gg-inline-file-copy">
+              <span class="ws-gg-inline-file-name" :class="inlineFileStatusClass(file)">
+                {{ file.oldPath ? formatRenameLabel(file) : fileBaseName(file.path) }}
+              </span>
+              <span v-if="!file.oldPath && fileParentDir(file.path)" class="ws-gg-file-dir">
                 {{ fileParentDir(file.path) }}
               </span>
-            </template>
-          </span>
-
-          <span v-if="isConflictedFile(file)" class="ws-gg-file-stage-pill is-conflict">
-            {{ t("workspace.changes.conflictBadge") }}
-          </span>
-          <span v-else-if="isStagedFile(file)" class="ws-gg-file-stage-pill is-staged">
-            {{ t("workspace.changes.sectionStaged") }}
-          </span>
-
-          <span class="ws-gg-file-stats">
-            <span v-if="file.isBinary" class="ws-gg-file-binary">
-              {{ t("workspace.gitGraph.binaryFile") }}
+              <span v-if="hasInlineLineStats(file)" class="ws-gg-inline-file-stats">
+                (<span class="ws-gg-stat-add">+{{ file.insertions ?? 0 }}</span>
+                <span class="ws-gg-inline-stats-sep">|</span>
+                <span class="ws-gg-stat-del">-{{ file.deletions ?? 0 }}</span
+                >)
+              </span>
+              <span v-else-if="file.isBinary" class="ws-gg-inline-file-stats">
+                ({{ t("workspace.gitGraph.binaryFile") }})
+              </span>
             </span>
-            <template v-else>
-              <span v-if="file.insertions !== null && file.insertions > 0" class="ws-gg-stat-add">
-                +{{ file.insertions }}
+            <span v-if="isConflictedFile(file)" class="ws-gg-file-stage-pill is-conflict">
+              {{ t("workspace.changes.conflictBadge") }}
+            </span>
+            <span v-else-if="isStagedFile(file)" class="ws-gg-file-stage-pill is-staged">
+              {{ t("workspace.changes.sectionStaged") }}
+            </span>
+          </template>
+
+          <template v-else>
+            <span class="ws-gg-file-status" :class="`is-${statusTone(file.status)}`">
+              {{ formatStatusLetter(file.status) }}
+            </span>
+
+            <span class="ws-gg-file-path-wrap">
+              <template v-if="file.oldPath">
+                <span class="ws-gg-file-name">{{ formatRenameLabel(file) }}</span>
+              </template>
+              <template v-else>
+                <span class="ws-gg-file-name">{{ fileBaseName(file.path) }}</span>
+                <span v-if="fileParentDir(file.path)" class="ws-gg-file-dir">
+                  {{ fileParentDir(file.path) }}
+                </span>
+              </template>
+            </span>
+
+            <span v-if="isConflictedFile(file)" class="ws-gg-file-stage-pill is-conflict">
+              {{ t("workspace.changes.conflictBadge") }}
+            </span>
+            <span v-else-if="isStagedFile(file)" class="ws-gg-file-stage-pill is-staged">
+              {{ t("workspace.changes.sectionStaged") }}
+            </span>
+
+            <span class="ws-gg-file-stats">
+              <span v-if="file.isBinary" class="ws-gg-file-binary">
+                {{ t("workspace.gitGraph.binaryFile") }}
               </span>
-              <span v-if="file.deletions !== null && file.deletions > 0" class="ws-gg-stat-del">
-                -{{ file.deletions }}
-              </span>
-            </template>
-          </span>
+              <template v-else>
+                <span v-if="file.insertions !== null && file.insertions > 0" class="ws-gg-stat-add">
+                  +{{ file.insertions }}
+                </span>
+                <span v-if="file.deletions !== null && file.deletions > 0" class="ws-gg-stat-del">
+                  -{{ file.deletions }}
+                </span>
+              </template>
+            </span>
+          </template>
         </button>
       </li>
     </ul>
@@ -249,6 +311,7 @@
     ChevronRight,
     ChevronsDownUp,
     ChevronsUpDown,
+    FileText,
     Folder,
     FolderOpen,
     FolderTree,
@@ -314,6 +377,9 @@
       stats?: { insertions: number; deletions: number } | null;
       emptyText?: string;
       mode?: "commit" | "compare" | "uncommitted" | "stash";
+      variant?: "panel" | "inline";
+      viewMode?: "tree" | "list";
+      showFilter?: boolean;
       showContextMenu?: boolean;
       canViewSnapshot?: boolean;
       canViewFileHistory?: boolean;
@@ -326,6 +392,9 @@
       stats: null,
       emptyText: "",
       mode: "commit",
+      variant: "panel",
+      viewMode: undefined,
+      showFilter: undefined,
       showContextMenu: true,
       canViewSnapshot: true,
       canViewFileHistory: true,
@@ -339,12 +408,27 @@
     (e: "view-snapshot", file: GitChangedFileLike): void;
     (e: "view-working-file", file: GitChangedFileLike): void;
     (e: "view-file-history", file: GitChangedFileLike): void;
+    (e: "update:view-mode", mode: "tree" | "list"): void;
   }>();
 
   const t = useWorkspaceText();
-  const viewMode = ref<"tree" | "list">(readStoredViewMode(props.defaultViewMode));
+  const internalViewMode = ref<"tree" | "list">(readStoredViewMode(props.defaultViewMode));
   const filterQuery = ref("");
   const expandedDirPaths = ref<Set<string>>(new Set());
+
+  const isInlineVariant = computed(() => props.variant === "inline");
+
+  const activeViewMode = computed<"tree" | "list">(() => props.viewMode ?? internalViewMode.value);
+
+  const shouldShowFilterRow = computed(() => {
+    if (props.files.length === 0) {
+      return false;
+    }
+    if (props.showFilter !== undefined) {
+      return props.showFilter || filterQuery.value.trim().length > 0;
+    }
+    return !isInlineVariant.value || filterQuery.value.trim().length > 0;
+  });
 
   const treeResult = computed(() => buildGitChangedFileTree(props.files, filterQuery.value));
 
@@ -380,10 +464,43 @@
     { immediate: true },
   );
 
-  function toggleViewMode(): void {
-    const next = viewMode.value === "tree" ? "list" : "tree";
-    viewMode.value = next;
+  function setViewMode(next: "tree" | "list"): void {
+    internalViewMode.value = next;
     writeStoredViewMode(next);
+    emit("update:view-mode", next);
+  }
+
+  function toggleViewMode(): void {
+    const next = activeViewMode.value === "tree" ? "list" : "tree";
+    setViewMode(next);
+  }
+
+  function formatInlineDirName(name: string): string {
+    return name.replace(/\//g, " / ");
+  }
+
+  function hasInlineLineStats(file: GitChangedFileLike): boolean {
+    if (file.isBinary) {
+      return false;
+    }
+    return file.insertions !== null || file.deletions !== null;
+  }
+
+  function inlineFileStatusClass(file: GitChangedFileLike): string {
+    if (isConflictedFile(file)) {
+      return "is-conflicted";
+    }
+    const letter = formatStatusLetter(file.status);
+    if (letter === "A" || letter === "U" || file.status === "?") {
+      return "is-added";
+    }
+    if (letter === "D") {
+      return "is-deleted";
+    }
+    if (letter === "R" || letter === "C") {
+      return "is-renamed";
+    }
+    return "is-modified";
   }
 
   function toggleDir(dirPath: string): void {
@@ -511,11 +628,13 @@
   }
 
   defineExpose({
-    viewMode,
+    viewMode: activeViewMode,
     filterQuery,
     expandedDirPaths,
+    allDirsExpanded,
     treeResult,
     flatTreeItems,
+    setViewMode,
     toggleViewMode,
     toggleDir,
     toggleExpandAllDirs,
@@ -836,6 +955,85 @@
   .ws-gg-stat-del {
     color: hsl(var(--destructive));
     font-weight: 500;
+  }
+
+  .ws-gg-cf.is-inline .ws-gg-cf-list {
+    padding: 6px 4px;
+  }
+
+  .ws-gg-cf.is-inline .ws-gg-cf-dir-row,
+  .ws-gg-cf.is-inline .ws-gg-cf-file-row {
+    min-height: 24px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+    padding-right: 10px;
+    gap: 6px;
+    border-radius: var(--radius-xs);
+    line-height: 1.45;
+  }
+
+  .ws-gg-cf.is-inline .ws-gg-cf-dir-name {
+    color: hsl(var(--foreground) / 0.85);
+    font-weight: 400;
+  }
+
+  .ws-gg-inline-file-icon {
+    flex-shrink: 0;
+    color: hsl(var(--muted-foreground) / 0.85);
+  }
+
+  .ws-gg-inline-file-copy {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .ws-gg-inline-file-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: hsl(var(--foreground));
+  }
+
+  .ws-gg-inline-file-name.is-modified {
+    color: hsl(var(--warning));
+  }
+
+  .ws-gg-inline-file-name.is-added {
+    color: hsl(var(--success));
+  }
+
+  .ws-gg-inline-file-name.is-deleted {
+    color: hsl(var(--destructive));
+    text-decoration: line-through;
+  }
+
+  .ws-gg-inline-file-name.is-renamed {
+    color: hsl(var(--primary));
+  }
+
+  .ws-gg-inline-file-name.is-conflicted {
+    color: hsl(var(--destructive));
+    font-weight: 600;
+  }
+
+  .ws-gg-inline-file-stats {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .ws-gg-inline-stats-sep {
+    color: hsl(var(--muted-foreground) / 0.7);
   }
 
   .ws-gg-cf.is-mobile {

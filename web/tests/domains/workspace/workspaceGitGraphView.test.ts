@@ -88,7 +88,6 @@ import {
 } from "@/domains/workspace/gitGraphLayout";
 import { useWorkspaceGitGraph } from "@/domains/workspace/useWorkspaceGitGraph";
 import { useWorkspaceMultiRoot } from "@/domains/workspace/useWorkspaceMultiRoot";
-import WorkspaceGitBranchFilter from "@/domains/workspace/WorkspaceGitBranchFilter.vue";
 import WorkspaceGitGraphSvgCell from "@/domains/workspace/WorkspaceGitGraphSvgCell.vue";
 import WorkspaceGitGraphView from "@/domains/workspace/WorkspaceGitGraphView.vue";
 import { createRenderer, nextTick, ssrContextKey, type Component } from "vue";
@@ -401,14 +400,13 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
     const noRootsStore = createWorkspaceStore([]);
     const noRootsHtml = await renderView(noRootsStore);
     expect(noRootsHtml).toContain('data-testid="ws-gg-repo-select"');
-    expect(noRootsHtml).toContain('data-testid="ws-gg-branch-filter"');
-    expect(noRootsHtml).toContain('data-testid="ws-gg-include-remotes"');
-    expect(noRootsHtml).toContain('data-testid="ws-gg-order-select"');
-    expect(noRootsHtml).toContain('data-testid="ws-gg-first-parent"');
+    expect(noRootsHtml).not.toContain('data-testid="ws-gg-branch-filter"');
+    expect(noRootsHtml).not.toContain('data-testid="ws-gg-include-remotes"');
     expect(noRootsHtml).toContain('data-testid="ws-gg-search-input"');
     expect(noRootsHtml).toContain('data-testid="ws-gg-toggle-filters"');
     expect(noRootsHtml).toContain('data-testid="ws-gg-jump-head"');
     expect(noRootsHtml).toContain('data-testid="ws-gg-refresh"');
+    expect(noRootsHtml).toContain('data-testid="ws-gg-settings-btn"');
     expect(noRootsHtml).toContain('data-testid="ws-gg-no-roots"');
 
     noRootsStore.rootsLoading.value = true;
@@ -736,7 +734,7 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
     }
   });
 
-  it("renders Uncommitted row, compare panel, file history banner, and supports WorkspaceGitBranchFilter search and multi-select", async () => {
+  it("renders Uncommitted row, compare panel, file history banner, and settings popover view preferences", async () => {
     const workspace = createWorkspaceStore(SAMPLE_ROOTS, "ch-gg");
     workspace.rootChanges.value = [
       {
@@ -762,9 +760,9 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
           {
             path: "web/src/b.ts",
             oldPath: null,
-            status: "A",
-            insertions: 9,
-            deletions: 0,
+            status: "?",
+            insertions: null,
+            deletions: null,
             staged: false,
             unstaged: true,
             conflicted: false,
@@ -780,12 +778,22 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
 
     const uncommittedHtml = await renderView(workspace, gitGraph);
     expect(uncommittedHtml).toContain('data-testid="ws-gg-uncommitted-row"');
+    expect(uncommittedHtml).toContain('aria-expanded="true"');
     expect(uncommittedHtml).toContain("Uncommitted Changes (2)");
     expect(uncommittedHtml).toContain("1 staged");
     expect(uncommittedHtml).toContain("1 unstaged");
     expect(uncommittedHtml).toContain('data-testid="ws-gg-uncommitted-panel"');
-    expect(uncommittedHtml).toContain('data-testid="ws-gg-detail-resizer"');
-    expect(uncommittedHtml).toContain('data-testid="ws-gg-detail-layout-toggle"');
+    expect(uncommittedHtml).toContain('data-testid="ws-gg-uncommitted-inline-rail"');
+    expect(uncommittedHtml).toContain('data-testid="ws-gg-uncommitted-view-tree"');
+    expect(uncommittedHtml).toContain('data-testid="ws-gg-uncommitted-view-list"');
+    expect(uncommittedHtml).toContain('data-testid="ws-gg-uncommitted-filter-toggle"');
+    expect(uncommittedHtml).toContain('data-testid="ws-gg-uncommitted-resizer"');
+    expect(uncommittedHtml).toContain("Displaying all uncommitted changes.");
+    expect(uncommittedHtml).toContain("web / src");
+    expect(uncommittedHtml).toContain("+4");
+    expect(uncommittedHtml).toContain("-1");
+    expect(uncommittedHtml).not.toContain('data-testid="ws-gg-detail-resizer"');
+    expect(uncommittedHtml).not.toContain('data-testid="ws-gg-detail-layout-toggle"');
 
     // Compare mode renders base/head highlights and swap button
     const compareFixture: WorkspaceGitCompareResponse = {
@@ -815,29 +823,28 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
 
     const compareHtml = await renderView(workspace, gitGraph);
     expect(compareHtml).toContain('data-testid="ws-gg-compare-panel"');
+    expect(compareHtml).toContain('data-testid="ws-gg-compare-inline-rail"');
     expect(compareHtml).toContain('data-testid="ws-gg-compare-swap"');
     expect(compareHtml).toContain('data-testid="ws-gg-compare-base-badge"');
     expect(compareHtml).toContain('data-testid="ws-gg-compare-head-badge"');
+    expect(compareHtml).not.toContain('data-testid="ws-gg-detail-resizer"');
+    expect(compareHtml).not.toContain('data-testid="ws-gg-detail-layout-toggle"');
     expect(compareHtml).toContain("Compare bbbb2222 → aaaa1111");
     expect(compareHtml).toContain('data-testid="ws-gg-file-history-banner"');
     expect(compareHtml).toContain('data-testid="ws-gg-clear-path-filter"');
 
-    // WorkspaceGitBranchFilter search + multi-select emits cleanly
-    const toggled: string[] = [];
-    const setBatch: string[][] = [];
-    let cleared = 0;
-    type BranchFilterExposed = {
-      open: boolean;
-      searchQuery: string;
-      filteredLocal: typeof SAMPLE_REFS.refs;
-      filteredRemote: typeof SAMPLE_REFS.refs;
-      filteredTags: typeof SAMPLE_REFS.refs;
-      toggleOpen: () => void;
-      onToggleOption: (fullName: string) => void;
-      onSelectAllLocal: () => void;
-      onClearSelection: () => void;
+    // Settings popover toggles order, first-parent, show-stashes, and resets cleanly
+    type SettingsExposed = {
+      settingsOpen: boolean;
+      hasCustomViewPreferences: boolean;
+      toggleSettingsOpen: () => void;
+      closeSettings: () => void;
+      onSelectCommitOrder: (order: "topo" | "date" | "author-date") => void;
+      onToggleFirstParentPreference: () => void;
+      onToggleShowStashesPreference: () => void;
+      onResetViewPreferences: () => void;
     };
-    let bfExposed: BranchFilterExposed | null = null;
+    let settingsExposed: SettingsExposed | null = null;
     type NoopNode = { tag: string };
     const renderer = createRenderer<NoopNode, NoopNode>({
       createElement: () => ({ tag: "div" }),
@@ -851,48 +858,51 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
       nextSibling: () => null,
       patchProp: () => undefined,
     });
-    const BfHarness = { ...WorkspaceGitBranchFilter, render: () => null } as Component;
-    const bfApp = renderer.createApp({
+    injectedGitGraphStore = gitGraph;
+    const ViewHarness = { ...WorkspaceGitGraphView, render: () => null } as Component;
+    const settingsApp = renderer.createApp({
       render: () =>
-        h(BfHarness, {
-          localBranches: SAMPLE_REFS.refs.filter((r) => r.kind === "local"),
-          remoteBranches: SAMPLE_REFS.refs.filter((r) => r.kind === "remote"),
-          tags: SAMPLE_REFS.refs.filter((r) => r.kind === "tag"),
-          selectedBranches: ["refs/heads/conflua/git-graph"],
-          onToggleBranch: (refName: string) => toggled.push(refName),
-          onSetBranches: (branches: string[]) => setBatch.push(branches),
-          onClear: () => {
-            cleared += 1;
-          },
+        h(ViewHarness, {
+          workspace,
           ref: (inst: unknown) => {
-            bfExposed = inst as BranchFilterExposed | null;
+            settingsExposed = inst as SettingsExposed | null;
           },
         }),
     });
-    bfApp.use(createAppI18n());
-    bfApp.provide(ssrContextKey, { modules: new Set() });
-    bfApp.mount({ tag: "root" });
+    settingsApp.use(createAppI18n());
+    settingsApp.provide(ssrContextKey, { modules: new Set() });
+    settingsApp.mount({ tag: "root" });
     try {
-      bfExposed!.toggleOpen();
-      expect(bfExposed!.open).toBe(true);
-      bfExposed!.searchQuery = "origin";
-      await nextTick();
-      expect(bfExposed!.filteredLocal).toHaveLength(0);
-      expect(bfExposed!.filteredRemote.map((r) => r.name)).toEqual(["origin/develop"]);
-      expect(bfExposed!.filteredTags).toHaveLength(0);
+      expect(settingsExposed!.settingsOpen).toBe(false);
+      expect(settingsExposed!.hasCustomViewPreferences).toBe(false);
+      settingsExposed!.toggleSettingsOpen();
+      expect(settingsExposed!.settingsOpen).toBe(true);
 
-      bfExposed!.onToggleOption("refs/remotes/origin/develop");
-      bfExposed!.onSelectAllLocal();
-      bfExposed!.onClearSelection();
-      expect(toggled).toEqual(["refs/remotes/origin/develop"]);
-      expect(setBatch).toEqual([["refs/heads/conflua/git-graph"]]);
-      expect(cleared).toBe(1);
+      settingsExposed!.onSelectCommitOrder("date");
+      settingsExposed!.onToggleFirstParentPreference();
+      settingsExposed!.onToggleShowStashesPreference();
+      await nextTick();
+      expect(gitGraph.commitOrder.value).toBe("date");
+      expect(gitGraph.firstParent.value).toBe(true);
+      expect(gitGraph.showStashes.value).toBe(false);
+      expect(settingsExposed!.hasCustomViewPreferences).toBe(true);
+
+      settingsExposed!.onResetViewPreferences();
+      await nextTick();
+      expect(gitGraph.commitOrder.value).toBe("topo");
+      expect(gitGraph.firstParent.value).toBe(false);
+      expect(gitGraph.showStashes.value).toBe(true);
+      expect(settingsExposed!.hasCustomViewPreferences).toBe(false);
+
+      settingsExposed!.closeSettings();
+      expect(settingsExposed!.settingsOpen).toBe(false);
     } finally {
-      bfApp.unmount();
+      settingsApp.unmount();
+      injectedGitGraphStore = null;
     }
   });
 
-  it("handles keyboard navigation, Ctrl+click compare, Jump to HEAD, layout toggle, and gitGraphNavigationRequest", async () => {
+  it("handles keyboard navigation, Ctrl+click compare, Jump to HEAD, inline row toggle, and gitGraphNavigationRequest", async () => {
     const workspace = createWorkspaceStore(SAMPLE_ROOTS, "ch-gg");
     const gitGraph = await createRealGitGraphStore(workspace);
     await Promise.all([gitGraph.loadRefs(), gitGraph.loadLog()]);
@@ -910,11 +920,11 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
     });
 
     type InteractiveExposed = {
-      detailLayout: "bottom" | "right";
       onCommitRowClick: (event: MouseEvent, sha: string) => void;
+      onToggleCommitRow: (sha: string) => void;
+      onToggleStashRow: (index: number) => void;
       onGraphKeydown: (event: KeyboardEvent) => void;
       onJumpToHead: () => Promise<void>;
-      toggleDetailLayout: () => void;
     };
     let exposed: InteractiveExposed | null = null;
     type NoopNode = { tag: string };
@@ -994,10 +1004,21 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
       expect(gitGraph.activeSearchQuery.value).toBe("");
       expect(gitGraph.selectedCommitSha.value).toBe(SAMPLE_COMMITS[0]!.sha);
 
-      // Layout toggles between bottom and right
-      expect(exposed!.detailLayout).toBe("bottom");
-      exposed!.toggleDetailLayout();
-      expect(exposed!.detailLayout).toBe("right");
+      // Clicking the active commit row collapses inline detail; clicking again re-expands
+      exposed!.onCommitRowClick(
+        { ctrlKey: false, metaKey: false } as MouseEvent,
+        SAMPLE_COMMITS[0]!.sha,
+      );
+      expect(gitGraph.selectedCommitSha.value).toBeNull();
+      exposed!.onToggleCommitRow(SAMPLE_COMMITS[0]!.sha);
+      expect(gitGraph.selectedCommitSha.value).toBe(SAMPLE_COMMITS[0]!.sha);
+
+      // Clicking a stash row toggles inline stash expansion and clears commit selection
+      exposed!.onToggleStashRow(0);
+      expect(gitGraph.selectedStashIndex.value).toBe(0);
+      expect(gitGraph.selectedCommitSha.value).toBeNull();
+      exposed!.onToggleStashRow(0);
+      expect(gitGraph.selectedStashIndex.value).toBeNull();
 
       // openGitGraphForPath triggers navigation request consumed by WorkspaceGitGraphView
       mockedLog.mockResolvedValueOnce({ ...SAMPLE_LOG, rootId: "main" });
@@ -1097,8 +1118,7 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
     await gitGraph.selectStash(0);
 
     const html = await renderView(workspace, gitGraph);
-    expect(html).toContain('data-testid="ws-gg-show-stashes"');
-    expect(html).toContain('data-testid="ws-gg-stash-count"');
+    expect(html).toContain('data-testid="ws-gg-settings-btn"');
     expect(html).toContain('data-testid="ws-gg-stash-row"');
     expect(html).toContain("stash@{0}");
     expect(html).toContain("WIP on conflua/git-graph: draft stash");
@@ -1320,5 +1340,113 @@ describe("WorkspaceGitGraphSvgCell and WorkspaceGitGraphView", () => {
     expect(html).toContain("Checked out in main workspace (Conflua)");
     expect(html).toContain("Checked out in worktree channel: review-ch");
     expect(html).toContain("review-ch");
+  });
+
+  it("toggles Uncommitted Changes inline drawer on repeated clicks and switches Tree/List inline modes", async () => {
+    const workspace = createWorkspaceStore(SAMPLE_ROOTS, "ch-gg");
+    workspace.rootChanges.value = [
+      {
+        rootId: "channel:ch-gg",
+        rootLabel: "git-graph",
+        kind: "worktree",
+        channelId: "ch-gg",
+        channelName: "git-graph",
+        isGitRepo: true,
+        branch: "conflua/git-graph",
+        headSha: SAMPLE_COMMITS[0]!.sha,
+        files: [
+          {
+            path: "crates/conflua-http/src/direct_stream.rs",
+            oldPath: null,
+            status: "M",
+            insertions: 3,
+            deletions: 1,
+            staged: false,
+            unstaged: true,
+            conflicted: false,
+          },
+          {
+            path: "docs/task/new_file.md",
+            oldPath: null,
+            status: "?",
+            insertions: null,
+            deletions: null,
+            staged: false,
+            unstaged: true,
+            conflicted: false,
+          },
+        ],
+        truncated: false,
+      },
+    ];
+
+    const gitGraph = await createRealGitGraphStore(workspace);
+    await Promise.all([gitGraph.loadRefs(), gitGraph.loadLog()]);
+
+    type InlineExposed = {
+      uncommittedFilesViewMode: "tree" | "list";
+      onUncommittedRowClick: (e: MouseEvent) => void;
+      setUncommittedFilesViewMode: (mode: "tree" | "list") => void;
+    };
+    let exposed: InlineExposed | null = null;
+    type NoopNode = { tag: string };
+    const renderer = createRenderer<NoopNode, NoopNode>({
+      createElement: () => ({ tag: "div" }),
+      createText: () => ({ tag: "#text" }),
+      createComment: () => ({ tag: "#comment" }),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      insert: () => undefined,
+      remove: () => undefined,
+      parentNode: () => null,
+      nextSibling: () => null,
+      patchProp: () => undefined,
+    });
+    injectedGitGraphStore = gitGraph;
+    const ViewHarness = { ...WorkspaceGitGraphView, render: () => null } as Component;
+    const app = renderer.createApp({
+      render: () =>
+        h(ViewHarness, {
+          workspace,
+          ref: (inst: unknown) => {
+            exposed = inst as InlineExposed | null;
+          },
+        }),
+    });
+    app.use(createAppI18n());
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.mount({ tag: "root" });
+
+    try {
+      expect(gitGraph.uncommittedSelected.value).toBe(false);
+
+      // 1st click expands inline panel
+      exposed!.onUncommittedRowClick({ ctrlKey: false, metaKey: false } as MouseEvent);
+      expect(gitGraph.uncommittedSelected.value).toBe(true);
+
+      const expandedHtml = await renderView(workspace, gitGraph);
+      expect(expandedHtml).toContain('data-testid="ws-gg-uncommitted-panel"');
+      expect(expandedHtml).toContain('data-testid="ws-gg-uncommitted-inline-rail"');
+      expect(expandedHtml).toContain("crates / conflua-http / src");
+      expect(expandedHtml).toContain("direct_stream.rs");
+      expect(expandedHtml).toContain("+3");
+      expect(expandedHtml).toContain("-1");
+      expect(expandedHtml).toContain("new_file.md");
+      expect(expandedHtml).not.toContain("+0");
+
+      // Switch view mode to flat list and verify inline flat-list output
+      exposed!.setUncommittedFilesViewMode("list");
+      expect(exposed!.uncommittedFilesViewMode).toBe("list");
+
+      // 2nd click collapses inline panel
+      exposed!.onUncommittedRowClick({ ctrlKey: false, metaKey: false } as MouseEvent);
+      expect(gitGraph.uncommittedSelected.value).toBe(false);
+
+      const collapsedHtml = await renderView(workspace, gitGraph);
+      expect(collapsedHtml).not.toContain('data-testid="ws-gg-uncommitted-panel"');
+    } finally {
+      app.unmount();
+      injectedGitGraphStore = null;
+    }
   });
 });

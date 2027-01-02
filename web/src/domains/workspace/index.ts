@@ -7,7 +7,6 @@ export { default as WorkspaceMonacoEditor } from "./WorkspaceMonacoEditor.vue";
 export { default as WorkspaceDiffView } from "./WorkspaceDiffView.vue";
 export { default as WorkspaceGitGraphView } from "./WorkspaceGitGraphView.vue";
 export { default as WorkspaceGitGraphSvgCell } from "./WorkspaceGitGraphSvgCell.vue";
-export { default as WorkspaceGitBranchFilter } from "./WorkspaceGitBranchFilter.vue";
 export { default as WorkspaceGitChangedFiles } from "./WorkspaceGitChangedFiles.vue";
 export { default as WorkspaceGitCommitDetail } from "./WorkspaceGitCommitDetail.vue";
 export { default as WorkspaceGitActionConfirmDialog } from "./WorkspaceGitActionConfirmDialog.vue";
