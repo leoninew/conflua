@@ -155,6 +155,17 @@
         <AppIcon name="plus" />
       </button>
       <ProjectDeviceShuttle v-if="!mobile" variant="desktop" />
+      <AppTooltip v-if="showGitGraphButton" :text="t('workspace.gitGraph.openTooltip')">
+        <button
+          type="button"
+          class="icon-button git-graph-toggle"
+          :aria-label="t('workspace.gitGraph.openTooltip')"
+          data-testid="room-open-git-graph"
+          @click="emit('open-git-graph')"
+        >
+          <AppIcon name="git-branch" />
+        </button>
+      </AppTooltip>
       <AppTooltip
         v-if="showDetailsToggle"
         :text="t('sidebar.openDetails')"
@@ -190,25 +201,34 @@
   import { isAndroidShell } from "@/services/capacitorShell";
   import { formatAriaKeyshortcuts, formatShortcutKeys } from "@/services/keyboardShortcuts";
 
-  const props = defineProps<{
-    mobile: boolean;
-    activeMainTab: RoomMainTab;
-    searchExpanded: boolean;
-    searchActive: boolean;
-    searchResultsOpen: boolean;
-    searchLoading: boolean;
-    searchResultCount: number;
-    searchHasMore: boolean;
-    searchActiveIndex: number;
-    searchText: string;
-    searchKeyword?: string;
-    searchDisabled: boolean;
-    drawerOpen: boolean;
-    detailsVisible?: boolean;
-    isArchivedChannel: boolean;
-    directMode?: boolean;
-    taskCreateDisabled: boolean;
-  }>();
+  const props = withDefaults(
+    defineProps<{
+      mobile: boolean;
+      activeMainTab: RoomMainTab;
+      searchExpanded: boolean;
+      searchActive: boolean;
+      searchResultsOpen: boolean;
+      searchLoading: boolean;
+      searchResultCount: number;
+      searchHasMore: boolean;
+      searchActiveIndex: number;
+      searchText: string;
+      searchKeyword?: string;
+      searchDisabled: boolean;
+      drawerOpen: boolean;
+      detailsVisible?: boolean;
+      isArchivedChannel: boolean;
+      directMode?: boolean;
+      showGitGraphAction?: boolean;
+      taskCreateDisabled: boolean;
+    }>(),
+    {
+      searchKeyword: undefined,
+      detailsVisible: undefined,
+      directMode: false,
+      showGitGraphAction: false,
+    },
+  );
 
   const emit = defineEmits<{
     "update:searchText": [value: string];
@@ -218,6 +238,7 @@
     "toggle-search-results": [];
     "step-search-result": [delta: -1 | 1];
     "search-focus-out-outside": [];
+    "open-git-graph": [];
     "open-drawer": [];
     "create-task": [];
   }>();
@@ -225,6 +246,10 @@
   const { t } = useI18n();
   const shuttle = useOptionalProjectShuttle();
   const searchForm = ref<HTMLFormElement>();
+
+  const showGitGraphButton = computed(
+    () => !props.mobile && !props.directMode && Boolean(props.showGitGraphAction),
+  );
 
   const showDetailsToggle = computed(
     () =>
@@ -239,6 +264,7 @@
       ((props.activeMainTab === "chat" && !props.searchExpanded) ||
         (props.activeMainTab === "tasks" && !props.isArchivedChannel) ||
         (!props.mobile && Boolean(shuttle?.visible.value || shuttle?.loading.value)) ||
+        showGitGraphButton.value ||
         showDetailsToggle.value),
   );
 

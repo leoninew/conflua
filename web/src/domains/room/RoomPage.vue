@@ -207,6 +207,7 @@
           :details-visible="detailsVisible"
           :is-archived-channel="isArchivedChannel"
           :direct-mode="isDirectCurrentRoom"
+          :show-git-graph-action="!mobile && !isDirectCurrentRoom"
           :task-create-disabled="!taskChannelId || tasks.taskSaving.value"
           @open-search="search.openSearch"
           @close-search="search.closeSearch"
@@ -214,6 +215,7 @@
           @toggle-search-results="search.toggleResults"
           @step-search-result="search.stepResult"
           @search-focus-out-outside="search.handleSearchFocusOutOutside"
+          @open-git-graph="handleOpenGitGraphFromHeader"
           @open-drawer="openDetailsPanel"
           @create-task="tasks.openTaskDialog({ kind: 'create' })"
         />
@@ -2161,6 +2163,23 @@
     }
     sidebarView.value = "channels";
     void composerFocus.focusInChat({ kind: "insertText", text: formatted });
+  }
+
+  async function handleOpenGitGraphFromHeader(): Promise<void> {
+    const roomId = currentRoomId.value;
+    if (mobile.value || isDirectCurrentRoom.value || !roomId) {
+      return;
+    }
+    const needsDesktopActivation = desktopWorkspaceActivatedRoomId.value !== roomId;
+    desktopWorkspaceActivatedRoomId.value = roomId;
+    sidebarView.value = "files";
+    if (needsDesktopActivation) {
+      await nextTick();
+      if (currentRoomId.value !== roomId || mobile.value) {
+        return;
+      }
+    }
+    workspaceStore.openGitGraph();
   }
 
   function handleWorkspaceShortcuts(event: KeyboardEvent): void {

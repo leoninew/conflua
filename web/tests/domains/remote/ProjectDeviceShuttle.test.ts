@@ -350,6 +350,122 @@ describe("ProjectDeviceShuttle", () => {
     expect(singleDeviceCollapsedPanelHtml).toContain("details-toggle");
   });
 
+  it("renders git-graph-toggle right after shuttle on desktop regular rooms and hides it on mobile or directMode", async () => {
+    currentShuttle = makeShuttleState(sampleEntries);
+    const baseProps = {
+      mobile: false,
+      activeMainTab: "chat" as const,
+      searchExpanded: false,
+      searchActive: false,
+      searchResultsOpen: false,
+      searchLoading: false,
+      searchResultCount: 0,
+      searchHasMore: false,
+      searchActiveIndex: -1,
+      searchText: "",
+      searchDisabled: false,
+      drawerOpen: false,
+      detailsVisible: false,
+      isArchivedChannel: false,
+      taskCreateDisabled: false,
+      showGitGraphAction: true,
+    };
+
+    const desktopApp = createSSRApp({
+      render: () => h(RoomConversationHeader, baseProps),
+    });
+    desktopApp.use(createAppI18n("zh-CN"));
+    const desktopHtml = await renderToString(desktopApp);
+    const searchIdx = desktopHtml.indexOf("search-toggle");
+    const shuttleIdx = desktopHtml.indexOf("project-shuttle-trigger");
+    const gitGraphIdx = desktopHtml.indexOf('data-testid="room-open-git-graph"');
+    const detailsIdx = desktopHtml.indexOf("details-toggle");
+    expect(searchIdx).toBeGreaterThan(-1);
+    expect(shuttleIdx).toBeGreaterThan(searchIdx);
+    expect(gitGraphIdx).toBeGreaterThan(shuttleIdx);
+    expect(detailsIdx).toBeGreaterThan(gitGraphIdx);
+    expect(desktopHtml).toContain("git-graph-toggle");
+    expect(desktopHtml).toContain('aria-label="打开 Git Graph"');
+    expect(desktopHtml.slice(gitGraphIdx, detailsIdx)).toContain("lucide-git-branch");
+
+    // Keeps title actions visible solely for git-graph when search is expanded, single-device, and details open
+    currentShuttle = makeShuttleState([sampleEntries[0]]);
+    const gitGraphOnlyApp = createSSRApp({
+      render: () =>
+        h(RoomConversationHeader, {
+          ...baseProps,
+          searchExpanded: true,
+          detailsVisible: true,
+        }),
+    });
+    gitGraphOnlyApp.use(createAppI18n("zh-CN"));
+    const gitGraphOnlyHtml = await renderToString(gitGraphOnlyApp);
+    expect(gitGraphOnlyHtml).toContain("conversation-title-actions");
+    expect(gitGraphOnlyHtml).toContain('data-testid="room-open-git-graph"');
+
+    const mobileApp = createSSRApp({
+      render: () => h(RoomConversationHeader, { ...baseProps, mobile: true }),
+    });
+    mobileApp.use(createAppI18n("zh-CN"));
+    const mobileHtml = await renderToString(mobileApp);
+    expect(mobileHtml).not.toContain('data-testid="room-open-git-graph"');
+
+    const directApp = createSSRApp({
+      render: () => h(RoomConversationHeader, { ...baseProps, directMode: true }),
+    });
+    directApp.use(createAppI18n("zh-CN"));
+    const directHtml = await renderToString(directApp);
+    expect(directHtml).not.toContain('data-testid="room-open-git-graph"');
+  });
+
+  it("switches to files view and waits for first-time desktop workspace activation before opening Git Graph tab", async () => {
+    const { effectScope } = await import("vue");
+    const { useWorkspaceMultiRoot } = await import("@/domains/workspace/useWorkspaceMultiRoot");
+
+    const desktopWorkspaceActivatedRoomId = ref("");
+    const sidebarView = ref<"channels" | "files">("channels");
+    const currentRoomId = ref<string | undefined>("room-1");
+    const mobile = ref(false);
+    const isDirectCurrentRoom = ref(false);
+
+    const scope = effectScope();
+    const workspaceStore = scope.run(() =>
+      useWorkspaceMultiRoot({
+        roomId: () =>
+          desktopWorkspaceActivatedRoomId.value === currentRoomId.value
+            ? (currentRoomId.value ?? "")
+            : "",
+        autoLoad: false,
+        autoLoadChanges: false,
+      }),
+    )!;
+
+    async function handleOpenGitGraphFromHeader(): Promise<void> {
+      const roomId = currentRoomId.value;
+      if (mobile.value || isDirectCurrentRoom.value || !roomId) {
+        return;
+      }
+      const needsDesktopActivation = desktopWorkspaceActivatedRoomId.value !== roomId;
+      desktopWorkspaceActivatedRoomId.value = roomId;
+      sidebarView.value = "files";
+      if (needsDesktopActivation) {
+        await nextTick();
+        if (currentRoomId.value !== roomId || mobile.value) {
+          return;
+        }
+      }
+      workspaceStore.openGitGraph();
+    }
+
+    await handleOpenGitGraphFromHeader();
+    expect(sidebarView.value).toBe("files");
+    expect(desktopWorkspaceActivatedRoomId.value).toBe("room-1");
+    expect(workspaceStore.tabs.value.some((tab) => tab.viewKind === "git-graph")).toBe(true);
+    expect(workspaceStore.activeTab.value?.viewKind).toBe("git-graph");
+
+    scope.stop();
+  });
+
   it("omits empty shortcut suffix when cancelled and keeps mobile trigger free of PC shortcut", async () => {
     currentShuttle = makeShuttleState(sampleEntries);
     clearShortcutBinding("shuttle-project-device");
