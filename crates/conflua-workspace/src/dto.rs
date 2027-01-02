@@ -79,6 +79,32 @@ pub struct WorkspaceFileResponse {
     pub language_hint: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkspaceGitInProgressOp {
+    Merge,
+    CherryPick,
+    Rebase,
+    Revert,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceBusyAgent {
+    pub member_id: String,
+    pub name: String,
+    pub channel_id: String,
+    pub channel_name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkspaceGitPullMode {
+    #[default]
+    FfOnly,
+    Merge,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceGitFileChange {
@@ -87,6 +113,11 @@ pub struct WorkspaceGitFileChange {
     pub status: WorkspaceGitFileStatus,
     pub insertions: Option<i64>,
     pub deletions: Option<i64>,
+    pub index_status: String,
+    pub worktree_status: String,
+    pub staged: bool,
+    pub unstaged: bool,
+    pub conflicted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +131,15 @@ pub struct WorkspaceGitRootChanges {
     pub is_git_repo: bool,
     pub branch: Option<String>,
     pub head_sha: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    pub in_progress_op: Option<WorkspaceGitInProgressOp>,
+    pub staged_count: usize,
+    pub unstaged_count: usize,
+    pub conflicted_count: usize,
+    #[serde(default)]
+    pub busy_agents: Vec<WorkspaceBusyAgent>,
     pub files: Vec<WorkspaceGitFileChange>,
     pub truncated: bool,
 }
@@ -127,4 +167,155 @@ pub struct WorkspaceGitDiffResponse {
     pub is_binary: bool,
     pub truncated: bool,
     pub unified_diff: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceGitRefKind {
+    Local,
+    Remote,
+    Tag,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitRefItem {
+    pub name: String,
+    pub full_name: String,
+    pub kind: WorkspaceGitRefKind,
+    pub commit_sha: String,
+    pub is_head: bool,
+    pub upstream: Option<String>,
+    pub remote: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitRefsResponse {
+    pub root_id: String,
+    pub head_branch: Option<String>,
+    pub head_sha: Option<String>,
+    pub is_detached: bool,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    pub in_progress_op: Option<WorkspaceGitInProgressOp>,
+    #[serde(default)]
+    pub busy_agents: Vec<WorkspaceBusyAgent>,
+    pub refs: Vec<WorkspaceGitRefItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitCommitRef {
+    pub name: String,
+    pub full_name: String,
+    pub kind: WorkspaceGitRefKind,
+    pub is_head: bool,
+    pub remote: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitCommitSummary {
+    pub sha: String,
+    pub short_sha: String,
+    pub parents: Vec<String>,
+    pub subject: String,
+    pub author_name: String,
+    pub author_email: String,
+    pub authored_at: String,
+    pub committer_name: String,
+    pub committer_email: String,
+    pub committed_at: String,
+    pub refs: Vec<WorkspaceGitCommitRef>,
+    pub is_head: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitLogResponse {
+    pub root_id: String,
+    pub head_sha: Option<String>,
+    pub head_branch: Option<String>,
+    pub is_detached: bool,
+    pub commits: Vec<WorkspaceGitCommitSummary>,
+    pub has_more: bool,
+    pub next_skip: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitCommitFileChange {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: WorkspaceGitFileStatus,
+    pub insertions: Option<i64>,
+    pub deletions: Option<i64>,
+    pub is_binary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitCommitStats {
+    pub insertions: i64,
+    pub deletions: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitCommitDetailResponse {
+    pub root_id: String,
+    pub sha: String,
+    pub short_sha: String,
+    pub parents: Vec<String>,
+    pub subject: String,
+    pub body: String,
+    pub author_name: String,
+    pub author_email: String,
+    pub authored_at: String,
+    pub committer_name: String,
+    pub committer_email: String,
+    pub committed_at: String,
+    pub refs: Vec<WorkspaceGitCommitRef>,
+    pub is_head: bool,
+    pub files: Vec<WorkspaceGitCommitFileChange>,
+    pub total_files: usize,
+    pub truncated: bool,
+    pub stats: WorkspaceGitCommitStats,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitCommitDiffResponse {
+    pub root_id: String,
+    pub sha: String,
+    pub parent_sha: Option<String>,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: WorkspaceGitFileStatus,
+    pub language_hint: String,
+    pub original_exists: bool,
+    pub modified_exists: bool,
+    pub original_content: String,
+    pub modified_content: String,
+    pub is_binary: bool,
+    pub truncated: bool,
+    pub unified_diff: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitWriteResult {
+    pub root_id: String,
+    pub operation: String,
+    pub summary: String,
+    pub output: String,
+    pub head_branch: Option<String>,
+    pub head_sha: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    pub in_progress_op: Option<WorkspaceGitInProgressOp>,
+    pub conflicted_files: Vec<String>,
 }

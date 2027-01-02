@@ -4,6 +4,8 @@ pub mod dto;
 pub mod errors;
 pub mod local_files;
 pub mod local_git;
+mod local_git_history;
+pub mod local_git_write;
 pub mod models;
 pub mod path_policy;
 pub mod repository;
@@ -11,13 +13,22 @@ pub mod service;
 pub mod worktree;
 
 pub use dto::{
-    WorkspaceFileResponse, WorkspaceGitChangesResponse, WorkspaceGitDiffResponse,
-    WorkspaceGitFileChange, WorkspaceGitRootChanges, WorkspaceRootItem, WorkspaceRootsResponse,
-    WorkspaceSearchMatch, WorkspaceSearchResponse, WorkspaceTreeEntry, WorkspaceTreeResponse,
+    WorkspaceBusyAgent, WorkspaceFileResponse, WorkspaceGitChangesResponse,
+    WorkspaceGitCommitDetailResponse, WorkspaceGitCommitDiffResponse, WorkspaceGitCommitFileChange,
+    WorkspaceGitCommitRef, WorkspaceGitCommitStats, WorkspaceGitCommitSummary,
+    WorkspaceGitDiffResponse, WorkspaceGitFileChange, WorkspaceGitInProgressOp,
+    WorkspaceGitLogResponse, WorkspaceGitPullMode, WorkspaceGitRefItem, WorkspaceGitRefKind,
+    WorkspaceGitRefsResponse, WorkspaceGitRootChanges, WorkspaceGitWriteResult, WorkspaceRootItem,
+    WorkspaceRootsResponse, WorkspaceSearchMatch, WorkspaceSearchResponse, WorkspaceTreeEntry,
+    WorkspaceTreeResponse,
 };
 pub use errors::WorkspaceFilesError;
 pub use local_files::LocalWorkspaceFileReader;
 pub use local_git::LocalWorkspaceGitReader;
+pub use local_git_write::{
+    sanitize_git_output, WorkspaceGitWriteGuard, WorkspaceGitWriteLock, MAX_GIT_COMMIT_MESSAGE_LEN,
+    MAX_GIT_WRITE_PATHS,
+};
 pub use models::{
     build_workspace_roots, is_valid_git_worktree_root_id, make_git_worktree_root_id,
     resolve_workspace_root, GitWorktreeInfo, WorkspaceChannelRef, WorkspaceEntryKind,
@@ -27,10 +38,13 @@ pub use models::{
 pub use path_policy::{
     delivery_raster_image_media_type, detect_binary, detect_line_ending, infer_language_hint,
     is_ignored_dir_name, is_within_root, normalize_relative_path, raw_image_media_type,
-    resolve_sandboxed_path, BINARY_SNIFF_BYTES, DEFAULT_FILE_MAX_BYTES, DEFAULT_GIT_MAX_FILES,
-    DEFAULT_GIT_TIMEOUT_SECONDS, DEFAULT_RAW_IMAGE_MAX_BYTES, DEFAULT_SEARCH_LIMIT,
-    DEFAULT_SEARCH_MAX_NODES, DEFAULT_SEARCH_TIMEOUT_SECONDS, DEFAULT_TREE_LIMIT,
-    DEFAULT_UNIFIED_DIFF_MAX_CHARS, IGNORED_DIR_NAMES, MAX_SEARCH_LIMIT, MAX_TREE_LIMIT,
+    resolve_sandboxed_path, BINARY_SNIFF_BYTES, DEFAULT_FILE_MAX_BYTES,
+    DEFAULT_GIT_LOCAL_WRITE_TIMEOUT_SECONDS, DEFAULT_GIT_LOG_LIMIT, DEFAULT_GIT_MAX_FILES,
+    DEFAULT_GIT_REMOTE_TIMEOUT_SECONDS, DEFAULT_GIT_TIMEOUT_SECONDS, DEFAULT_RAW_IMAGE_MAX_BYTES,
+    DEFAULT_SEARCH_LIMIT, DEFAULT_SEARCH_MAX_NODES, DEFAULT_SEARCH_TIMEOUT_SECONDS,
+    DEFAULT_TREE_LIMIT, DEFAULT_UNIFIED_DIFF_MAX_CHARS, IGNORED_DIR_NAMES, MAX_GIT_BRANCH_LEN,
+    MAX_GIT_LOG_LIMIT, MAX_GIT_LOG_SKIP, MAX_GIT_OUTPUT_BYTES, MAX_GIT_SEARCH_LEN,
+    MAX_SEARCH_LIMIT, MAX_TREE_LIMIT,
 };
 pub use repository::{
     normalize_repository_url, GitRepositoryResolver, DEFAULT_NEGATIVE_CACHE_TTL_SECONDS,

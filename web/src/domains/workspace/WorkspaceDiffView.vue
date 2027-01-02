@@ -6,7 +6,7 @@
         <span v-if="displayFileLabel" class="ws-diff-pane-file">{{ displayFileLabel }}</span>
       </div>
       <div class="ws-diff-pane-label">
-        <span>{{ t("workspace.stage.diffModifiedLabel") }}</span>
+        <span>{{ modifiedHeading }}</span>
         <span v-if="displayFileLabel" class="ws-diff-pane-file">{{ displayFileLabel }}</span>
       </div>
     </div>
@@ -44,6 +44,8 @@
       path?: string;
       headSha?: string | null;
       rootLabel?: string;
+      originalLabel?: string;
+      modifiedLabel?: string;
       renderSideBySide?: boolean;
       mobile?: boolean;
       wordWrap?: boolean;
@@ -58,6 +60,8 @@
       path: "",
       headSha: null,
       rootLabel: "",
+      originalLabel: "",
+      modifiedLabel: "",
       renderSideBySide: true,
       mobile: false,
       wordWrap: false,
@@ -192,8 +196,18 @@
   }
 
   const originalHeading = computed(() => {
+    if (props.originalLabel) {
+      return props.originalLabel;
+    }
     const base = t("workspace.stage.diffOriginalLabel");
     return props.headSha ? `${base} (${props.headSha.slice(0, 8)})` : base;
+  });
+
+  const modifiedHeading = computed(() => {
+    if (props.modifiedLabel) {
+      return props.modifiedLabel;
+    }
+    return t("workspace.stage.diffModifiedLabel");
   });
 
   const displayFileLabel = computed(() => {

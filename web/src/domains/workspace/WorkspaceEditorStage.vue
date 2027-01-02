@@ -11,7 +11,13 @@
           :aria-selected="tab.key === workspace.activeTabKey.value"
           :data-tab-key="tab.key"
           :data-view-kind="tab.viewKind"
-          :title="tab.path"
+          :title="
+            tab.viewKind === 'git-graph'
+              ? t('workspace.gitGraph.tabTitle')
+              : tab.viewKind === 'commit-diff'
+                ? `${tab.path} @ ${tab.commitShortSha || tab.commitSha?.slice(0, 8) || ''}`
+                : tab.path
+          "
           tabindex="0"
           @click="workspace.selectTab(tab.key)"
           @auxclick.middle.prevent="workspace.closeTab(tab.key)"
@@ -25,7 +31,13 @@
             aria-hidden="true"
           />
           <FileDiff
-            v-else-if="tab.viewKind === 'diff'"
+            v-else-if="tab.viewKind === 'diff' || tab.viewKind === 'commit-diff'"
+            class="ws-tab-icon"
+            :size="14"
+            aria-hidden="true"
+          />
+          <GitBranch
+            v-else-if="tab.viewKind === 'git-graph'"
             class="ws-tab-icon"
             :size="14"
             aria-hidden="true"
@@ -53,64 +65,123 @@
         </div>
       </div>
 
-      <div v-if="activeTab" class="ws-tab-actions">
-        <button
-          v-if="activeTab.viewKind === 'preview'"
-          type="button"
-          class="ws-icon-action"
-          :disabled="Boolean(activeTab.error)"
-          :title="t('workspace.stage.viewSource')"
-          :aria-label="t('workspace.stage.viewSource')"
-          data-testid="ws-view-source"
-          @click="workspace.openMarkdownSource(activeTab)"
-        >
-          <Code2 :size="14" aria-hidden="true" />
-        </button>
+      <div class="ws-tab-actions">
+        <template v-if="hasActiveTabContentActions && activeTab">
+          <button
+            v-if="activeTab.viewKind === 'preview'"
+            type="button"
+            class="ws-icon-action"
+            :disabled="Boolean(activeTab.error)"
+            :title="t('workspace.stage.viewSource')"
+            :aria-label="t('workspace.stage.viewSource')"
+            data-testid="ws-view-source"
+            @click="workspace.openMarkdownSource(activeTab)"
+          >
+            <Code2 :size="14" aria-hidden="true" />
+          </button>
+
+          <button
+            v-else-if="activeTab.viewKind === 'source' && isPreviewablePath(activeTab.path)"
+            type="button"
+            class="ws-icon-action"
+            :disabled="Boolean(activeTab.error)"
+            :title="t('workspace.stage.openPreview')"
+            :aria-label="t('workspace.stage.openPreview')"
+            data-testid="ws-open-preview"
+            @click="workspace.openMarkdownPreview(activeTab)"
+          >
+            <Eye :size="14" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            class="ws-icon-action"
+            :disabled="activeTab.loading"
+            :title="t('workspace.stage.refresh')"
+            :aria-label="t('workspace.stage.refresh')"
+            data-testid="ws-stage-refresh"
+            @click="workspace.refreshTab(activeTab.key)"
+          >
+            <RefreshCw :class="{ 'ws-spin': activeTab.loading }" :size="14" aria-hidden="true" />
+          </button>
+
+          <button
+            v-if="showExternalIdeButton"
+            type="button"
+            class="ws-icon-action"
+            :disabled="Boolean(activeTab.error)"
+            :title="externalIdeLabel || t('workspace.stage.openExternalIde')"
+            :aria-label="externalIdeLabel || t('workspace.stage.openExternalIde')"
+            data-testid="ws-open-external"
+            @click="emitOpenExternal(activeTab)"
+          >
+            <ExternalLink :size="14" aria-hidden="true" />
+          </button>
+
+          <span
+            class="ws-tab-actions-divider"
+            data-testid="ws-tab-actions-divider"
+            aria-hidden="true"
+          />
+        </template>
 
         <button
-          v-else-if="activeTab.viewKind === 'source' && isPreviewablePath(activeTab.path)"
           type="button"
-          class="ws-icon-action"
-          :disabled="Boolean(activeTab.error)"
-          :title="t('workspace.stage.openPreview')"
-          :aria-label="t('workspace.stage.openPreview')"
-          data-testid="ws-open-preview"
-          @click="workspace.openMarkdownPreview(activeTab)"
+          class="ws-icon-action ws-git-graph-trigger"
+          :class="{ 'is-active': isGitGraphTabActive }"
+          :aria-pressed="isGitGraphTabActive"
+          :title="t('workspace.gitGraph.openTooltip')"
+          :aria-label="t('workspace.gitGraph.openTooltip')"
+          data-testid="ws-open-git-graph"
+          @click="workspace.openGitGraph()"
         >
-          <Eye :size="14" aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          class="ws-icon-action"
-          :disabled="activeTab.loading"
-          :title="t('workspace.stage.refresh')"
-          :aria-label="t('workspace.stage.refresh')"
-          data-testid="ws-stage-refresh"
-          @click="workspace.refreshTab(activeTab.key)"
-        >
-          <RefreshCw :class="{ 'ws-spin': activeTab.loading }" :size="14" aria-hidden="true" />
-        </button>
-
-        <button
-          v-if="showExternalIdeButton"
-          type="button"
-          class="ws-icon-action"
-          :disabled="Boolean(activeTab.error)"
-          :title="externalIdeLabel || t('workspace.stage.openExternalIde')"
-          :aria-label="externalIdeLabel || t('workspace.stage.openExternalIde')"
-          data-testid="ws-open-external"
-          @click="emitOpenExternal(activeTab)"
-        >
-          <ExternalLink :size="14" aria-hidden="true" />
+          <GitBranch :size="14" aria-hidden="true" />
         </button>
       </div>
     </header>
 
-    <template v-if="activeTab">
-      <div v-if="activeTab.viewKind === 'diff'" class="ws-sub-bar">
+    <WorkspaceGitGraphView
+      v-if="hasGitGraphTab"
+      v-show="isGitGraphTabActive"
+      :workspace="workspace"
+      :show-external-ide-button="showExternalIdeButton"
+      :external-ide-label="externalIdeLabel"
+      @open-external="emit('open-external', $event)"
+    />
+
+    <template v-if="activeTab && !isGitGraphTabActive">
+      <div v-if="isActiveDiffTab" class="ws-sub-bar">
         <div class="ws-sub-bar-left">
-          <span v-if="activeDiffStats" class="ws-diff-stats">
+          <template v-if="activeTab.viewKind === 'commit-diff'">
+            <span
+              class="ws-commit-diff-chip"
+              data-testid="ws-commit-diff-meta"
+              :title="activeCommitDiffRangeTitle"
+            >
+              <span v-if="activeTab.commitDiffData?.status" class="ws-commit-diff-status">
+                {{ formatStatusLetter(activeTab.commitDiffData.status) }}
+              </span>
+              <span>{{ activeCommitDiffRangeText }}</span>
+            </span>
+            <span
+              v-if="activeTab.commitDiffData?.oldPath"
+              class="ws-commit-diff-rename"
+              :title="
+                t('workspace.gitGraph.commitDiffRenameLabel', {
+                  oldPath: activeTab.commitDiffData.oldPath,
+                  path: activeTab.commitDiffData.path,
+                })
+              "
+            >
+              {{
+                t("workspace.gitGraph.commitDiffRenameLabel", {
+                  oldPath: activeTab.commitDiffData.oldPath,
+                  path: activeTab.commitDiffData.path,
+                })
+              }}
+            </span>
+          </template>
+          <span v-else-if="activeDiffStats" class="ws-diff-stats">
             <span v-if="activeDiffStats.insertions > 0" class="ws-stat-pill is-add">
               +{{ activeDiffStats.insertions }}
             </span>
@@ -178,7 +249,7 @@
           <button
             type="button"
             class="ws-icon-action"
-            :disabled="activeTab.diffData?.modifiedExists === false"
+            :disabled="activeDiffData?.modifiedExists === false"
             :title="t('workspace.stage.viewSourceFile')"
             :aria-label="t('workspace.stage.viewSourceFile')"
             data-testid="ws-diff-view-source"
@@ -194,9 +265,7 @@
           <LoaderCircle class="ws-spin" :size="18" aria-hidden="true" />
           <span>
             {{
-              activeTab.viewKind === "diff"
-                ? t("workspace.stage.loadingDiff")
-                : t("workspace.stage.loadingFile")
+              isActiveDiffTab ? t("workspace.stage.loadingDiff") : t("workspace.stage.loadingFile")
             }}
           </span>
         </div>
@@ -209,7 +278,7 @@
           <AlertCircle :size="20" aria-hidden="true" />
           <span>
             {{
-              activeTab.viewKind === "diff"
+              isActiveDiffTab
                 ? t("workspace.stage.loadDiffError")
                 : isActiveTabNotFoundError
                   ? t("workspace.stage.fileNotFoundError")
@@ -239,8 +308,8 @@
           </div>
         </div>
 
-        <template v-else-if="activeTab.viewKind === 'diff' && activeTab.diffData">
-          <div v-if="activeTab.diffData.isBinary" class="ws-guard-card">
+        <template v-else-if="isActiveDiffTab && activeDiffData">
+          <div v-if="activeDiffData.isBinary" class="ws-guard-card">
             <FileWarning :size="22" aria-hidden="true" />
             <p class="ws-guard-title">{{ t("workspace.stage.binaryTitle") }}</p>
             <p class="ws-guard-hint">{{ t("workspace.stage.diffBinaryHint") }}</p>
@@ -269,23 +338,25 @@
             </button>
           </div>
           <template v-else>
-            <div v-if="activeTab.diffData.truncated" class="ws-truncated-banner">
+            <div v-if="activeDiffData.truncated" class="ws-truncated-banner">
               <AlertCircle :size="13" aria-hidden="true" />
               <span>{{ t("workspace.stage.diffTruncatedHint") }}</span>
             </div>
             <WorkspaceDiffView
               ref="diffViewRef"
-              :original-content="activeTab.diffData.originalContent"
-              :modified-content="activeTab.diffData.modifiedContent"
+              :original-content="activeDiffData.originalContent"
+              :modified-content="activeDiffData.modifiedContent"
               :cache-key="activeTab.key"
-              :language="inferLanguageFromPath(activeTab.path, activeTab.diffData.languageHint)"
+              :language="inferLanguageFromPath(activeTab.path, activeDiffData.languageHint)"
               :path="activeTab.path"
               :head-sha="activeHeadSha"
+              :original-label="activeDiffOriginalLabel"
+              :modified-label="activeDiffModifiedLabel"
               :root-label="
                 workspace.getRootBadgeLabel(activeTab.rootId, t('workspace.sidebar.rootMainBadge'))
               "
               :render-side-by-side="diffSideBySide"
-              :modified-exists="activeTab.diffData.modifiedExists"
+              :modified-exists="activeDiffData.modifiedExists"
               :can-quote-to-chat="canQuoteToChat"
               :can-open-external-ide="canOpenExternalIdeForTab(activeTab)"
               :external-ide-label="externalIdeLabel"
@@ -414,7 +485,7 @@
           <span>{{ activeLanguageLabel }}</span>
         </div>
         <div class="ws-status-right">
-          <template v-if="activeTab.viewKind === 'diff'">
+          <template v-if="isActiveDiffTab">
             <span>
               {{
                 t("workspace.stage.statusChanges", {
@@ -442,7 +513,7 @@
       </footer>
     </template>
 
-    <div v-else class="ws-stage-empty">
+    <div v-else-if="!activeTab" class="ws-stage-empty">
       <div class="ws-stage-empty-icon">
         <FileCode2 :size="28" aria-hidden="true" />
       </div>
@@ -464,6 +535,7 @@
     FileDiff,
     FileText,
     FileWarning,
+    GitBranch,
     LoaderCircle,
     RefreshCw,
     X,
@@ -485,12 +557,14 @@
     type WorkspaceLocalTargetPayload,
   } from "./workspaceContextMenu";
   import WorkspaceDiffView from "./WorkspaceDiffView.vue";
+  import WorkspaceGitGraphView from "./WorkspaceGitGraphView.vue";
   import { useWorkspaceText } from "./workspaceI18n";
   import WorkspaceMarkdownView from "./WorkspaceMarkdownView.vue";
   import WorkspaceMonacoEditor from "./WorkspaceMonacoEditor.vue";
   import {
     formatFileSize,
     formatLanguageLabel,
+    formatStatusLetter,
     inferLanguageFromPath,
     isImagePath,
     isPreviewablePath,
@@ -536,25 +610,100 @@
   const imageLoadError = ref(false);
 
   const activeTab = computed(() => props.workspace.activeTab.value);
+  const hasGitGraphTab = computed(() =>
+    props.workspace.tabs.value.some((tab) => tab.viewKind === "git-graph"),
+  );
+  const isGitGraphTabActive = computed(() => activeTab.value?.viewKind === "git-graph");
+  const isActiveDiffTab = computed(
+    () => activeTab.value?.viewKind === "diff" || activeTab.value?.viewKind === "commit-diff",
+  );
+  const activeDiffData = computed(() => {
+    const tab = activeTab.value;
+    if (!tab) {
+      return null;
+    }
+    if (tab.viewKind === "commit-diff") {
+      return tab.commitDiffData;
+    }
+    if (tab.viewKind === "diff") {
+      return tab.diffData;
+    }
+    return null;
+  });
+  const activeDiffOriginalLabel = computed(() => {
+    const tab = activeTab.value;
+    if (!tab || tab.viewKind !== "commit-diff" || !tab.commitDiffData) {
+      return undefined;
+    }
+    const parentSha = tab.commitDiffData.parentSha;
+    return parentSha
+      ? t("workspace.gitGraph.diffParentLabel", { sha: parentSha.slice(0, 8) })
+      : t("workspace.gitGraph.diffRootEmptyLabel");
+  });
+  const activeDiffModifiedLabel = computed(() => {
+    const tab = activeTab.value;
+    if (!tab || tab.viewKind !== "commit-diff" || !tab.commitDiffData) {
+      return undefined;
+    }
+    const shortSha = tab.commitShortSha || tab.commitDiffData.sha.slice(0, 8);
+    return t("workspace.gitGraph.diffCommitLabel", { sha: shortSha });
+  });
+  const activeCommitDiffRangeText = computed(() => {
+    const tab = activeTab.value;
+    if (!tab || tab.viewKind !== "commit-diff") {
+      return "";
+    }
+    const commitShort = tab.commitShortSha || tab.commitSha?.slice(0, 8) || "";
+    const data = tab.commitDiffData;
+    if (!data) {
+      return commitShort;
+    }
+    if (!data.parentSha) {
+      return `${t("workspace.gitGraph.diffRootEmptyLabel")} → ${commitShort}`;
+    }
+    return `${data.parentSha.slice(0, 8)} → ${commitShort}`;
+  });
+  const activeCommitDiffRangeTitle = computed(() => {
+    const tab = activeTab.value;
+    if (!tab || tab.viewKind !== "commit-diff") {
+      return "";
+    }
+    const data = tab.commitDiffData;
+    if (!data) {
+      return tab.commitSha ?? "";
+    }
+    return data.parentSha ? `${data.parentSha} → ${data.sha}` : data.sha;
+  });
+  const hasActiveTabContentActions = computed(
+    () => activeTab.value !== null && activeTab.value.viewKind !== "git-graph",
+  );
 
   const isActiveTabNotFoundError = computed(
     () =>
       activeTab.value !== null &&
       activeTab.value.viewKind !== "diff" &&
+      activeTab.value.viewKind !== "commit-diff" &&
+      activeTab.value.viewKind !== "git-graph" &&
       isWorkspaceFileNotFoundError(activeTab.value.error),
   );
 
   const hasStatusRightMeta = computed(() => {
     const tab = activeTab.value;
-    if (!tab) {
+    if (!tab || tab.viewKind === "git-graph") {
       return false;
     }
-    return tab.viewKind === "diff" || tab.fileData !== null;
+    return tab.viewKind === "diff" || tab.viewKind === "commit-diff" || tab.fileData !== null;
   });
 
   const isInlineImagePreview = computed(() => {
     const tab = activeTab.value;
-    if (!tab || tab.viewKind === "diff" || !isImagePath(tab.path)) {
+    if (
+      !tab ||
+      tab.viewKind === "diff" ||
+      tab.viewKind === "commit-diff" ||
+      tab.viewKind === "git-graph" ||
+      !isImagePath(tab.path)
+    ) {
       return false;
     }
     return !(isSvgPath(tab.path) && tab.viewKind === "source");
@@ -585,7 +734,7 @@
   });
 
   const isDiffBodyTruncatedEmpty = computed(() => {
-    const data = activeTab.value?.diffData;
+    const data = activeDiffData.value;
     return Boolean(
       data &&
       data.truncated &&
@@ -613,14 +762,28 @@
 
   const activeLanguageLabel = computed(() => {
     const tab = activeTab.value;
-    if (!tab) {
+    if (!tab || tab.viewKind === "git-graph") {
       return "";
     }
-    const hint = tab.viewKind === "diff" ? tab.diffData?.languageHint : tab.fileData?.languageHint;
+    const hint =
+      tab.viewKind === "commit-diff"
+        ? tab.commitDiffData?.languageHint
+        : tab.viewKind === "diff"
+          ? tab.diffData?.languageHint
+          : tab.fileData?.languageHint;
     return formatLanguageLabel(tab.path, hint);
   });
 
   function tabLabel(tab: WorkspaceTab): string {
+    if (tab.viewKind === "git-graph") {
+      return t("workspace.gitGraph.tabTitle");
+    }
+    if (tab.viewKind === "commit-diff") {
+      const shortSha = tab.commitShortSha || tab.commitSha?.slice(0, 8) || "";
+      return shortSha
+        ? t("workspace.gitGraph.tabCommitDiff", { name: tab.name, sha: shortSha })
+        : tab.name;
+    }
     if (tab.viewKind === "preview") {
       return t("workspace.stage.tabPreviewPrefix", { name: tab.name });
     }
@@ -649,16 +812,26 @@
   }
 
   function canOpenExternalIdeForTab(tab: WorkspaceTab): boolean {
+    const diff = tab.viewKind === "commit-diff" ? tab.commitDiffData : tab.diffData;
     return (
       effectiveCanOpenLocalActions.value &&
       !tab.error &&
-      !(tab.viewKind === "diff" && tab.diffData?.modifiedExists === false)
+      tab.viewKind !== "git-graph" &&
+      !(
+        (tab.viewKind === "diff" || tab.viewKind === "commit-diff") &&
+        diff?.modifiedExists === false
+      )
     );
   }
 
   function emitOpenExternal(tab: WorkspaceTab): void {
     const payload = props.workspace.buildExternalOpenPayload(tab);
-    if (tab.viewKind === "diff" && tab.diffData && !tab.diffData.modifiedExists) {
+    const diff = tab.viewKind === "commit-diff" ? tab.commitDiffData : tab.diffData;
+    if (
+      (tab.viewKind === "diff" || tab.viewKind === "commit-diff") &&
+      diff &&
+      !diff.modifiedExists
+    ) {
       emit("open-external", {
         rootId: payload.rootId,
         channelId: payload.channelId,
@@ -685,7 +858,12 @@
   }
 
   function emitRevealInExplorer(tab: WorkspaceTab): void {
-    if (tab.viewKind === "diff" && tab.diffData?.modifiedExists === false) {
+    const diff = tab.viewKind === "commit-diff" ? tab.commitDiffData : tab.diffData;
+    if (
+      tab.viewKind === "git-graph" ||
+      ((tab.viewKind === "diff" || tab.viewKind === "commit-diff") &&
+        diff?.modifiedExists === false)
+    ) {
       return;
     }
     const payload = props.workspace.buildExternalOpenPayload(tab);
@@ -731,8 +909,10 @@
 
   function onTabKeydown(event: KeyboardEvent, tab: WorkspaceTab, tabIndex: number): void {
     if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      props.workspace.selectTab(tab.key);
+      if (event.target === event.currentTarget) {
+        event.preventDefault();
+        props.workspace.selectTab(tab.key);
+      }
       return;
     }
     openContextMenuFromKeyboard(event, buildTabContextMenuOptions(tab, tabIndex));
@@ -808,6 +988,20 @@
     flex-shrink: 0;
     padding: 0 12px;
     background: hsl(var(--card));
+  }
+
+  .ws-tab-actions-divider {
+    flex-shrink: 0;
+    width: 1px;
+    height: 18px;
+    margin: 0 2px;
+    background: hsl(var(--border));
+  }
+
+  .ws-git-graph-trigger.is-active {
+    border-color: hsl(var(--primary) / 0.35);
+    background: hsl(var(--primary) / 0.12);
+    color: hsl(var(--primary));
   }
 
   .ws-tab {
@@ -910,6 +1104,36 @@
     align-items: center;
     gap: 4px;
     flex-shrink: 0;
+  }
+
+  .ws-commit-diff-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    padding: 2px 8px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--card));
+    color: hsl(var(--muted-foreground));
+    font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+    font-size: var(--font-size-micro);
+    line-height: 1.3;
+    font-weight: 500;
+  }
+
+  .ws-commit-diff-status {
+    color: hsl(var(--primary));
+    font-weight: 600;
+  }
+
+  .ws-commit-diff-rename {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
   }
 
   .ws-sub-bar-right {

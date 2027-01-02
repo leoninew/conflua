@@ -182,6 +182,7 @@ describe("T04 workspace integration", () => {
             truncated: true,
             unifiedDiff: "",
           },
+          commitDiffData: null,
           requestSeq: 1,
         },
       ];

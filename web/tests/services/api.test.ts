@@ -807,4 +807,59 @@ describe("apiClient", () => {
       }
     },
   );
+
+  it("parses git error details (gitStderr and conflictedFiles) on structured 4xx responses", async () => {
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => {
+      const response = mockResponse(
+        {
+          code: "workspace_git_conflict",
+          error: "Merge conflict",
+          details: {
+            gitStderr: "CONFLICT (content): Merge conflict in src/app.ts\n",
+            conflictedFiles: ["src/app.ts", 42, "README.md"],
+          },
+          requestId: "req_git_conflict",
+        },
+        409,
+      );
+      response.config = config;
+      throw new axios.AxiosError("Conflict", undefined, config, undefined, response);
+    });
+
+    await expect(apiClient.post("/api/room/r1/workspace/git/pull", {})).rejects.toMatchObject({
+      kind: "http_error",
+      status: 409,
+      code: "workspace_git_conflict",
+      requestId: "req_git_conflict",
+      gitStderr: "CONFLICT (content): Merge conflict in src/app.ts\n",
+      conflictedFiles: ["src/app.ts", "README.md"],
+    });
+
+    adapterMock.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => {
+      const response = mockResponse(
+        {
+          code: "workspace_git_command_failed",
+          error: "Git failed",
+          details: {
+            gitStderr: "   ",
+            conflictedFiles: "invalid",
+          },
+          requestId: "req_git_blank",
+        },
+        422,
+      );
+      response.config = config;
+      throw new axios.AxiosError("Failed", undefined, config, undefined, response);
+    });
+
+    let caught: unknown;
+    try {
+      await apiClient.post("/api/room/r1/workspace/git/fetch", {});
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ApiClientError);
+    expect((caught as ApiClientError).gitStderr).toBeUndefined();
+    expect((caught as ApiClientError).conflictedFiles).toBeUndefined();
+  });
 });

@@ -37,6 +37,8 @@ export type ApiClientErrorOptions = {
   channelArchivePartial?: ChannelArchivePartial;
   channelDeletionPartial?: ChannelDeletionPartial;
   roomDeletionPartial?: RoomDeletionPartial;
+  gitStderr?: string;
+  conflictedFiles?: string[];
 };
 
 export type SessionBinding = {
@@ -100,6 +102,7 @@ type ApiErrorBody = {
   roomId?: unknown;
   sessionCloseFailures?: unknown;
   worktreeCleanupFailure?: unknown;
+  details?: unknown;
 };
 
 export class ApiClientError extends Error {
@@ -119,6 +122,8 @@ export class ApiClientError extends Error {
   readonly channelArchivePartial: ChannelArchivePartial | undefined;
   readonly channelDeletionPartial: ChannelDeletionPartial | undefined;
   readonly roomDeletionPartial: RoomDeletionPartial | undefined;
+  readonly gitStderr: string | undefined;
+  readonly conflictedFiles: string[] | undefined;
 
   constructor(message: string, kind: ApiClientErrorKind, options: ApiClientErrorOptions = {}) {
     super(message);
@@ -139,6 +144,8 @@ export class ApiClientError extends Error {
     this.channelArchivePartial = options.channelArchivePartial;
     this.channelDeletionPartial = options.channelDeletionPartial;
     this.roomDeletionPartial = options.roomDeletionPartial;
+    this.gitStderr = options.gitStderr;
+    this.conflictedFiles = options.conflictedFiles;
   }
 }
 
@@ -355,8 +362,29 @@ function normalizeApiError(caught: unknown): ApiClientError {
       isNonEmptySessionCloseFailures(data.sessionCloseFailures)
         ? { roomId: data.roomId, sessionCloseFailures: data.sessionCloseFailures }
         : undefined,
+    ...(status >= 400 && status < 500 ? parseGitErrorDetails(data.details) : {}),
     ...options,
   });
+}
+
+function parseGitErrorDetails(
+  value: unknown,
+): Pick<ApiClientErrorOptions, "gitStderr" | "conflictedFiles"> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return {};
+  }
+  const details = value as Record<string, unknown>;
+  const gitStderr =
+    typeof details.gitStderr === "string" && details.gitStderr.trim().length > 0
+      ? details.gitStderr
+      : undefined;
+  const conflictedFiles = Array.isArray(details.conflictedFiles)
+    ? details.conflictedFiles.filter((item): item is string => typeof item === "string")
+    : undefined;
+  return {
+    ...(gitStderr !== undefined ? { gitStderr } : {}),
+    ...(conflictedFiles !== undefined ? { conflictedFiles } : {}),
+  };
 }
 
 function isArchivedChannel(value: unknown): value is Channel {

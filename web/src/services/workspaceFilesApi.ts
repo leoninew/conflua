@@ -1,7 +1,7 @@
 import axios from "axios";
 import type { RawAxiosHeaders } from "axios";
 
-import { ApiClientError, apiClient } from "@/services/api";
+import { ApiClientError, HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 import { resolveRemoteApiUrl } from "@/services/remoteContext";
 
 export type WorkspaceRootKind = "main" | "worktree" | "extra";
@@ -67,12 +67,40 @@ export type WorkspaceFileResponse = {
   languageHint: string;
 };
 
+export type WorkspaceGitInProgressOp = "merge" | "cherry-pick" | "rebase" | "revert";
+
+export type WorkspaceBusyAgent = {
+  memberId: string;
+  name: string;
+  channelId: string;
+  channelName: string;
+};
+
+export type WorkspaceGitWriteResult = {
+  rootId: string;
+  operation: string;
+  summary: string;
+  output: string;
+  headBranch: string | null;
+  headSha: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  inProgressOp: WorkspaceGitInProgressOp | null;
+  conflictedFiles: string[];
+};
+
 export type WorkspaceChangedFile = {
   path: string;
   oldPath: string | null;
   status: string;
   insertions: number | null;
   deletions: number | null;
+  indexStatus?: string;
+  worktreeStatus?: string;
+  staged?: boolean;
+  unstaged?: boolean;
+  conflicted?: boolean;
 };
 
 export type WorkspaceRootChanges = {
@@ -84,6 +112,14 @@ export type WorkspaceRootChanges = {
   isGitRepo: boolean;
   branch: string | null;
   headSha: string | null;
+  upstream?: string | null;
+  ahead?: number;
+  behind?: number;
+  inProgressOp?: WorkspaceGitInProgressOp | null;
+  stagedCount?: number;
+  unstagedCount?: number;
+  conflictedCount?: number;
+  busyAgents?: WorkspaceBusyAgent[];
   files: WorkspaceChangedFile[];
   truncated: boolean;
 };
@@ -96,6 +132,116 @@ export type WorkspaceGitChangesResponse = {
 
 export type WorkspaceGitDiffResponse = {
   rootId: string;
+  path: string;
+  oldPath: string | null;
+  status: string;
+  languageHint: string;
+  originalExists: boolean;
+  modifiedExists: boolean;
+  originalContent: string;
+  modifiedContent: string;
+  isBinary: boolean;
+  truncated: boolean;
+  unifiedDiff: string;
+};
+
+export type WorkspaceGitRefKind = "local" | "remote" | "tag";
+
+export type WorkspaceGitRef = {
+  name: string;
+  fullName: string;
+  kind: WorkspaceGitRefKind;
+  commitSha: string;
+  isHead: boolean;
+  upstream: string | null;
+  remote: string | null;
+};
+
+export type WorkspaceGitRefsResponse = {
+  rootId: string;
+  headBranch: string | null;
+  headSha: string | null;
+  isDetached: boolean;
+  upstream?: string | null;
+  ahead?: number;
+  behind?: number;
+  inProgressOp?: WorkspaceGitInProgressOp | null;
+  busyAgents?: WorkspaceBusyAgent[];
+  refs: WorkspaceGitRef[];
+};
+
+export type WorkspaceGitCommitRef = {
+  name: string;
+  fullName: string;
+  kind: WorkspaceGitRefKind;
+  isHead: boolean;
+  remote: string | null;
+};
+
+export type WorkspaceGitCommit = {
+  sha: string;
+  shortSha: string;
+  parents: string[];
+  subject: string;
+  authorName: string;
+  authorEmail: string;
+  authoredAt: string;
+  committerName: string;
+  committerEmail: string;
+  committedAt: string;
+  refs: WorkspaceGitCommitRef[];
+  isHead: boolean;
+};
+
+export type WorkspaceGitLogResponse = {
+  rootId: string;
+  headSha: string | null;
+  headBranch: string | null;
+  isDetached: boolean;
+  commits: WorkspaceGitCommit[];
+  hasMore: boolean;
+  nextSkip: number;
+};
+
+export type WorkspaceGitCommitFile = {
+  path: string;
+  oldPath: string | null;
+  status: string;
+  insertions: number | null;
+  deletions: number | null;
+  isBinary: boolean;
+};
+
+export type WorkspaceGitCommitStats = {
+  insertions: number;
+  deletions: number;
+};
+
+export type WorkspaceGitCommitDetailResponse = {
+  rootId: string;
+  sha: string;
+  shortSha: string;
+  parents: string[];
+  subject: string;
+  body: string;
+  authorName: string;
+  authorEmail: string;
+  authoredAt: string;
+  committerName: string;
+  committerEmail: string;
+  committedAt: string;
+  refs: WorkspaceGitCommitRef[];
+  isHead: boolean;
+  files: WorkspaceGitCommitFile[];
+  totalFiles: number;
+  truncated: boolean;
+  stats: WorkspaceGitCommitStats;
+};
+
+export type WorkspaceGitCommitDiffResponse = {
+  rootId: string;
+  sha: string;
+  parentSha: string | null;
   path: string;
   oldPath: string | null;
   status: string;
@@ -140,6 +286,103 @@ export type FetchWorkspaceGitDiffOptions = WorkspaceRequestOptions & {
   path: string;
 };
 
+export type FetchWorkspaceGitRefsOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+};
+
+export type FetchWorkspaceGitLogOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  branch?: string;
+  includeRemotes?: boolean;
+  query?: string;
+  limit?: number;
+  skip?: number;
+};
+
+export type FetchWorkspaceGitCommitDetailOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  sha: string;
+};
+
+export type FetchWorkspaceGitCommitDiffOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  sha: string;
+  path: string;
+  oldPath?: string | null;
+};
+
+export type PostWorkspaceGitFetchOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  remote?: string;
+  prune?: boolean;
+};
+
+export type WorkspaceGitPullMode = "ff-only" | "merge";
+
+export type PostWorkspaceGitPullOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  mode?: WorkspaceGitPullMode;
+};
+
+export type PostWorkspaceGitPushOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  remote?: string;
+  setUpstream?: boolean;
+};
+
+export type PostWorkspaceGitStageOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  paths?: string[];
+  all?: boolean;
+};
+
+export type PostWorkspaceGitUnstageOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  paths?: string[];
+  all?: boolean;
+};
+
+export type PostWorkspaceGitDiscardOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  paths: string[];
+};
+
+export type PostWorkspaceGitCommitOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  message: string;
+};
+
+export type PostWorkspaceGitCheckoutOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  ref: string;
+};
+
+export type PostWorkspaceGitCreateBranchOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  name: string;
+  startPoint?: string;
+  checkout?: boolean;
+};
+
+export type PostWorkspaceGitDeleteBranchOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  name: string;
+};
+
+export type PostWorkspaceGitMergeOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  ref: string;
+};
+
+export type PostWorkspaceGitCherryPickOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  sha: string;
+};
+
+export type PostWorkspaceGitAbortOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -158,6 +401,80 @@ function isNullableFiniteNumber(value: unknown): value is number | null {
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isGitRefKind(value: unknown): value is WorkspaceGitRefKind {
+  return value === "local" || value === "remote" || value === "tag";
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === "string";
+}
+
+function isOptionalBoolean(value: unknown): value is boolean | undefined {
+  return value === undefined || typeof value === "boolean";
+}
+
+function isOptionalNullableString(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || typeof value === "string";
+}
+
+function isOptionalNonNegativeInteger(value: unknown): value is number | undefined {
+  return value === undefined || isNonNegativeInteger(value);
+}
+
+function isGitInProgressOp(value: unknown): value is WorkspaceGitInProgressOp {
+  return value === "merge" || value === "cherry-pick" || value === "rebase" || value === "revert";
+}
+
+function isNullableGitInProgressOp(value: unknown): value is WorkspaceGitInProgressOp | null {
+  return value === null || isGitInProgressOp(value);
+}
+
+function isOptionalNullableGitInProgressOp(
+  value: unknown,
+): value is WorkspaceGitInProgressOp | null | undefined {
+  return value === undefined || isNullableGitInProgressOp(value);
+}
+
+function isWorkspaceBusyAgent(value: unknown): value is WorkspaceBusyAgent {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.memberId) &&
+    typeof value.name === "string" &&
+    isNonEmptyString(value.channelId) &&
+    typeof value.channelName === "string"
+  );
+}
+
+function isOptionalBusyAgents(value: unknown): value is WorkspaceBusyAgent[] | undefined {
+  return value === undefined || (Array.isArray(value) && value.every(isWorkspaceBusyAgent));
+}
+
+function isWorkspaceGitWriteResult(value: unknown): value is WorkspaceGitWriteResult {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.rootId) &&
+    isNonEmptyString(value.operation) &&
+    typeof value.summary === "string" &&
+    typeof value.output === "string" &&
+    isNullableString(value.headBranch) &&
+    isNullableString(value.headSha) &&
+    isNullableString(value.upstream) &&
+    isNonNegativeInteger(value.ahead) &&
+    isNonNegativeInteger(value.behind) &&
+    isNullableGitInProgressOp(value.inProgressOp) &&
+    Array.isArray(value.conflictedFiles) &&
+    value.conflictedFiles.every((item) => typeof item === "string")
+  );
 }
 
 function isRootKind(value: unknown): value is WorkspaceRootKind {
@@ -272,7 +589,12 @@ function isWorkspaceChangedFile(value: unknown): value is WorkspaceChangedFile {
     isNullableString(value.oldPath) &&
     isNonEmptyString(value.status) &&
     isNullableFiniteNumber(value.insertions) &&
-    isNullableFiniteNumber(value.deletions)
+    isNullableFiniteNumber(value.deletions) &&
+    isOptionalString(value.indexStatus) &&
+    isOptionalString(value.worktreeStatus) &&
+    isOptionalBoolean(value.staged) &&
+    isOptionalBoolean(value.unstaged) &&
+    isOptionalBoolean(value.conflicted)
   );
 }
 
@@ -289,6 +611,14 @@ function isWorkspaceRootChanges(value: unknown): value is WorkspaceRootChanges {
     typeof value.isGitRepo === "boolean" &&
     isNullableString(value.branch) &&
     isNullableString(value.headSha) &&
+    isOptionalNullableString(value.upstream) &&
+    isOptionalNonNegativeInteger(value.ahead) &&
+    isOptionalNonNegativeInteger(value.behind) &&
+    isOptionalNullableGitInProgressOp(value.inProgressOp) &&
+    isOptionalNonNegativeInteger(value.stagedCount) &&
+    isOptionalNonNegativeInteger(value.unstagedCount) &&
+    isOptionalNonNegativeInteger(value.conflictedCount) &&
+    isOptionalBusyAgents(value.busyAgents) &&
     Array.isArray(value.files) &&
     value.files.every(isWorkspaceChangedFile) &&
     typeof value.truncated === "boolean"
@@ -327,6 +657,165 @@ function isWorkspaceGitDiffResponse(value: unknown): value is WorkspaceGitDiffRe
   );
 }
 
+function isWorkspaceGitRef(value: unknown): value is WorkspaceGitRef {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.name) &&
+    isNonEmptyString(value.fullName) &&
+    isGitRefKind(value.kind) &&
+    isNonEmptyString(value.commitSha) &&
+    typeof value.isHead === "boolean" &&
+    isNullableString(value.upstream) &&
+    isNullableString(value.remote)
+  );
+}
+
+function isWorkspaceGitRefsResponse(value: unknown): value is WorkspaceGitRefsResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.rootId) &&
+    isNullableString(value.headBranch) &&
+    isNullableString(value.headSha) &&
+    typeof value.isDetached === "boolean" &&
+    isOptionalNullableString(value.upstream) &&
+    isOptionalNonNegativeInteger(value.ahead) &&
+    isOptionalNonNegativeInteger(value.behind) &&
+    isOptionalNullableGitInProgressOp(value.inProgressOp) &&
+    isOptionalBusyAgents(value.busyAgents) &&
+    Array.isArray(value.refs) &&
+    value.refs.every(isWorkspaceGitRef)
+  );
+}
+
+function isWorkspaceGitCommitRef(value: unknown): value is WorkspaceGitCommitRef {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.name) &&
+    isNonEmptyString(value.fullName) &&
+    isGitRefKind(value.kind) &&
+    typeof value.isHead === "boolean" &&
+    isNullableString(value.remote)
+  );
+}
+
+function isWorkspaceGitCommit(value: unknown): value is WorkspaceGitCommit {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.sha) &&
+    isNonEmptyString(value.shortSha) &&
+    Array.isArray(value.parents) &&
+    value.parents.every(isNonEmptyString) &&
+    typeof value.subject === "string" &&
+    typeof value.authorName === "string" &&
+    typeof value.authorEmail === "string" &&
+    typeof value.authoredAt === "string" &&
+    typeof value.committerName === "string" &&
+    typeof value.committerEmail === "string" &&
+    typeof value.committedAt === "string" &&
+    Array.isArray(value.refs) &&
+    value.refs.every(isWorkspaceGitCommitRef) &&
+    typeof value.isHead === "boolean"
+  );
+}
+
+function isWorkspaceGitLogResponse(value: unknown): value is WorkspaceGitLogResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.rootId) &&
+    isNullableString(value.headSha) &&
+    isNullableString(value.headBranch) &&
+    typeof value.isDetached === "boolean" &&
+    Array.isArray(value.commits) &&
+    value.commits.every(isWorkspaceGitCommit) &&
+    typeof value.hasMore === "boolean" &&
+    isNonNegativeInteger(value.nextSkip)
+  );
+}
+
+function isWorkspaceGitCommitFile(value: unknown): value is WorkspaceGitCommitFile {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.path) &&
+    isNullableString(value.oldPath) &&
+    isNonEmptyString(value.status) &&
+    isNullableFiniteNumber(value.insertions) &&
+    isNullableFiniteNumber(value.deletions) &&
+    typeof value.isBinary === "boolean"
+  );
+}
+
+function isWorkspaceGitCommitStats(value: unknown): value is WorkspaceGitCommitStats {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return isNonNegativeInteger(value.insertions) && isNonNegativeInteger(value.deletions);
+}
+
+function isWorkspaceGitCommitDetailResponse(
+  value: unknown,
+): value is WorkspaceGitCommitDetailResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.rootId) &&
+    isNonEmptyString(value.sha) &&
+    isNonEmptyString(value.shortSha) &&
+    Array.isArray(value.parents) &&
+    value.parents.every(isNonEmptyString) &&
+    typeof value.subject === "string" &&
+    typeof value.body === "string" &&
+    typeof value.authorName === "string" &&
+    typeof value.authorEmail === "string" &&
+    typeof value.authoredAt === "string" &&
+    typeof value.committerName === "string" &&
+    typeof value.committerEmail === "string" &&
+    typeof value.committedAt === "string" &&
+    Array.isArray(value.refs) &&
+    value.refs.every(isWorkspaceGitCommitRef) &&
+    typeof value.isHead === "boolean" &&
+    Array.isArray(value.files) &&
+    value.files.every(isWorkspaceGitCommitFile) &&
+    isNonNegativeInteger(value.totalFiles) &&
+    typeof value.truncated === "boolean" &&
+    isWorkspaceGitCommitStats(value.stats)
+  );
+}
+
+function isWorkspaceGitCommitDiffResponse(value: unknown): value is WorkspaceGitCommitDiffResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.rootId) &&
+    isNonEmptyString(value.sha) &&
+    isNullableString(value.parentSha) &&
+    isNonEmptyString(value.path) &&
+    isNullableString(value.oldPath) &&
+    isNonEmptyString(value.status) &&
+    typeof value.languageHint === "string" &&
+    typeof value.originalExists === "boolean" &&
+    typeof value.modifiedExists === "boolean" &&
+    typeof value.originalContent === "string" &&
+    typeof value.modifiedContent === "string" &&
+    typeof value.isBinary === "boolean" &&
+    typeof value.truncated === "boolean" &&
+    typeof value.unifiedDiff === "string"
+  );
+}
+
 function responseRequestId(headers: unknown): string | undefined {
   const value = axios.AxiosHeaders.from(headers as RawAxiosHeaders | undefined).get("X-Request-Id");
   return typeof value === "string" ? value : undefined;
@@ -338,6 +827,14 @@ function workspaceBaseUrl(roomId: string): string {
     throw new ApiClientError("Room ID is required.", "contract_mismatch");
   }
   return `/api/room/${encodeURIComponent(trimmed)}/workspace`;
+}
+
+function requireNonEmptyParam(raw: string, message: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new ApiClientError(message, "contract_mismatch");
+  }
+  return trimmed;
 }
 
 function ensureContract<T>(
@@ -500,6 +997,454 @@ export async function fetchWorkspaceGitDiff(
     response.data,
     isWorkspaceGitDiffResponse,
     "Unexpected workspace git diff response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function fetchWorkspaceGitRefs(
+  roomId: string,
+  options: FetchWorkspaceGitRefsOptions = {},
+): Promise<WorkspaceGitRefsResponse> {
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.get<unknown>(`${workspaceBaseUrl(roomId)}/git/refs`, {
+    signal: options.signal,
+    params: {
+      root_id: rootId,
+    },
+  });
+  return ensureContract(
+    response.data,
+    isWorkspaceGitRefsResponse,
+    "Unexpected workspace git refs response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function fetchWorkspaceGitLog(
+  roomId: string,
+  options: FetchWorkspaceGitLogOptions = {},
+): Promise<WorkspaceGitLogResponse> {
+  const rootId = options.rootId?.trim() || "main";
+  const branch = options.branch?.trim();
+  const query = options.query?.trim();
+  const response = await apiClient.get<unknown>(`${workspaceBaseUrl(roomId)}/git/log`, {
+    signal: options.signal,
+    params: {
+      root_id: rootId,
+      ...(branch ? { branch } : {}),
+      ...(options.includeRemotes !== undefined ? { include_remotes: options.includeRemotes } : {}),
+      ...(query ? { q: query } : {}),
+      ...(options.limit !== undefined ? { limit: options.limit } : {}),
+      ...(options.skip !== undefined ? { skip: options.skip } : {}),
+    },
+  });
+  return ensureContract(
+    response.data,
+    isWorkspaceGitLogResponse,
+    "Unexpected workspace git log response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function fetchWorkspaceGitCommitDetail(
+  roomId: string,
+  options: FetchWorkspaceGitCommitDetailOptions,
+): Promise<WorkspaceGitCommitDetailResponse> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const sha = requireNonEmptyParam(options.sha, "Commit SHA is required.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.get<unknown>(
+    `${baseUrl}/git/commits/${encodeURIComponent(sha)}`,
+    {
+      signal: options.signal,
+      params: {
+        root_id: rootId,
+      },
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitCommitDetailResponse,
+    "Unexpected workspace git commit detail response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function fetchWorkspaceGitCommitDiff(
+  roomId: string,
+  options: FetchWorkspaceGitCommitDiffOptions,
+): Promise<WorkspaceGitCommitDiffResponse> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const sha = requireNonEmptyParam(options.sha, "Commit SHA is required.");
+  const rootId = options.rootId?.trim() || "main";
+  const oldPath = options.oldPath?.trim();
+  const response = await apiClient.get<unknown>(
+    `${baseUrl}/git/commits/${encodeURIComponent(sha)}/diff`,
+    {
+      signal: options.signal,
+      params: {
+        root_id: rootId,
+        path: options.path,
+        ...(oldPath ? { old_path: oldPath } : {}),
+      },
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitCommitDiffResponse,
+    "Unexpected workspace git commit diff response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitFetch(
+  roomId: string,
+  options: PostWorkspaceGitFetchOptions = {},
+): Promise<WorkspaceGitWriteResult> {
+  const rootId = options.rootId?.trim() || "main";
+  const remote = options.remote?.trim();
+  const response = await apiClient.post<unknown>(
+    `${workspaceBaseUrl(roomId)}/git/fetch`,
+    {
+      rootId,
+      ...(remote ? { remote } : {}),
+      ...(options.prune !== undefined ? { prune: options.prune } : {}),
+    },
+    {
+      signal: options.signal,
+      timeout: HTTP_TIMEOUT_MS.runtime,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git fetch response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitPull(
+  roomId: string,
+  options: PostWorkspaceGitPullOptions = {},
+): Promise<WorkspaceGitWriteResult> {
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${workspaceBaseUrl(roomId)}/git/pull`,
+    {
+      rootId,
+      mode: options.mode ?? "ff-only",
+    },
+    {
+      signal: options.signal,
+      timeout: HTTP_TIMEOUT_MS.runtime,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git pull response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitPush(
+  roomId: string,
+  options: PostWorkspaceGitPushOptions = {},
+): Promise<WorkspaceGitWriteResult> {
+  const rootId = options.rootId?.trim() || "main";
+  const remote = options.remote?.trim();
+  const response = await apiClient.post<unknown>(
+    `${workspaceBaseUrl(roomId)}/git/push`,
+    {
+      rootId,
+      ...(remote ? { remote } : {}),
+      ...(options.setUpstream !== undefined ? { setUpstream: options.setUpstream } : {}),
+    },
+    {
+      signal: options.signal,
+      timeout: HTTP_TIMEOUT_MS.runtime,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git push response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitStage(
+  roomId: string,
+  options: PostWorkspaceGitStageOptions = {},
+): Promise<WorkspaceGitWriteResult> {
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${workspaceBaseUrl(roomId)}/git/stage`,
+    {
+      rootId,
+      ...(options.paths !== undefined ? { paths: options.paths } : {}),
+      ...(options.all !== undefined ? { all: options.all } : {}),
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git stage response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitUnstage(
+  roomId: string,
+  options: PostWorkspaceGitUnstageOptions = {},
+): Promise<WorkspaceGitWriteResult> {
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${workspaceBaseUrl(roomId)}/git/unstage`,
+    {
+      rootId,
+      ...(options.paths !== undefined ? { paths: options.paths } : {}),
+      ...(options.all !== undefined ? { all: options.all } : {}),
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git unstage response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitDiscard(
+  roomId: string,
+  options: PostWorkspaceGitDiscardOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  if (
+    !Array.isArray(options.paths) ||
+    options.paths.length === 0 ||
+    options.paths.some((path) => !path.trim())
+  ) {
+    throw new ApiClientError(
+      "At least one non-empty path is required to discard changes.",
+      "contract_mismatch",
+    );
+  }
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/discard`,
+    {
+      rootId,
+      paths: options.paths,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git discard response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitCommit(
+  roomId: string,
+  options: PostWorkspaceGitCommitOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  if (!options.message.trim()) {
+    throw new ApiClientError("Commit message is required.", "contract_mismatch");
+  }
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/commit`,
+    {
+      rootId,
+      message: options.message,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git commit response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitCheckout(
+  roomId: string,
+  options: PostWorkspaceGitCheckoutOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const targetRef = requireNonEmptyParam(options.ref, "Target ref is required to checkout.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/checkout`,
+    {
+      rootId,
+      ref: targetRef,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git checkout response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitCreateBranch(
+  roomId: string,
+  options: PostWorkspaceGitCreateBranchOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const name = requireNonEmptyParam(options.name, "Branch name is required.");
+  const startPoint = options.startPoint?.trim();
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/branches`,
+    {
+      rootId,
+      name,
+      ...(startPoint ? { startPoint } : {}),
+      ...(options.checkout !== undefined ? { checkout: options.checkout } : {}),
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git create branch response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitDeleteBranch(
+  roomId: string,
+  options: PostWorkspaceGitDeleteBranchOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const name = requireNonEmptyParam(options.name, "Branch name is required to delete.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/branch/delete`,
+    {
+      rootId,
+      name,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git delete branch response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitMerge(
+  roomId: string,
+  options: PostWorkspaceGitMergeOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const targetRef = requireNonEmptyParam(options.ref, "Target ref is required to merge.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/merge`,
+    {
+      rootId,
+      ref: targetRef,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git merge response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitCherryPick(
+  roomId: string,
+  options: PostWorkspaceGitCherryPickOptions,
+): Promise<WorkspaceGitWriteResult> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const sha = requireNonEmptyParam(options.sha, "Commit SHA is required to cherry-pick.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${baseUrl}/git/cherry-pick`,
+    {
+      rootId,
+      sha,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git cherry-pick response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function postWorkspaceGitAbort(
+  roomId: string,
+  options: PostWorkspaceGitAbortOptions = {},
+): Promise<WorkspaceGitWriteResult> {
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.post<unknown>(
+    `${workspaceBaseUrl(roomId)}/git/abort`,
+    {
+      rootId,
+    },
+    {
+      signal: options.signal,
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitWriteResult,
+    "Unexpected workspace git abort response.",
     response.headers,
     response.status,
   );

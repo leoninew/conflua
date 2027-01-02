@@ -13,7 +13,15 @@ pub const MAX_SEARCH_LIMIT: usize = 500;
 pub const DEFAULT_SEARCH_TIMEOUT_SECONDS: f64 = 2.0;
 pub const DEFAULT_SEARCH_MAX_NODES: usize = 20_000;
 pub const DEFAULT_GIT_TIMEOUT_SECONDS: f64 = 5.0;
+pub const DEFAULT_GIT_LOCAL_WRITE_TIMEOUT_SECONDS: f64 = 10.0;
+pub const DEFAULT_GIT_REMOTE_TIMEOUT_SECONDS: f64 = 30.0;
+pub const MAX_GIT_OUTPUT_BYTES: usize = 4096;
 pub const DEFAULT_GIT_MAX_FILES: usize = 2000;
+pub const DEFAULT_GIT_LOG_LIMIT: usize = 100;
+pub const MAX_GIT_LOG_LIMIT: usize = 500;
+pub const MAX_GIT_LOG_SKIP: usize = 100_000;
+pub const MAX_GIT_BRANCH_LEN: usize = 256;
+pub const MAX_GIT_SEARCH_LEN: usize = 200;
 pub const DEFAULT_UNIFIED_DIFF_MAX_CHARS: usize = 512 * 1024;
 pub const BINARY_SNIFF_BYTES: usize = 8192;
 

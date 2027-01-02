@@ -82,58 +82,335 @@
             <p class="ws-non-git-hint">{{ t("workspace.sidebar.nonGitRepoHint") }}</p>
           </div>
 
-          <ul v-else class="ws-change-files">
-            <li v-for="file in group.files" :key="`${group.rootId}:${file.path}`">
+          <template v-else>
+            <div class="ws-commit-box">
+              <textarea
+                class="ws-commit-input"
+                rows="2"
+                :value="commitMessage(group.rootId)"
+                :disabled="isRootBusy(group.rootId)"
+                :placeholder="t('workspace.changes.commitPlaceholder')"
+                :aria-label="t('workspace.changes.commitPlaceholder')"
+                data-testid="ws-changes-commit-input"
+                @input="onCommitInput($event, group.rootId)"
+                @keydown="onCommitKeydown($event, group)"
+              />
               <button
                 type="button"
-                class="ws-change-row"
-                :class="{ 'is-selected': isSelected(group.rootId, file.path) }"
-                :title="file.path"
-                @click="emit('open-diff', { rootId: group.rootId, path: file.path })"
-                @contextmenu="onChangeFileContextMenu($event, group, file)"
-                @keydown="onChangeFileContextMenuKeydown($event, group, file)"
+                class="ws-commit-btn"
+                :disabled="!canCommit(group)"
+                data-testid="ws-changes-commit-btn"
+                @click="onRequestCommit(group)"
               >
-                <span class="ws-change-status" :data-tone="statusTone(file.status)">
-                  {{ formatStatusLetter(file.status) }}
-                </span>
-                <span class="ws-change-copy">
-                  <span class="ws-change-name">{{ fileBaseName(file.path) }}</span>
-                  <span class="ws-change-dir">
-                    {{ fileParentDir(file.path) || t("workspace.sidebar.rootDirectoryLabel") }}
-                  </span>
-                </span>
-                <span class="ws-change-stats">
-                  <span
-                    v-if="typeof file.insertions === 'number' && file.insertions > 0"
-                    class="ws-stat-add"
-                  >
-                    +{{ file.insertions }}
-                  </span>
-                  <span
-                    v-if="typeof file.deletions === 'number' && file.deletions > 0"
-                    class="ws-stat-del"
-                  >
-                    -{{ file.deletions }}
-                  </span>
+                <LoaderCircle
+                  v-if="isRootBusy(group.rootId)"
+                  class="ws-spin"
+                  :size="12"
+                  aria-hidden="true"
+                />
+                <span>
+                  {{
+                    sections(group).staged.length > 0
+                      ? t("workspace.changes.commitWithCount", {
+                          count: sections(group).staged.length,
+                        })
+                      : t("workspace.changes.commit")
+                  }}
                 </span>
               </button>
-            </li>
-            <li v-if="group.truncated" class="ws-group-truncated">
+            </div>
+
+            <div
+              v-if="sections(group).conflicted.length > 0"
+              class="ws-change-section"
+              data-testid="ws-changes-section-conflicted"
+            >
+              <div class="ws-section-header is-conflicted">
+                <AlertTriangle :size="12" aria-hidden="true" />
+                <span class="ws-section-title">{{ t("workspace.changes.sectionConflicted") }}</span>
+                <span class="ws-section-count">{{ sections(group).conflicted.length }}</span>
+              </div>
+              <ul class="ws-change-files">
+                <li
+                  v-for="file in sections(group).conflicted"
+                  :key="`${group.rootId}:conflicted:${file.path}`"
+                  class="ws-change-item"
+                >
+                  <div
+                    class="ws-change-row"
+                    :class="{ 'is-selected': isSelected(group.rootId, file.path) }"
+                    @contextmenu="onChangeFileContextMenu($event, group, file)"
+                  >
+                    <button
+                      type="button"
+                      class="ws-change-main"
+                      :title="file.path"
+                      @click="emit('open-diff', { rootId: group.rootId, path: file.path })"
+                      @keydown="onChangeFileContextMenuKeydown($event, group, file)"
+                    >
+                      <span class="ws-change-status" data-tone="deleted">!</span>
+                      <span class="ws-change-copy">
+                        <span class="ws-change-name">{{ fileBaseName(file.path) }}</span>
+                        <span class="ws-change-dir">
+                          {{
+                            fileParentDir(file.path) || t("workspace.sidebar.rootDirectoryLabel")
+                          }}
+                        </span>
+                      </span>
+                      <span class="ws-conflict-pill">{{
+                        t("workspace.changes.conflictBadge")
+                      }}</span>
+                    </button>
+                  </div>
+                </li>
+              </ul>
+            </div>
+
+            <div
+              v-if="sections(group).staged.length > 0"
+              class="ws-change-section"
+              data-testid="ws-changes-section-staged"
+            >
+              <div class="ws-section-header">
+                <span class="ws-section-title">{{ t("workspace.changes.sectionStaged") }}</span>
+                <span class="ws-section-count">{{ sections(group).staged.length }}</span>
+                <button
+                  type="button"
+                  class="ws-section-action-btn"
+                  :disabled="isRootBusy(group.rootId)"
+                  :title="t('workspace.changes.unstageAll')"
+                  :aria-label="t('workspace.changes.unstageAll')"
+                  data-testid="ws-changes-unstage-all"
+                  @click.stop="onRequestUnstageAll(group)"
+                >
+                  <Minus :size="12" aria-hidden="true" />
+                </button>
+              </div>
+              <ul class="ws-change-files">
+                <li
+                  v-for="file in sections(group).staged"
+                  :key="`${group.rootId}:staged:${file.path}`"
+                  class="ws-change-item"
+                >
+                  <div
+                    class="ws-change-row"
+                    :class="{ 'is-selected': isSelected(group.rootId, file.path) }"
+                    @contextmenu="onChangeFileContextMenu($event, group, file)"
+                  >
+                    <button
+                      type="button"
+                      class="ws-change-main"
+                      :title="file.path"
+                      @click="emit('open-diff', { rootId: group.rootId, path: file.path })"
+                      @keydown="onChangeFileContextMenuKeydown($event, group, file)"
+                    >
+                      <span
+                        class="ws-change-status"
+                        :data-tone="statusTone(file.indexStatus || file.status)"
+                      >
+                        {{ formatStatusLetter(file.indexStatus || file.status) }}
+                      </span>
+                      <span class="ws-change-copy">
+                        <span class="ws-change-name">{{ fileBaseName(file.path) }}</span>
+                        <span class="ws-change-dir">
+                          {{
+                            fileParentDir(file.path) || t("workspace.sidebar.rootDirectoryLabel")
+                          }}
+                        </span>
+                      </span>
+                      <span class="ws-change-stats">
+                        <span
+                          v-if="typeof file.insertions === 'number' && file.insertions > 0"
+                          class="ws-stat-add"
+                        >
+                          +{{ file.insertions }}
+                        </span>
+                        <span
+                          v-if="typeof file.deletions === 'number' && file.deletions > 0"
+                          class="ws-stat-del"
+                        >
+                          -{{ file.deletions }}
+                        </span>
+                      </span>
+                    </button>
+                    <div class="ws-change-actions">
+                      <button
+                        type="button"
+                        class="ws-row-action-btn"
+                        :disabled="isRootBusy(group.rootId)"
+                        :title="
+                          t('workspace.changes.unstageFile', { name: fileBaseName(file.path) })
+                        "
+                        :aria-label="
+                          t('workspace.changes.unstageFile', { name: fileBaseName(file.path) })
+                        "
+                        data-testid="ws-changes-unstage-file"
+                        @click.stop="onRequestUnstageFile(group, file)"
+                      >
+                        <Minus :size="12" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              </ul>
+            </div>
+
+            <div
+              v-if="sections(group).changes.length > 0"
+              class="ws-change-section"
+              data-testid="ws-changes-section-changes"
+            >
+              <div class="ws-section-header">
+                <span class="ws-section-title">{{ t("workspace.changes.sectionChanges") }}</span>
+                <span class="ws-section-count">{{ sections(group).changes.length }}</span>
+                <button
+                  type="button"
+                  class="ws-section-action-btn"
+                  :disabled="isRootBusy(group.rootId)"
+                  :title="t('workspace.changes.stageAll')"
+                  :aria-label="t('workspace.changes.stageAll')"
+                  data-testid="ws-changes-stage-all"
+                  @click.stop="onRequestStageAll(group)"
+                >
+                  <Plus :size="12" aria-hidden="true" />
+                </button>
+              </div>
+              <ul class="ws-change-files">
+                <li
+                  v-for="file in sections(group).changes"
+                  :key="`${group.rootId}:changes:${file.path}`"
+                  class="ws-change-item"
+                >
+                  <div
+                    class="ws-change-row"
+                    :class="{ 'is-selected': isSelected(group.rootId, file.path) }"
+                    @contextmenu="onChangeFileContextMenu($event, group, file)"
+                  >
+                    <button
+                      type="button"
+                      class="ws-change-main"
+                      :title="file.path"
+                      @click="emit('open-diff', { rootId: group.rootId, path: file.path })"
+                      @keydown="onChangeFileContextMenuKeydown($event, group, file)"
+                    >
+                      <span
+                        class="ws-change-status"
+                        :data-tone="statusTone(file.worktreeStatus || file.status)"
+                      >
+                        {{ formatStatusLetter(file.worktreeStatus || file.status) }}
+                      </span>
+                      <span class="ws-change-copy">
+                        <span class="ws-change-name">{{ fileBaseName(file.path) }}</span>
+                        <span class="ws-change-dir">
+                          {{
+                            fileParentDir(file.path) || t("workspace.sidebar.rootDirectoryLabel")
+                          }}
+                        </span>
+                      </span>
+                      <span class="ws-change-stats">
+                        <span
+                          v-if="typeof file.insertions === 'number' && file.insertions > 0"
+                          class="ws-stat-add"
+                        >
+                          +{{ file.insertions }}
+                        </span>
+                        <span
+                          v-if="typeof file.deletions === 'number' && file.deletions > 0"
+                          class="ws-stat-del"
+                        >
+                          -{{ file.deletions }}
+                        </span>
+                      </span>
+                    </button>
+                    <div class="ws-change-actions">
+                      <button
+                        type="button"
+                        class="ws-row-action-btn is-danger"
+                        :disabled="isRootBusy(group.rootId)"
+                        :title="
+                          t('workspace.changes.discardFile', { name: fileBaseName(file.path) })
+                        "
+                        :aria-label="
+                          t('workspace.changes.discardFile', { name: fileBaseName(file.path) })
+                        "
+                        data-testid="ws-changes-discard-file"
+                        @click.stop="onRequestDiscardFile(group, file)"
+                      >
+                        <Undo2 :size="12" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        class="ws-row-action-btn"
+                        :disabled="isRootBusy(group.rootId)"
+                        :title="t('workspace.changes.stageFile', { name: fileBaseName(file.path) })"
+                        :aria-label="
+                          t('workspace.changes.stageFile', { name: fileBaseName(file.path) })
+                        "
+                        data-testid="ws-changes-stage-file"
+                        @click.stop="onRequestStageFile(group, file)"
+                      >
+                        <Plus :size="12" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              </ul>
+            </div>
+
+            <div v-if="group.truncated" class="ws-group-truncated">
               {{ t("workspace.sidebar.changesTruncated") }}
-            </li>
-          </ul>
+            </div>
+          </template>
         </template>
       </li>
     </ul>
+
+    <WorkspaceGitActionConfirmDialog
+      :open="actionDialog.open"
+      :title="actionDialog.title"
+      :description="actionDialog.description"
+      :confirm-label="actionDialog.confirmLabel"
+      :confirm-tone="actionDialog.confirmTone"
+      :busy="isAnyDialogRootBusy"
+      :busy-agents="actionDialog.busyAgents"
+      :git-stderr="actionDialog.gitStderr"
+      :conflicted-files="actionDialog.conflictedFiles"
+      :request-id="actionDialog.requestId"
+      :expand-error-by-default="actionDialog.expandErrorByDefault"
+      @close="closeDialog"
+      @confirm="onConfirmDialog"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-  import { AlertCircle, CheckCircle2, ChevronRight, GitBranch, LoaderCircle } from "@lucide/vue";
-  import { computed } from "vue";
+  import {
+    AlertCircle,
+    AlertTriangle,
+    CheckCircle2,
+    ChevronRight,
+    GitBranch,
+    LoaderCircle,
+    Minus,
+    Plus,
+    Undo2,
+  } from "@lucide/vue";
+  import { computed, reactive, ref, watch } from "vue";
 
+  import { ApiClientError } from "@/services/api";
   import { openContextMenuFromEvent, openContextMenuFromKeyboard } from "@/services/contextMenu";
-  import type { WorkspaceChangedFile, WorkspaceRootChanges } from "@/services/workspaceFilesApi";
+  import {
+    postWorkspaceGitCommit,
+    postWorkspaceGitDiscard,
+    postWorkspaceGitStage,
+    postWorkspaceGitUnstage,
+  } from "@/services/workspaceFilesApi";
+  import type {
+    WorkspaceBusyAgent,
+    WorkspaceChangedFile,
+    WorkspaceRootChanges,
+  } from "@/services/workspaceFilesApi";
+  import { isWorkspaceRequestCanceledError } from "./resolveWorkspaceFileLink";
   import type {
     WorkspaceExternalOpenPayload,
     WorkspaceMultiRootStore,
@@ -147,11 +424,13 @@
     workspaceNormalizedPath,
     type WorkspaceLocalTargetPayload,
   } from "./workspaceContextMenu";
+  import WorkspaceGitActionConfirmDialog from "./WorkspaceGitActionConfirmDialog.vue";
   import { useWorkspaceText } from "./workspaceI18n";
   import {
     fileBaseName,
     fileParentDir,
     formatStatusLetter,
+    normalizeRelativePath,
     statusTone,
     summarizeRootChanges,
   } from "./workspacePaths";
@@ -187,6 +466,44 @@
     () => props.canOpenLocalActions ?? props.showExternalIdeButton,
   );
 
+  const commitMessages = reactive<Record<string, string>>({});
+  const busyRootIds = reactive(new Set<string>());
+
+  type ChangeActionKind = "stage" | "unstage" | "discard" | "commit";
+  type ActionDialogState = {
+    open: boolean;
+    rootId: string;
+    title: string;
+    description: string;
+    confirmLabel: string;
+    confirmTone: "primary" | "destructive";
+    busyAgents: WorkspaceBusyAgent[];
+    gitStderr: string;
+    conflictedFiles: string[];
+    requestId: string;
+    expandErrorByDefault: boolean;
+    onConfirm: (() => Promise<void>) | null;
+  };
+
+  function emptyDialogState(): ActionDialogState {
+    return {
+      open: false,
+      rootId: "",
+      title: "",
+      description: "",
+      confirmLabel: "",
+      confirmTone: "primary",
+      busyAgents: [],
+      gitStderr: "",
+      conflictedFiles: [],
+      requestId: "",
+      expandErrorByDefault: false,
+      onConfirm: null,
+    };
+  }
+
+  const actionDialog = ref<ActionDialogState>(emptyDialogState());
+
   const isGloballyClean = computed(() => {
     const groups = props.workspace.rootChanges.value;
     if (groups.length === 0) {
@@ -195,18 +512,331 @@
     return groups.every((group) => group.isGitRepo && group.files.length === 0);
   });
 
+  const isAnyDialogRootBusy = computed(
+    () => Boolean(actionDialog.value.rootId) && busyRootIds.has(actionDialog.value.rootId),
+  );
+
+  function sections(group: WorkspaceRootChanges): {
+    conflicted: WorkspaceChangedFile[];
+    staged: WorkspaceChangedFile[];
+    changes: WorkspaceChangedFile[];
+  } {
+    const conflicted: WorkspaceChangedFile[] = [];
+    const staged: WorkspaceChangedFile[] = [];
+    const changes: WorkspaceChangedFile[] = [];
+    for (const file of group.files) {
+      if (file.conflicted === true) {
+        conflicted.push(file);
+        continue;
+      }
+      if (file.staged === true) {
+        staged.push(file);
+      }
+      if (file.unstaged === true || !file.staged) {
+        changes.push(file);
+      }
+    }
+    return { conflicted, staged, changes };
+  }
+
   function isExpanded(rootId: string): boolean {
     return props.workspace.expandedChangeRootIds.has(rootId);
+  }
+
+  function isRootBusy(rootId: string): boolean {
+    return busyRootIds.has(rootId);
   }
 
   function summary(group: WorkspaceRootChanges) {
     return summarizeRootChanges(group);
   }
 
+  function commitMessage(rootId: string): string {
+    return commitMessages[rootId] ?? "";
+  }
+
+  function canCommit(group: WorkspaceRootChanges): boolean {
+    if (isRootBusy(group.rootId)) {
+      return false;
+    }
+    const grouped = sections(group);
+    return (
+      grouped.conflicted.length === 0 &&
+      grouped.staged.length > 0 &&
+      commitMessage(group.rootId).trim().length > 0
+    );
+  }
+
   function isSelected(rootId: string, path: string): boolean {
     const active = props.workspace.activeTab.value;
     return Boolean(
       active && active.viewKind === "diff" && active.rootId === rootId && active.path === path,
+    );
+  }
+
+  function actionLabel(kind: ChangeActionKind): string {
+    if (kind === "stage") {
+      return t("workspace.changes.actionStage");
+    }
+    if (kind === "unstage") {
+      return t("workspace.changes.actionUnstage");
+    }
+    if (kind === "discard") {
+      return t("workspace.changes.discardConfirmAction");
+    }
+    return t("workspace.changes.actionCommit");
+  }
+
+  function closeDialog(): void {
+    actionDialog.value = emptyDialogState();
+  }
+
+  async function onConfirmDialog(): Promise<void> {
+    const callback = actionDialog.value.onConfirm;
+    closeDialog();
+    if (callback) {
+      await callback();
+    }
+  }
+
+  function openErrorDialog(rootId: string, kind: ChangeActionKind, error: unknown): void {
+    const title = t("workspace.changes.actionFailedTitle", { action: actionLabel(kind) });
+    if (error instanceof ApiClientError) {
+      const description =
+        error.code === "workspace_git_nothing_to_commit"
+          ? t("workspace.changes.nothingToCommit")
+          : error.code === "workspace_git_conflict"
+            ? t("workspace.gitGraph.syncConflictDescription")
+            : error.code === "workspace_git_detached_head"
+              ? t("workspace.gitGraph.syncDetachedHeadDescription")
+              : error.code === "workspace_git_dirty_worktree"
+                ? t("workspace.gitGraph.syncDirtyWorktreeDescription")
+                : t("workspace.gitGraph.syncFallbackDescription");
+      actionDialog.value = {
+        open: true,
+        rootId,
+        title,
+        description,
+        confirmLabel: "",
+        confirmTone: "primary",
+        busyAgents: [],
+        gitStderr: error.gitStderr ?? "",
+        conflictedFiles: error.conflictedFiles ?? [],
+        requestId: error.requestId ?? "",
+        expandErrorByDefault: Boolean(error.gitStderr || error.conflictedFiles?.length),
+        onConfirm: null,
+      };
+      return;
+    }
+
+    actionDialog.value = {
+      open: true,
+      rootId,
+      title,
+      description: t("workspace.gitGraph.syncFallbackDescription"),
+      confirmLabel: "",
+      confirmTone: "primary",
+      busyAgents: [],
+      gitStderr: "",
+      conflictedFiles: [],
+      requestId: "",
+      expandErrorByDefault: false,
+      onConfirm: null,
+    };
+  }
+
+  async function refreshOpenDiffTabs(rootId: string, paths?: readonly string[]): Promise<void> {
+    const targetPaths = paths ? new Set(paths.map((item) => normalizeRelativePath(item))) : null;
+    const tasks: Promise<void>[] = [];
+    for (const tab of props.workspace.tabs.value) {
+      if (tab.viewKind !== "diff" || tab.rootId !== rootId) {
+        continue;
+      }
+      if (!targetPaths || targetPaths.has(normalizeRelativePath(tab.path))) {
+        tasks.push(props.workspace.refreshTab(tab.key));
+      }
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
+  }
+
+  async function executeRootWrite(
+    rootId: string,
+    kind: ChangeActionKind,
+    task: (roomId: string) => Promise<void>,
+    options: { refreshDiffPaths?: readonly string[]; notifyGraph?: boolean } = {},
+  ): Promise<void> {
+    const roomId = props.workspace.roomId.value;
+    if (!roomId || busyRootIds.has(rootId)) {
+      return;
+    }
+    busyRootIds.add(rootId);
+    try {
+      await task(roomId);
+      if (props.workspace.roomId.value !== roomId) {
+        return;
+      }
+      await Promise.all([
+        props.workspace.loadChanges(),
+        refreshOpenDiffTabs(rootId, options.refreshDiffPaths),
+      ]);
+      if (options.notifyGraph) {
+        props.workspace.notifyGitGraphChanged();
+      }
+    } catch (error) {
+      if (isWorkspaceRequestCanceledError(error) || props.workspace.roomId.value !== roomId) {
+        return;
+      }
+      if (error instanceof ApiClientError && error.code === "workspace_git_conflict") {
+        await props.workspace.loadChanges();
+      }
+      openErrorDialog(rootId, kind, error);
+    } finally {
+      if (props.workspace.roomId.value === roomId) {
+        busyRootIds.delete(rootId);
+      }
+    }
+  }
+
+  function confirmIfBusyThenRun(
+    group: WorkspaceRootChanges,
+    kind: ChangeActionKind,
+    run: () => Promise<void>,
+  ): void {
+    const busyAgents = group.busyAgents ?? [];
+    if (busyAgents.length > 0) {
+      actionDialog.value = {
+        open: true,
+        rootId: group.rootId,
+        title: t("workspace.gitGraph.busyAgentsTitle"),
+        description: t("workspace.gitGraph.busyAgentsDescription", {
+          action: actionLabel(kind),
+        }),
+        confirmLabel: t("workspace.gitGraph.syncConfirm"),
+        confirmTone: "primary",
+        busyAgents,
+        gitStderr: "",
+        conflictedFiles: [],
+        requestId: "",
+        expandErrorByDefault: false,
+        onConfirm: run,
+      };
+      return;
+    }
+    void run();
+  }
+
+  function onRequestStageFile(group: WorkspaceRootChanges, file: WorkspaceChangedFile): void {
+    if (isRootBusy(group.rootId)) {
+      return;
+    }
+    confirmIfBusyThenRun(group, "stage", () =>
+      executeRootWrite(
+        group.rootId,
+        "stage",
+        async (roomId) => {
+          await postWorkspaceGitStage(roomId, { rootId: group.rootId, paths: [file.path] });
+        },
+        { refreshDiffPaths: [file.path] },
+      ),
+    );
+  }
+
+  function onRequestStageAll(group: WorkspaceRootChanges): void {
+    if (isRootBusy(group.rootId)) {
+      return;
+    }
+    confirmIfBusyThenRun(group, "stage", () =>
+      executeRootWrite(group.rootId, "stage", async (roomId) => {
+        await postWorkspaceGitStage(roomId, { rootId: group.rootId, all: true });
+      }),
+    );
+  }
+
+  function onRequestUnstageFile(group: WorkspaceRootChanges, file: WorkspaceChangedFile): void {
+    if (isRootBusy(group.rootId)) {
+      return;
+    }
+    confirmIfBusyThenRun(group, "unstage", () =>
+      executeRootWrite(
+        group.rootId,
+        "unstage",
+        async (roomId) => {
+          await postWorkspaceGitUnstage(roomId, { rootId: group.rootId, paths: [file.path] });
+        },
+        { refreshDiffPaths: [file.path] },
+      ),
+    );
+  }
+
+  function onRequestUnstageAll(group: WorkspaceRootChanges): void {
+    if (isRootBusy(group.rootId)) {
+      return;
+    }
+    confirmIfBusyThenRun(group, "unstage", () =>
+      executeRootWrite(group.rootId, "unstage", async (roomId) => {
+        await postWorkspaceGitUnstage(roomId, { rootId: group.rootId, all: true });
+      }),
+    );
+  }
+
+  function onRequestDiscardFile(group: WorkspaceRootChanges, file: WorkspaceChangedFile): void {
+    if (isRootBusy(group.rootId)) {
+      return;
+    }
+    actionDialog.value = {
+      open: true,
+      rootId: group.rootId,
+      title: t("workspace.changes.discardConfirmTitle"),
+      description: t("workspace.changes.discardConfirmDescription", { path: file.path }),
+      confirmLabel: t("workspace.changes.discardConfirmAction"),
+      confirmTone: "destructive",
+      busyAgents: group.busyAgents ?? [],
+      gitStderr: "",
+      conflictedFiles: [],
+      requestId: "",
+      expandErrorByDefault: false,
+      onConfirm: () =>
+        executeRootWrite(
+          group.rootId,
+          "discard",
+          async (roomId) => {
+            await postWorkspaceGitDiscard(roomId, { rootId: group.rootId, paths: [file.path] });
+          },
+          { refreshDiffPaths: [file.path] },
+        ),
+    };
+  }
+
+  function onCommitInput(event: Event, rootId: string): void {
+    commitMessages[rootId] = (event.target as HTMLTextAreaElement | null)?.value ?? "";
+  }
+
+  function onCommitKeydown(event: KeyboardEvent, group: WorkspaceRootChanges): void {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      event.preventDefault();
+      onRequestCommit(group);
+    }
+  }
+
+  function onRequestCommit(group: WorkspaceRootChanges): void {
+    if (!canCommit(group)) {
+      return;
+    }
+    const message = commitMessage(group.rootId);
+    confirmIfBusyThenRun(group, "commit", () =>
+      executeRootWrite(
+        group.rootId,
+        "commit",
+        async (roomId) => {
+          await postWorkspaceGitCommit(roomId, { rootId: group.rootId, message });
+          if (props.workspace.roomId.value === roomId) {
+            commitMessages[group.rootId] = "";
+          }
+        },
+        { notifyGraph: true },
+      ),
     );
   }
 
@@ -303,6 +933,30 @@
   ): void {
     openContextMenuFromKeyboard(event, buildChangeFileMenuOptions(group, file));
   }
+
+  watch(
+    () => props.workspace.roomId.value,
+    () => {
+      closeDialog();
+      busyRootIds.clear();
+      for (const key of Object.keys(commitMessages)) {
+        delete commitMessages[key];
+      }
+    },
+  );
+
+  defineExpose({
+    onRequestStageFile,
+    onRequestStageAll,
+    onRequestUnstageFile,
+    onRequestUnstageAll,
+    onRequestDiscardFile,
+    onRequestCommit,
+    onConfirmDialog,
+    onChangeRootContextMenu,
+    onChangeFileContextMenu,
+    commitMessages,
+  });
 </script>
 
 <style scoped>
@@ -378,7 +1032,7 @@
   .ws-changes-roots {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -516,6 +1170,138 @@
     line-height: var(--line-height-micro);
   }
 
+  .ws-commit-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 4px 4px 8px;
+  }
+
+  .ws-commit-input {
+    width: 100%;
+    min-height: 48px;
+    padding: 6px 8px;
+    border: 1px solid hsl(var(--input));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--background) / 0.55);
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-caption);
+    line-height: 1.45;
+    resize: vertical;
+  }
+
+  .ws-commit-input::placeholder {
+    color: hsl(var(--muted-foreground));
+  }
+
+  .ws-commit-input:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: -1px;
+    background: hsl(var(--card));
+  }
+
+  .ws-commit-input:disabled {
+    opacity: 0.55;
+  }
+
+  .ws-commit-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid hsl(var(--primary-button));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--primary-button));
+    color: hsl(var(--primary-foreground));
+    font-size: var(--font-size-caption);
+    line-height: 1;
+    font-weight: 500;
+  }
+
+  .ws-commit-btn:hover:not(:disabled) {
+    opacity: 0.92;
+  }
+
+  .ws-commit-btn:disabled {
+    border-color: hsl(var(--border));
+    background: hsl(var(--muted));
+    color: hsl(var(--muted-foreground));
+    opacity: 0.7;
+  }
+
+  .ws-change-section {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: 4px;
+  }
+
+  .ws-section-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    padding: 0 6px;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    line-height: 1.2;
+    font-weight: 500;
+  }
+
+  .ws-section-header.is-conflicted {
+    color: hsl(var(--destructive));
+  }
+
+  .ws-section-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ws-section-count {
+    flex-shrink: 0;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs);
+    background: hsl(var(--muted));
+    color: hsl(var(--muted-foreground));
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ws-section-action-btn,
+  .ws-row-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: hsl(var(--muted-foreground));
+  }
+
+  .ws-section-action-btn:hover:not(:disabled),
+  .ws-row-action-btn:hover:not(:disabled) {
+    background: hsl(var(--muted));
+    color: hsl(var(--foreground));
+  }
+
+  .ws-row-action-btn.is-danger:hover:not(:disabled) {
+    background: hsl(var(--destructive) / 0.12);
+    color: hsl(var(--destructive));
+  }
+
+  .ws-section-action-btn:disabled,
+  .ws-row-action-btn:disabled {
+    opacity: 0.4;
+  }
+
   .ws-change-files {
     display: flex;
     flex-direction: column;
@@ -525,17 +1311,17 @@
     list-style: none;
   }
 
+  .ws-change-item {
+    min-width: 0;
+  }
+
   .ws-change-row {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 2px;
     width: 100%;
-    padding: 6px 8px;
-    border: 0;
+    padding-right: 4px;
     border-radius: var(--radius-xs);
-    background: transparent;
-    color: hsl(var(--foreground));
-    text-align: left;
     transition: background-color 120ms ease;
   }
 
@@ -547,6 +1333,33 @@
     border-radius: 0;
     background: var(--selection-background);
     box-shadow: inset 2px 0 0 hsl(var(--primary));
+  }
+
+  .ws-change-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 6px 4px 6px 8px;
+    border: 0;
+    background: transparent;
+    color: hsl(var(--foreground));
+    text-align: left;
+  }
+
+  .ws-change-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    opacity: 0.65;
+    transition: opacity 120ms ease;
+  }
+
+  .ws-change-row:hover .ws-change-actions,
+  .ws-change-row:focus-within .ws-change-actions {
+    opacity: 1;
   }
 
   .ws-change-status {
@@ -598,6 +1411,16 @@
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-micro);
     line-height: 1.3;
+  }
+
+  .ws-conflict-pill {
+    flex-shrink: 0;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs);
+    background: hsl(var(--destructive) / 0.14);
+    color: hsl(var(--destructive));
+    font-size: var(--font-size-micro);
+    font-weight: 500;
   }
 
   .ws-group-truncated {

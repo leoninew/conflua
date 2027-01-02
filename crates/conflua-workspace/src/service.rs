@@ -1,6 +1,8 @@
 use crate::dto::{
-    WorkspaceFileResponse, WorkspaceGitChangesResponse, WorkspaceGitDiffResponse,
-    WorkspaceGitRootChanges, WorkspaceRootItem, WorkspaceRootsResponse, WorkspaceSearchResponse,
+    WorkspaceFileResponse, WorkspaceGitChangesResponse, WorkspaceGitCommitDetailResponse,
+    WorkspaceGitCommitDiffResponse, WorkspaceGitDiffResponse, WorkspaceGitLogResponse,
+    WorkspaceGitPullMode, WorkspaceGitRefsResponse, WorkspaceGitRootChanges,
+    WorkspaceGitWriteResult, WorkspaceRootItem, WorkspaceRootsResponse, WorkspaceSearchResponse,
     WorkspaceTreeResponse,
 };
 use crate::errors::WorkspaceFilesError;
@@ -226,5 +228,196 @@ impl WorkspaceFilesService {
         let root = resolve_workspace_root(roots, root_id)?;
         self.git_reader
             .diff(root, path, self.max_file_bytes, self.max_unified_diff_chars)
+    }
+
+    pub fn git_refs(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+    ) -> Result<WorkspaceGitRefsResponse, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_refs(root)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn git_log(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        branch: Option<&str>,
+        include_remotes: bool,
+        query: Option<&str>,
+        limit: usize,
+        skip: usize,
+    ) -> Result<WorkspaceGitLogResponse, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader
+            .git_log(root, branch, include_remotes, query, limit, skip)
+    }
+
+    pub fn git_commit_detail(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        sha: &str,
+    ) -> Result<WorkspaceGitCommitDetailResponse, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader
+            .git_commit_detail(root, sha, self.max_git_files)
+    }
+
+    pub fn git_commit_diff(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        sha: &str,
+        path: &str,
+        old_path: Option<&str>,
+    ) -> Result<WorkspaceGitCommitDiffResponse, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_commit_diff(
+            root,
+            sha,
+            path,
+            old_path,
+            self.max_file_bytes,
+            self.max_unified_diff_chars,
+        )
+    }
+
+    pub fn git_fetch(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        remote: Option<&str>,
+        prune: bool,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_fetch(root, remote, prune)
+    }
+
+    pub fn git_pull(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        mode: WorkspaceGitPullMode,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_pull(root, mode)
+    }
+
+    pub fn git_push(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        remote: Option<&str>,
+        set_upstream: bool,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_push(root, remote, set_upstream)
+    }
+
+    pub fn git_stage(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        paths: &[String],
+        all: bool,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_stage(root, paths, all)
+    }
+
+    pub fn git_unstage(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        paths: &[String],
+        all: bool,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_unstage(root, paths, all)
+    }
+
+    pub fn git_discard(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        paths: &[String],
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_discard(root, paths)
+    }
+
+    pub fn git_commit(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        message: &str,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_commit(root, message)
+    }
+
+    pub fn git_checkout(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        target_ref: &str,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_checkout(root, target_ref)
+    }
+
+    pub fn git_create_branch(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        name: &str,
+        start_point: Option<&str>,
+        checkout: bool,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader
+            .git_create_branch(root, name, start_point, checkout)
+    }
+
+    pub fn git_delete_branch(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        name: &str,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_delete_branch(root, name)
+    }
+
+    pub fn git_merge(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        target_ref: &str,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_merge(root, target_ref)
+    }
+
+    pub fn git_cherry_pick(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        sha: &str,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_cherry_pick(root, sha)
+    }
+
+    pub fn git_abort(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+    ) -> Result<WorkspaceGitWriteResult, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_abort(root)
     }
 }

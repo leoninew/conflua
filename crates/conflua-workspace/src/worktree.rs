@@ -54,7 +54,7 @@ pub fn normalize_worktree_name(value: &str) -> Result<String, DomainError> {
     Ok(normalized)
 }
 
-fn normalize_git_ref_name(
+pub(crate) fn normalize_git_ref_name(
     value: &str,
     message: &'static str,
     code: &'static str,

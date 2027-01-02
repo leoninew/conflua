@@ -13,6 +13,7 @@ import type { MaybeRefOrGetter } from "vue";
 import {
   fetchWorkspaceFile,
   fetchWorkspaceGitChanges,
+  fetchWorkspaceGitCommitDiff,
   fetchWorkspaceGitDiff,
   fetchWorkspaceRoots,
   fetchWorkspaceTree,
@@ -20,6 +21,7 @@ import {
 } from "@/services/workspaceFilesApi";
 import type {
   WorkspaceFileResponse,
+  WorkspaceGitCommitDiffResponse,
   WorkspaceGitDiffResponse,
   WorkspaceRoot,
   WorkspaceRootChanges,
@@ -27,9 +29,11 @@ import type {
   WorkspaceTreeEntry,
 } from "@/services/workspaceFilesApi";
 import {
+  GIT_GRAPH_TAB_KEY,
   fileBaseName,
   formatStatusLetter,
   isPreviewablePath,
+  makeCommitDiffTabKey,
   makeDirKey,
   makeTabKey,
   normalizeRelativePath,
@@ -51,11 +55,20 @@ export type WorkspaceTab = {
   viewKind: WorkspaceTabViewKind;
   name: string;
   target?: WorkspaceTabTarget;
+  commitSha?: string;
+  commitShortSha?: string;
+  oldPath?: string | null;
   loading: boolean;
   error: unknown;
   fileData: WorkspaceFileResponse | null;
   diffData: WorkspaceGitDiffResponse | null;
+  commitDiffData: WorkspaceGitCommitDiffResponse | null;
   requestSeq: number;
+};
+
+export type WorkspaceOpenCommitDiffOptions = {
+  oldPath?: string | null;
+  shortSha?: string;
 };
 
 export type WorkspaceTreeNodeState = {
@@ -114,6 +127,11 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
 
   const tabs = ref<WorkspaceTab[]>([]);
   const activeTabKey = ref<string | null>(null);
+  const gitGraphRevision = ref(0);
+
+  function notifyGitGraphChanged(): void {
+    gitGraphRevision.value += 1;
+  }
 
   const activeRoomId = computed(() => toValue(options.roomId).trim());
   const activeChannelId = computed(() => toValue(options.activeChannelId) ?? null);
@@ -194,12 +212,18 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
   const disambiguatedTabKeys = computed(() => {
     const byName = new Map<string, Set<string>>();
     for (const tab of tabs.value) {
+      if (tab.viewKind === "git-graph") {
+        continue;
+      }
       const set = byName.get(tab.name) ?? new Set<string>();
       set.add(tab.rootId);
       byName.set(tab.name, set);
     }
     const keys = new Set<string>();
     for (const tab of tabs.value) {
+      if (tab.viewKind === "git-graph") {
+        continue;
+      }
       if ((byName.get(tab.name)?.size ?? 0) > 1) {
         keys.add(tab.key);
       }
@@ -578,10 +602,17 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
 
   async function loadTabContent(tab: WorkspaceTab, force = false): Promise<void> {
     const roomId = activeRoomId.value;
-    if (!roomId) {
+    if (!roomId || tab.viewKind === "git-graph") {
       return;
     }
-    if (!force && (tab.viewKind === "diff" ? tab.diffData !== null : tab.fileData !== null)) {
+    if (
+      !force &&
+      (tab.viewKind === "diff"
+        ? tab.diffData !== null
+        : tab.viewKind === "commit-diff"
+          ? tab.commitDiffData !== null
+          : tab.fileData !== null)
+    ) {
       return;
     }
     const previousController = tabAbortControllers.get(tab.key);
@@ -597,7 +628,22 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     tab.error = null;
 
     try {
-      if (tab.viewKind === "diff") {
+      if (tab.viewKind === "commit-diff") {
+        if (!tab.commitSha) {
+          return;
+        }
+        const data = await fetchWorkspaceGitCommitDiff(roomId, {
+          rootId: tab.rootId,
+          sha: tab.commitSha,
+          path: tab.path,
+          oldPath: tab.oldPath,
+          signal: controller.signal,
+        });
+        if (disposed || seq !== tab.requestSeq || activeRoomId.value !== roomId) {
+          return;
+        }
+        tab.commitDiffData = data;
+      } else if (tab.viewKind === "diff") {
         const data = await fetchWorkspaceGitDiff(roomId, {
           rootId: tab.rootId,
           path: tab.path,
@@ -656,6 +702,7 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
         error: null,
         fileData: null,
         diffData: null,
+        commitDiffData: null,
         requestSeq: 0,
       }) as WorkspaceTab;
       tabs.value.push(tab);
@@ -663,7 +710,7 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
       tab.target = { ...target };
     }
     activeTabKey.value = key;
-    if (initialFileData && viewKind !== "diff") {
+    if (initialFileData && viewKind !== "diff" && viewKind !== "commit-diff") {
       const previousController = tabAbortControllers.get(tab.key);
       if (previousController) {
         previousController.abort();
@@ -709,6 +756,71 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
 
   function openDiff(rootId: string, rawPath: string): WorkspaceTab {
     return ensureAndActivateTab(rootId, rawPath, "diff");
+  }
+
+  function openCommitDiff(
+    rootId: string,
+    commitSha: string,
+    rawPath: string,
+    openOptions: WorkspaceOpenCommitDiffOptions = {},
+  ): WorkspaceTab {
+    const sha = commitSha.trim();
+    const path = normalizeRelativePath(rawPath);
+    const shortSha = openOptions.shortSha?.trim() || sha.slice(0, 8);
+    const oldPath = openOptions.oldPath ? normalizeRelativePath(openOptions.oldPath) : null;
+    const key = makeCommitDiffTabKey(rootId, sha, path);
+    let tab = tabs.value.find((item) => item.key === key);
+    if (!tab) {
+      tab = reactive({
+        key,
+        rootId,
+        path,
+        viewKind: "commit-diff",
+        name: fileBaseName(path),
+        commitSha: sha,
+        commitShortSha: shortSha,
+        oldPath,
+        loading: false,
+        error: null,
+        fileData: null,
+        diffData: null,
+        commitDiffData: null,
+        requestSeq: 0,
+      }) as WorkspaceTab;
+      tabs.value.push(tab);
+    } else {
+      if (openOptions.shortSha?.trim()) {
+        tab.commitShortSha = shortSha;
+      }
+      if (openOptions.oldPath !== undefined) {
+        tab.oldPath = oldPath;
+      }
+    }
+    activeTabKey.value = key;
+    void loadTabContent(tab, false);
+    return tab;
+  }
+
+  function openGitGraph(): WorkspaceTab {
+    let tab = tabs.value.find((item) => item.viewKind === "git-graph");
+    if (!tab) {
+      tab = reactive({
+        key: GIT_GRAPH_TAB_KEY,
+        rootId: "",
+        path: "",
+        viewKind: "git-graph",
+        name: "Git Graph",
+        loading: false,
+        error: null,
+        fileData: null,
+        diffData: null,
+        commitDiffData: null,
+        requestSeq: 0,
+      }) as WorkspaceTab;
+      tabs.value.push(tab);
+    }
+    activeTabKey.value = tab.key;
+    return tab;
   }
 
   function selectTab(tabKey: string): void {
@@ -866,6 +978,7 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
 
   return {
     roomId: activeRoomId,
+    activeChannelId,
     sidebarMode,
     roots,
     rootsLoading,
@@ -886,6 +999,8 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     tabs,
     activeTabKey,
     activeTab,
+    gitGraphRevision,
+    notifyGitGraphChanged,
     rootById,
     changesByRootId,
     needsRootDisambiguation,
@@ -909,6 +1024,8 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     openMarkdownSource,
     openMarkdownPreview,
     openDiff,
+    openCommitDiff,
+    openGitGraph,
     selectTab,
     closeTab,
     closeOtherTabs,

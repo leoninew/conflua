@@ -202,11 +202,16 @@ pub fn workspace_error_response(err: WorkspaceFilesError, request_id: &str) -> R
     } else {
         err.message
     };
-    let body = json!({
+    let mut body = json!({
         "code": err.code,
         "error": public_message,
         "requestId": request_id,
     });
+    if err.status_code < 500 {
+        if let Some(details) = err.details {
+            body["details"] = details;
+        }
+    }
     let mut resp = (status, Json(body)).into_response();
     if let Ok(val) = HeaderValue::from_str(request_id) {
         resp.headers_mut().insert("x-request-id", val);
@@ -1178,6 +1183,40 @@ mod tests {
             classify_http_log_level(&Method::HEAD, "/static/index.html", 200),
             HttpLogLevel::Debug
         );
+    }
+
+    #[test]
+    fn workspace_error_response_includes_details_only_for_4xx() {
+        let err_409 = WorkspaceFilesError::git_conflict("merge conflict").with_details(json!({
+            "gitStderr": "CONFLICT (content)",
+            "conflictedFiles": ["a.txt"],
+        }));
+        let resp_409 = workspace_error_response(err_409, "req_409");
+        assert_eq!(resp_409.status(), StatusCode::CONFLICT);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let val_409: serde_json::Value = rt.block_on(async {
+            let bytes = axum::body::to_bytes(resp_409.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        });
+        assert_eq!(val_409["code"], "workspace_git_conflict");
+        assert_eq!(val_409["details"]["gitStderr"], "CONFLICT (content)");
+        assert_eq!(val_409["details"]["conflictedFiles"], json!(["a.txt"]));
+
+        let err_502 = WorkspaceFilesError::git_failed("internal secret stderr")
+            .with_details(json!({"gitStderr": "secret"}));
+        let resp_502 = workspace_error_response(err_502, "req_502");
+        assert_eq!(resp_502.status(), StatusCode::BAD_GATEWAY);
+        let val_502: serde_json::Value = rt.block_on(async {
+            let bytes = axum::body::to_bytes(resp_502.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        });
+        assert_eq!(val_502["code"], "workspace_git_failed");
+        assert_eq!(val_502["error"], "Bad Gateway");
+        assert!(val_502.get("details").is_none());
     }
 
     #[tokio::test]

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 
 use crate::worktree::normalize_workspace_identity;
 
-use crate::dto::{WorkspaceGitDiffResponse, WorkspaceGitFileChange, WorkspaceGitRootChanges};
+use crate::dto::{
+    WorkspaceGitDiffResponse, WorkspaceGitFileChange, WorkspaceGitInProgressOp,
+    WorkspaceGitRootChanges,
+};
 use crate::errors::WorkspaceFilesError;
 use crate::models::{GitWorktreeInfo, WorkspaceGitFileStatus, WorkspaceRoot};
 use crate::path_policy::{
@@ -22,6 +25,11 @@ pub struct ParsedStatusEntry {
     pub path: String,
     pub old_path: Option<String>,
     pub status: WorkspaceGitFileStatus,
+    pub index_status: char,
+    pub worktree_status: char,
+    pub staged: bool,
+    pub unstaged: bool,
+    pub conflicted: bool,
 }
 
 fn collapse_status(index_code: char, worktree_code: char) -> WorkspaceGitFileStatus {
@@ -38,11 +46,11 @@ fn collapse_status(index_code: char, worktree_code: char) -> WorkspaceGitFileSta
     }
 }
 
-fn normalize_git_path(raw: &str) -> String {
+pub(crate) fn normalize_git_path(raw: &str) -> String {
     raw.replace('\\', "/").trim_start_matches('/').to_string()
 }
 
-fn is_git_internal_path(path: &str) -> bool {
+pub(crate) fn is_git_internal_path(path: &str) -> bool {
     path.split('/')
         .any(|segment| !segment.is_empty() && segment.eq_ignore_ascii_case(".git"))
 }
@@ -83,12 +91,23 @@ pub fn parse_porcelain_z(payload: &[u8]) -> HashMap<String, ParsedStatusEntry> {
             old_path = None;
         }
         let status = collapse_status(index_code, worktree_code);
+        let conflicted = matches!(
+            (index_code, worktree_code),
+            ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D')
+        );
+        let staged = !conflicted && index_code != '.' && index_code != '?' && index_code != ' ';
+        let unstaged = !conflicted && worktree_code != '.' && worktree_code != ' ';
         entries.insert(
             path.clone(),
             ParsedStatusEntry {
                 path,
                 old_path,
                 status,
+                index_status: index_code,
+                worktree_status: worktree_code,
+                staged,
+                unstaged,
+                conflicted,
             },
         );
     }
@@ -295,7 +314,7 @@ fn format_range_unified(start: usize, stop: usize) -> String {
 }
 
 /// Build a bounded multi-hunk unified diff (3-line context) between two text blobs.
-fn build_unified_diff(
+pub(crate) fn build_unified_diff(
     rel_path: &str,
     old_path: Option<&str>,
     original_exists: bool,
@@ -478,17 +497,41 @@ fn build_unified_diff(
     (out, truncated)
 }
 
-struct ParsedPorcelainV2 {
-    branch: Option<String>,
-    head_sha: Option<String>,
-    entries: HashMap<String, ParsedStatusEntry>,
+pub(crate) struct ParsedPorcelainV2 {
+    pub(crate) branch: Option<String>,
+    pub(crate) head_sha: Option<String>,
+    pub(crate) upstream: Option<String>,
+    pub(crate) ahead: usize,
+    pub(crate) behind: usize,
+    pub(crate) entries: HashMap<String, ParsedStatusEntry>,
 }
 
-/// Parse `git status --porcelain=v2 --branch -z -uall` extracting branch, HEAD SHA, and changed files in one call.
-fn parse_porcelain_v2_z(payload: &[u8]) -> ParsedPorcelainV2 {
+fn parse_branch_ab(raw: &str) -> (usize, usize) {
+    let mut ahead = 0usize;
+    let mut behind = 0usize;
+    for token in raw.split_whitespace() {
+        if let Some(num) = token.strip_prefix('+') {
+            if let Ok(val) = num.parse::<usize>() {
+                ahead = val;
+            }
+        } else if let Some(num) = token.strip_prefix('-') {
+            if let Ok(val) = num.parse::<usize>() {
+                behind = val;
+            }
+        }
+    }
+    (ahead, behind)
+}
+
+/// Parse `git status --porcelain=v2 --branch -z -uall` extracting branch, upstream, ahead/behind,
+/// HEAD SHA, and changed files (including staged/unstaged/conflicted flags) in one call.
+pub(crate) fn parse_porcelain_v2_z(payload: &[u8]) -> ParsedPorcelainV2 {
     let tokens: Vec<&[u8]> = payload.split(|&b| b == 0).collect();
     let mut branch: Option<String> = None;
     let mut head_sha: Option<String> = None;
+    let mut upstream: Option<String> = None;
+    let mut ahead = 0usize;
+    let mut behind = 0usize;
     let mut entries = HashMap::new();
     let mut index = 0usize;
 
@@ -510,6 +553,15 @@ fn parse_porcelain_v2_z(payload: &[u8]) -> ParsedPorcelainV2 {
                 if !trimmed.is_empty() && trimmed != "(detached)" {
                     branch = Some(trimmed.to_string());
                 }
+            } else if let Some(up) = rest.strip_prefix("branch.upstream ") {
+                let trimmed = up.trim();
+                if !trimmed.is_empty() {
+                    upstream = Some(trimmed.to_string());
+                }
+            } else if let Some(ab) = rest.strip_prefix("branch.ab ") {
+                let (a, b) = parse_branch_ab(ab.trim());
+                ahead = a;
+                behind = b;
             }
             continue;
         }
@@ -522,6 +574,11 @@ fn parse_porcelain_v2_z(payload: &[u8]) -> ParsedPorcelainV2 {
                         path,
                         old_path: None,
                         status: WorkspaceGitFileStatus::Untracked,
+                        index_status: '?',
+                        worktree_status: '?',
+                        staged: false,
+                        unstaged: true,
+                        conflicted: false,
                     },
                 );
             }
@@ -550,6 +607,11 @@ fn parse_porcelain_v2_z(payload: &[u8]) -> ParsedPorcelainV2 {
                     path,
                     old_path: None,
                     status: collapse_status(ix, wt),
+                    index_status: ix,
+                    worktree_status: wt,
+                    staged: ix != '.' && ix != '?',
+                    unstaged: wt != '.',
+                    conflicted: false,
                 },
             );
             continue;
@@ -588,13 +650,26 @@ fn parse_porcelain_v2_z(payload: &[u8]) -> ParsedPorcelainV2 {
                     path,
                     old_path,
                     status: collapse_status(ix, wt),
+                    index_status: ix,
+                    worktree_status: wt,
+                    staged: ix != '.' && ix != '?',
+                    unstaged: wt != '.',
+                    conflicted: false,
                 },
             );
             continue;
         }
         if text.starts_with("u ") {
             let mut parts = text.splitn(11, ' ');
-            let Some(raw_path) = parts.nth(10) else {
+            let _tag = parts.next();
+            let Some(xy) = parts.next() else {
+                continue;
+            };
+            let Some(raw_path) = parts.nth(8) else {
+                continue;
+            };
+            let mut xy_chars = xy.chars();
+            let (Some(ix), Some(wt)) = (xy_chars.next(), xy_chars.next()) else {
                 continue;
             };
             let path = normalize_git_path(raw_path);
@@ -607,6 +682,11 @@ fn parse_porcelain_v2_z(payload: &[u8]) -> ParsedPorcelainV2 {
                     path,
                     old_path: None,
                     status: WorkspaceGitFileStatus::Unmerged,
+                    index_status: ix,
+                    worktree_status: wt,
+                    staged: false,
+                    unstaged: false,
+                    conflicted: true,
                 },
             );
         }
@@ -615,14 +695,18 @@ fn parse_porcelain_v2_z(payload: &[u8]) -> ParsedPorcelainV2 {
     ParsedPorcelainV2 {
         branch,
         head_sha,
+        upstream,
+        ahead,
+        behind,
         entries,
     }
 }
 
-struct GitOutput {
-    status_code: Option<i32>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+pub(crate) struct GitOutput {
+    pub(crate) status_code: Option<i32>,
+    pub(crate) stdout: Vec<u8>,
+    #[allow(dead_code)]
+    pub(crate) stderr: Vec<u8>,
 }
 
 /// Default TTL (seconds) for caching `git worktree list --porcelain` output per workspace root.
@@ -669,16 +753,29 @@ impl LocalWorkspaceGitReader {
         }
     }
 
-    fn run_git(&self, root_path: &str, args: &[&str]) -> Result<GitOutput, WorkspaceFilesError> {
+    pub(crate) fn run_git_with_options(
+        &self,
+        root_path: &str,
+        args: &[&str],
+        timeout: Duration,
+        stdin_bytes: Option<&[u8]>,
+        optional_locks: bool,
+    ) -> Result<GitOutput, WorkspaceFilesError> {
         let mut cmd = Command::new("git");
         cmd.arg("-C")
             .arg(root_path)
             .args(args)
-            .env("GIT_OPTIONAL_LOCKS", "0")
             .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
+            .stdin(if stdin_bytes.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if optional_locks {
+            cmd.env("GIT_OPTIONAL_LOCKS", "0");
+        }
 
         #[cfg(windows)]
         {
@@ -694,6 +791,18 @@ impl LocalWorkspaceGitReader {
                 503,
             )
         })?;
+
+        let stdin_handle = if let Some(payload) = stdin_bytes {
+            let mut stdin_pipe = child.stdin.take();
+            let owned = payload.to_vec();
+            Some(thread::spawn(move || {
+                if let Some(mut pipe) = stdin_pipe.take() {
+                    let _ = pipe.write_all(&owned);
+                }
+            }))
+        } else {
+            None
+        };
 
         let mut stdout_pipe = child.stdout.take();
         let mut stderr_pipe = child.stderr.take();
@@ -712,7 +821,7 @@ impl LocalWorkspaceGitReader {
             buf
         });
 
-        let deadline = Instant::now() + self.timeout;
+        let deadline = Instant::now() + timeout;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
@@ -720,6 +829,9 @@ impl LocalWorkspaceGitReader {
                     if Instant::now() >= deadline {
                         let _ = child.kill();
                         let _ = child.wait();
+                        if let Some(handle) = stdin_handle {
+                            let _ = handle.join();
+                        }
                         let _ = out_handle.join();
                         let _ = err_handle.join();
                         return Err(WorkspaceFilesError::new(
@@ -733,6 +845,9 @@ impl LocalWorkspaceGitReader {
                 Err(_) => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(handle) = stdin_handle {
+                        let _ = handle.join();
+                    }
                     let _ = out_handle.join();
                     let _ = err_handle.join();
                     return Err(WorkspaceFilesError::new(
@@ -744,6 +859,9 @@ impl LocalWorkspaceGitReader {
             }
         };
 
+        if let Some(handle) = stdin_handle {
+            let _ = handle.join();
+        }
         let stdout = out_handle.join().unwrap_or_default();
         let stderr = err_handle.join().unwrap_or_default();
         Ok(GitOutput {
@@ -753,7 +871,87 @@ impl LocalWorkspaceGitReader {
         })
     }
 
-    fn is_git_repo(&self, root_path: &str) -> bool {
+    pub(crate) fn run_git(
+        &self,
+        root_path: &str,
+        args: &[&str],
+    ) -> Result<GitOutput, WorkspaceFilesError> {
+        self.run_git_with_options(root_path, args, self.timeout, None, true)
+    }
+
+    pub(crate) fn ensure_git_repo(&self, root_path: &str) -> Result<(), WorkspaceFilesError> {
+        let path = Path::new(root_path);
+        if !path.exists() || !path.is_dir() {
+            return Err(WorkspaceFilesError::root_unavailable(
+                "Workspace root directory is unavailable",
+            ));
+        }
+        if !self.is_git_repo(root_path) {
+            return Err(WorkspaceFilesError::not_git_repo(
+                "Workspace root is not a Git repository",
+            ));
+        }
+        Ok(())
+    }
+
+    fn resolve_git_path_arg(
+        &self,
+        root_path: &str,
+        rev_parse_flag: &str,
+    ) -> Result<PathBuf, WorkspaceFilesError> {
+        let out = self.run_git(root_path, &["rev-parse", rev_parse_flag])?;
+        if out.status_code != Some(0) {
+            return Err(WorkspaceFilesError::git_failed(
+                "Failed to resolve Git directory",
+            ));
+        }
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if raw.is_empty() {
+            return Err(WorkspaceFilesError::git_failed(
+                "Failed to resolve Git directory",
+            ));
+        }
+        let candidate = PathBuf::from(&raw);
+        let resolved = if candidate.is_absolute() {
+            candidate
+        } else {
+            Path::new(root_path).join(candidate)
+        };
+        Ok(resolved)
+    }
+
+    pub(crate) fn resolve_git_dir(&self, root_path: &str) -> Result<PathBuf, WorkspaceFilesError> {
+        self.resolve_git_path_arg(root_path, "--git-dir")
+    }
+
+    pub(crate) fn resolve_git_common_dir(
+        &self,
+        root_path: &str,
+    ) -> Result<PathBuf, WorkspaceFilesError> {
+        self.resolve_git_path_arg(root_path, "--git-common-dir")
+    }
+
+    pub(crate) fn detect_in_progress_op(
+        &self,
+        root_path: &str,
+    ) -> Result<Option<WorkspaceGitInProgressOp>, WorkspaceFilesError> {
+        let git_dir = self.resolve_git_dir(root_path)?;
+        if git_dir.join("rebase-merge").is_dir() || git_dir.join("rebase-apply").is_dir() {
+            return Ok(Some(WorkspaceGitInProgressOp::Rebase));
+        }
+        if git_dir.join("MERGE_HEAD").exists() {
+            return Ok(Some(WorkspaceGitInProgressOp::Merge));
+        }
+        if git_dir.join("CHERRY_PICK_HEAD").exists() {
+            return Ok(Some(WorkspaceGitInProgressOp::CherryPick));
+        }
+        if git_dir.join("REVERT_HEAD").exists() {
+            return Ok(Some(WorkspaceGitInProgressOp::Revert));
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn is_git_repo(&self, root_path: &str) -> bool {
         let path = Path::new(root_path);
         if !path.exists() || !path.is_dir() {
             return false;
@@ -779,7 +977,10 @@ impl LocalWorkspaceGitReader {
         }
     }
 
-    fn read_head_sha(&self, root_path: &str) -> Result<Option<String>, WorkspaceFilesError> {
+    pub(crate) fn read_head_sha(
+        &self,
+        root_path: &str,
+    ) -> Result<Option<String>, WorkspaceFilesError> {
         let out = self.run_git(
             root_path,
             &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
@@ -863,6 +1064,14 @@ impl LocalWorkspaceGitReader {
                 is_git_repo: false,
                 branch: None,
                 head_sha: None,
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                in_progress_op: None,
+                staged_count: 0,
+                unstaged_count: 0,
+                conflicted_count: 0,
+                busy_agents: Vec::new(),
                 files: Vec::new(),
                 truncated: false,
             });
@@ -897,6 +1106,14 @@ impl LocalWorkspaceGitReader {
                     is_git_repo: false,
                     branch: None,
                     head_sha: None,
+                    upstream: None,
+                    ahead: 0,
+                    behind: 0,
+                    in_progress_op: None,
+                    staged_count: 0,
+                    unstaged_count: 0,
+                    conflicted_count: 0,
+                    busy_agents: Vec::new(),
                     files: Vec::new(),
                     truncated: false,
                 });
@@ -908,9 +1125,13 @@ impl LocalWorkspaceGitReader {
             ));
         }
 
+        let in_progress_op = self.detect_in_progress_op(&root.path)?;
         let ParsedPorcelainV2 {
             branch,
             head_sha,
+            upstream,
+            ahead,
+            behind,
             entries: parsed,
         } = parse_porcelain_v2_z(&status_out.stdout);
 
@@ -973,6 +1194,21 @@ impl LocalWorkspaceGitReader {
                 .then_with(|| a.path.cmp(&b.path))
         });
 
+        let mut staged_count = 0usize;
+        let mut unstaged_count = 0usize;
+        let mut conflicted_count = 0usize;
+        for entry in &items {
+            if entry.staged {
+                staged_count += 1;
+            }
+            if entry.unstaged {
+                unstaged_count += 1;
+            }
+            if entry.conflicted {
+                conflicted_count += 1;
+            }
+        }
+
         let truncated = items.len() > max_files;
         let files = items
             .into_iter()
@@ -986,6 +1222,11 @@ impl LocalWorkspaceGitReader {
                     status: entry.status,
                     insertions,
                     deletions,
+                    index_status: entry.index_status.to_string(),
+                    worktree_status: entry.worktree_status.to_string(),
+                    staged: entry.staged,
+                    unstaged: entry.unstaged,
+                    conflicted: entry.conflicted,
                 }
             })
             .collect();
@@ -999,18 +1240,27 @@ impl LocalWorkspaceGitReader {
             is_git_repo: true,
             branch,
             head_sha,
+            upstream,
+            ahead,
+            behind,
+            in_progress_op,
+            staged_count,
+            unstaged_count,
+            conflicted_count,
+            busy_agents: Vec::new(),
             files,
             truncated,
         })
     }
 
-    fn read_head_blob(
+    pub(crate) fn read_rev_blob(
         &self,
         root_path: &str,
+        rev: &str,
         rel_path: &str,
         max_bytes: usize,
     ) -> Result<(bool, Vec<u8>, bool), WorkspaceFilesError> {
-        let spec = format!("HEAD:{rel_path}");
+        let spec = format!("{rev}:{rel_path}");
         let type_out = self.run_git(root_path, &["cat-file", "-t", &spec])?;
         if type_out.status_code != Some(0) || type_out.stdout.trim_ascii() != b"blob" {
             return Ok((false, Vec::new(), false));
@@ -1036,6 +1286,15 @@ impl LocalWorkspaceGitReader {
             return Ok((true, show_out.stdout[..prefix_len].to_vec(), true));
         }
         Ok((true, show_out.stdout, false))
+    }
+
+    fn read_head_blob(
+        &self,
+        root_path: &str,
+        rel_path: &str,
+        max_bytes: usize,
+    ) -> Result<(bool, Vec<u8>, bool), WorkspaceFilesError> {
+        self.read_rev_blob(root_path, "HEAD", rel_path, max_bytes)
     }
 
     fn read_worktree_blob(
@@ -1284,42 +1543,54 @@ mod tests {
         let payload = concat!(
             "# branch.oid 0123456789abcdef0123456789abcdef01234567\0",
             "# branch.head feat/perf\0",
-            "1 .M N... 100644 100644 100644 aaaa bbbb src/main file.rs\0",
+            "# branch.upstream origin/feat/perf\0",
+            "# branch.ab +3 -2\0",
+            "1 MM N... 100644 100644 100644 aaaa bbbb src/main file.rs\0",
             "2 R. N... 100644 100644 100644 aaaa bbbb R100 new name.rs\0old name.rs\0",
             "u UU N... 100644 100644 100644 100644 aaaa bbbb cccc conflict.rs\0",
             "? untracked.txt\0",
         );
         let parsed = parse_porcelain_v2_z(payload.as_bytes());
         assert_eq!(parsed.branch.as_deref(), Some("feat/perf"));
+        assert_eq!(parsed.upstream.as_deref(), Some("origin/feat/perf"));
+        assert_eq!(parsed.ahead, 3);
+        assert_eq!(parsed.behind, 2);
         assert_eq!(
             parsed.head_sha.as_deref(),
             Some("0123456789abcdef0123456789abcdef01234567")
         );
         assert_eq!(parsed.entries.len(), 4);
-        assert_eq!(
-            parsed.entries["src/main file.rs"].status,
-            WorkspaceGitFileStatus::Modified
-        );
-        assert_eq!(
-            parsed.entries["new name.rs"].status,
-            WorkspaceGitFileStatus::Renamed
-        );
-        assert_eq!(
-            parsed.entries["new name.rs"].old_path.as_deref(),
-            Some("old name.rs")
-        );
-        assert_eq!(
-            parsed.entries["conflict.rs"].status,
-            WorkspaceGitFileStatus::Unmerged
-        );
-        assert_eq!(
-            parsed.entries["untracked.txt"].status,
-            WorkspaceGitFileStatus::Untracked
-        );
+        let main_file = &parsed.entries["src/main file.rs"];
+        assert_eq!(main_file.status, WorkspaceGitFileStatus::Modified);
+        assert_eq!(main_file.index_status, 'M');
+        assert_eq!(main_file.worktree_status, 'M');
+        assert!(main_file.staged && main_file.unstaged && !main_file.conflicted);
+
+        let renamed = &parsed.entries["new name.rs"];
+        assert_eq!(renamed.status, WorkspaceGitFileStatus::Renamed);
+        assert_eq!(renamed.old_path.as_deref(), Some("old name.rs"));
+        assert_eq!(renamed.index_status, 'R');
+        assert_eq!(renamed.worktree_status, '.');
+        assert!(renamed.staged && !renamed.unstaged && !renamed.conflicted);
+
+        let conflict = &parsed.entries["conflict.rs"];
+        assert_eq!(conflict.status, WorkspaceGitFileStatus::Unmerged);
+        assert_eq!(conflict.index_status, 'U');
+        assert_eq!(conflict.worktree_status, 'U');
+        assert!(!conflict.staged && !conflict.unstaged && conflict.conflicted);
+
+        let untracked = &parsed.entries["untracked.txt"];
+        assert_eq!(untracked.status, WorkspaceGitFileStatus::Untracked);
+        assert_eq!(untracked.index_status, '?');
+        assert_eq!(untracked.worktree_status, '?');
+        assert!(!untracked.staged && untracked.unstaged && !untracked.conflicted);
 
         let unborn = parse_porcelain_v2_z(b"# branch.oid (initial)\0# branch.head (detached)\0");
         assert_eq!(unborn.head_sha, None);
         assert_eq!(unborn.branch, None);
+        assert_eq!(unborn.upstream, None);
+        assert_eq!(unborn.ahead, 0);
+        assert_eq!(unborn.behind, 0);
         assert!(unborn.entries.is_empty());
     }
 }

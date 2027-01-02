@@ -8,11 +8,13 @@ vi.mock("@/services/workspaceFilesApi", () => ({
   fetchWorkspaceFile: vi.fn(),
   fetchWorkspaceGitChanges: vi.fn(),
   fetchWorkspaceGitDiff: vi.fn(),
+  fetchWorkspaceGitCommitDiff: vi.fn(),
 }));
 
 import {
   fetchWorkspaceFile,
   fetchWorkspaceGitChanges,
+  fetchWorkspaceGitCommitDiff,
   fetchWorkspaceGitDiff,
   fetchWorkspaceRoots,
   fetchWorkspaceTree,
@@ -26,6 +28,7 @@ const mockedSearch = vi.mocked(searchWorkspaceFiles);
 const mockedFile = vi.mocked(fetchWorkspaceFile);
 const mockedChanges = vi.mocked(fetchWorkspaceGitChanges);
 const mockedDiff = vi.mocked(fetchWorkspaceGitDiff);
+const mockedCommitDiff = vi.mocked(fetchWorkspaceGitCommitDiff);
 
 describe("useWorkspaceMultiRoot", () => {
   const scopes: EffectScope[] = [];
@@ -129,6 +132,22 @@ describe("useWorkspaceMultiRoot", () => {
       isBinary: false,
       truncated: false,
       unifiedDiff: "@@ -1 +1 @@\n-old\n+new\n",
+    }));
+    mockedCommitDiff.mockImplementation(async (_roomId, opts) => ({
+      rootId: opts.rootId ?? "main",
+      sha: opts.sha,
+      parentSha: "bbbb2222cccc3333dddd4444eeee5555ffff6666",
+      path: opts.path,
+      oldPath: opts.oldPath ?? null,
+      status: opts.oldPath ? "R" : "M",
+      languageHint: "typescript",
+      originalExists: true,
+      modifiedExists: true,
+      originalContent: "export const v = 1;\n",
+      modifiedContent: "export const v = 2;\n",
+      isBinary: false,
+      truncated: false,
+      unifiedDiff: "@@ -1 +1 @@\n-export const v = 1;\n+export const v = 2;\n",
     }));
     mockedSearch.mockResolvedValue({
       query: "README",
@@ -319,6 +338,55 @@ describe("useWorkspaceMultiRoot", () => {
     // Switching sidebar to changes mode lazily loads git changes once.
     store.setSidebarMode("changes");
     await vi.waitFor(() => expect(mockedChanges).toHaveBeenCalledTimes(1));
+  });
+
+  it("opens multiple commit-diff tabs for the same file without colliding with working-tree diff", async () => {
+    const store = createStore({ roomId: "room-1", autoLoad: false });
+    await store.loadRoots(true);
+
+    const wtDiff = store.openDiff("main", "src/app.ts");
+    const c1Diff = store.openCommitDiff("main", "aaaa111122223333", "src/app.ts", {
+      shortSha: "aaaa1111",
+      oldPath: "src/old-app.ts",
+    });
+    const c2Diff = store.openCommitDiff("main", "cccc444455556666", "src/app.ts");
+
+    await vi.waitFor(() => {
+      expect(c1Diff.commitDiffData).not.toBeNull();
+      expect(c2Diff.commitDiffData).not.toBeNull();
+    });
+
+    expect(store.tabs.value).toHaveLength(3);
+    expect(c1Diff.key).not.toBe(wtDiff.key);
+    expect(c1Diff.key).not.toBe(c2Diff.key);
+    expect(c1Diff.commitShortSha).toBe("aaaa1111");
+    expect(c2Diff.commitShortSha).toBe("cccc4444");
+    expect(store.activeTabKey.value).toBe(c2Diff.key);
+    expect(mockedCommitDiff).toHaveBeenCalledWith(
+      "room-1",
+      expect.objectContaining({
+        rootId: "main",
+        sha: "aaaa111122223333",
+        path: "src/app.ts",
+        oldPath: "src/old-app.ts",
+      }),
+    );
+
+    // Reopening the same commit diff activates existing tab without refetching
+    mockedCommitDiff.mockClear();
+    const reopened = store.openCommitDiff("main", "aaaa111122223333", "src/app.ts");
+    expect(reopened).toBe(c1Diff);
+    expect(store.activeTabKey.value).toBe(c1Diff.key);
+    expect(mockedCommitDiff).not.toHaveBeenCalled();
+
+    // Explicit refresh forces refetch
+    await store.refreshTab(c1Diff.key);
+    expect(mockedCommitDiff).toHaveBeenCalledTimes(1);
+
+    // Closing commit-diff tab falls back cleanly
+    store.closeTab(c1Diff.key);
+    expect(store.tabs.value).toHaveLength(2);
+    expect(store.activeTabKey.value).toBe(c2Diff.key);
   });
 
   it("supports closeOtherTabs, closeTabsToRight, closeAllTabs and aborts closed in-flight requests", async () => {

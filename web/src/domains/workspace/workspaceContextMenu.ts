@@ -79,7 +79,8 @@ export function formatWorkspacePathReference(rawPath: string): string {
 }
 
 export interface BuildWorkspaceTabContextMenuParams {
-  tab: Pick<WorkspaceTab, "key" | "path" | "viewKind" | "loading" | "error" | "diffData">;
+  tab: Pick<WorkspaceTab, "key" | "path" | "viewKind" | "loading" | "error" | "diffData"> &
+    Partial<Pick<WorkspaceTab, "commitDiffData">>;
   tabIndex: number;
   tabCount: number;
   canQuoteToChat: boolean;
@@ -104,7 +105,9 @@ export function buildWorkspaceTabContextMenuItems(
   params: BuildWorkspaceTabContextMenuParams,
 ): ContextMenuItem[] {
   const { tab, translate } = params;
-  const isDeletedDiff = tab.viewKind === "diff" && tab.diffData?.modifiedExists === false;
+  const isDeletedDiff =
+    (tab.viewKind === "diff" && tab.diffData?.modifiedExists === false) ||
+    (tab.viewKind === "commit-diff" && tab.commitDiffData?.modifiedExists === false);
   const hasError = Boolean(tab.error);
   const canCloseRight = params.tabIndex >= 0 && params.tabIndex < params.tabCount - 1;
 
@@ -132,6 +135,13 @@ export function buildWorkspaceTabContextMenuItems(
       label: menuText(translate, "workspace.contextMenu.closeAll"),
       onSelect: params.onCloseAll,
     },
+  ];
+
+  if (tab.viewKind === "git-graph") {
+    return items;
+  }
+
+  items.push(
     { kind: "separator" },
     {
       id: "tab-refresh",
@@ -140,7 +150,7 @@ export function buildWorkspaceTabContextMenuItems(
       disabled: tab.loading,
       onSelect: params.onRefresh,
     },
-  ];
+  );
 
   if (tab.viewKind === "preview" && params.onViewSource) {
     items.push({
@@ -158,7 +168,10 @@ export function buildWorkspaceTabContextMenuItems(
       disabled: hasError,
       onSelect: params.onOpenPreview,
     });
-  } else if (tab.viewKind === "diff" && params.onViewSourceFile) {
+  } else if (
+    (tab.viewKind === "diff" || tab.viewKind === "commit-diff") &&
+    params.onViewSourceFile
+  ) {
     items.push({
       id: "tab-view-source-file",
       label: menuText(translate, "workspace.contextMenu.viewSourceFile"),

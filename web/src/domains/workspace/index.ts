@@ -5,6 +5,12 @@ export { default as WorkspaceChangesList } from "./WorkspaceChangesList.vue";
 export { default as WorkspaceMarkdownView } from "./WorkspaceMarkdownView.vue";
 export { default as WorkspaceMonacoEditor } from "./WorkspaceMonacoEditor.vue";
 export { default as WorkspaceDiffView } from "./WorkspaceDiffView.vue";
+export { default as WorkspaceGitGraphView } from "./WorkspaceGitGraphView.vue";
+export { default as WorkspaceGitGraphSvgCell } from "./WorkspaceGitGraphSvgCell.vue";
+export { default as WorkspaceGitCommitDetail } from "./WorkspaceGitCommitDetail.vue";
+export { default as WorkspaceGitActionConfirmDialog } from "./WorkspaceGitActionConfirmDialog.vue";
+export { default as WorkspaceGitBranchDialog } from "./WorkspaceGitBranchDialog.vue";
+export { default as WorkspaceGitConflictBanner } from "./WorkspaceGitConflictBanner.vue";
 export { default as MobileWorkspaceBrowser } from "./MobileWorkspaceBrowser.vue";
 export { default as MobileWorkspaceViewer } from "./MobileWorkspaceViewer.vue";
 export type { MobileViewerEntry } from "./MobileWorkspaceViewer.vue";
@@ -14,6 +20,7 @@ export type {
   UseWorkspaceMultiRootOptions,
   WorkspaceExternalOpenPayload,
   WorkspaceMultiRootStore,
+  WorkspaceOpenCommitDiffOptions,
   WorkspaceOpenFileOptions,
   WorkspaceSidebarMode,
   WorkspaceTab,
@@ -41,6 +48,7 @@ export {
 export type { WorkspaceI18nKey, WorkspaceTranslateFn } from "./workspaceI18n";
 
 export {
+  GIT_GRAPH_TAB_KEY,
   fileBaseName,
   fileExtension,
   fileParentDir,
@@ -51,6 +59,7 @@ export {
   isMarkdownPath,
   isPreviewablePath,
   isSvgPath,
+  makeCommitDiffTabKey,
   makeDirKey,
   makeTabKey,
   normalizeRelativePath,
@@ -75,3 +84,39 @@ export {
   setMonacoLoaderForTest,
 } from "./monacoLoader";
 export type { MonacoModule, MonacoReadOnlyViewOptions, MonacoThemeName } from "./monacoLoader";
+
+export {
+  GIT_GRAPH_DEFAULT_GEOMETRY,
+  GIT_GRAPH_PALETTE_SIZE,
+  appendGitGraphLayout,
+  buildGitGraphIncomingPath,
+  buildGitGraphOutgoingPath,
+  buildGitGraphPassThroughPath,
+  computeGitGraphLayout,
+  createGitGraphLayoutState,
+  gitGraphLaneCenterX,
+  gitGraphNodeCenterY,
+  gitGraphRowSvgWidth,
+} from "./gitGraphLayout";
+export type {
+  GitGraphCurve,
+  GitGraphEdge,
+  GitGraphEdgeKind,
+  GitGraphGeometry,
+  GitGraphLayoutCommitInput,
+  GitGraphLayoutResult,
+  GitGraphLayoutState,
+  GitGraphRail,
+  GitGraphRowLayout,
+} from "./gitGraphLayout";
+
+export {
+  DEFAULT_GIT_GRAPH_PAGE_SIZE,
+  DEFAULT_GIT_GRAPH_SEARCH_DEBOUNCE_MS,
+  useWorkspaceGitGraph,
+} from "./useWorkspaceGitGraph";
+export type {
+  LoadWorkspaceGitLogOptions,
+  UseWorkspaceGitGraphOptions,
+  WorkspaceGitGraphStore,
+} from "./useWorkspaceGitGraph";

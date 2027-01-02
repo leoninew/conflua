@@ -12,10 +12,12 @@ import {
 } from "vue";
 import { renderToString } from "vue/server-renderer";
 
+import { createAppI18n } from "@/i18n";
 import { ApiClientError } from "@/services/api";
 import WorkspaceChangesList from "@/domains/workspace/WorkspaceChangesList.vue";
 import WorkspaceDiffView from "@/domains/workspace/WorkspaceDiffView.vue";
 import WorkspaceEditorStage from "@/domains/workspace/WorkspaceEditorStage.vue";
+import WorkspaceGitActionConfirmDialog from "@/domains/workspace/WorkspaceGitActionConfirmDialog.vue";
 import WorkspaceMarkdownView from "@/domains/workspace/WorkspaceMarkdownView.vue";
 import WorkspaceMonacoEditor from "@/domains/workspace/WorkspaceMonacoEditor.vue";
 import WorkspaceMultiRootSidebar from "@/domains/workspace/WorkspaceMultiRootSidebar.vue";
@@ -179,9 +181,9 @@ describe("workspace components and monaco config", () => {
   it("renders WorkspaceMultiRootSidebar changes mode with active toggle, flat list, and non-git hint", async () => {
     const store = createPopulatedStore();
     store.sidebarMode.value = "changes";
-    const html = await renderToString(
-      createSSRApp({ render: () => h(WorkspaceMultiRootSidebar, { workspace: store }) }),
-    );
+    const app = createSSRApp({ render: () => h(WorkspaceMultiRootSidebar, { workspace: store }) });
+    app.use(createAppI18n());
+    const html = await renderToString(app);
 
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain("is-active");
@@ -217,6 +219,7 @@ describe("workspace components and monaco config", () => {
           languageHint: "markdown",
         },
         diffData: null,
+        commitDiffData: null,
         requestSeq: 1,
       },
       {
@@ -229,6 +232,7 @@ describe("workspace components and monaco config", () => {
         error: null,
         fileData: null,
         diffData: null,
+        commitDiffData: null,
         requestSeq: 1,
       },
     ];
@@ -307,6 +311,7 @@ describe("workspace components and monaco config", () => {
           truncated: false,
           unifiedDiff: "--- a/deleted.py\n+++ /dev/null\n",
         },
+        commitDiffData: null,
         requestSeq: 1,
       },
     ];
@@ -352,6 +357,7 @@ describe("workspace components and monaco config", () => {
           languageHint: "plaintext",
         },
         diffData: null,
+        commitDiffData: null,
         requestSeq: 1,
       },
     ];
@@ -605,6 +611,7 @@ describe("workspace components and monaco config", () => {
         }),
         fileData: null,
         diffData: null,
+        commitDiffData: null,
         requestSeq: 1,
       },
     ];
@@ -921,6 +928,233 @@ describe("workspace components and monaco config", () => {
     }
   });
 
+  it("keeps Git Graph button permanently visible in WorkspaceEditorStage topbar with divider and singleton tab semantics", async () => {
+    const scope = effectScope();
+    activeScopes.push(scope);
+    const store = scope.run(() =>
+      useWorkspaceMultiRoot({ roomId: "room-1", activeChannelId: "ch-wb", autoLoad: false }),
+    )!;
+    expect(store.activeChannelId.value).toBe("ch-wb");
+
+    // 1. Empty state: Git Graph trigger visible, no divider, not active
+    const emptyHtml = await renderToString(
+      createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
+    );
+    expect(emptyHtml).toContain('data-testid="ws-open-git-graph"');
+    expect(emptyHtml).not.toContain('data-testid="ws-tab-actions-divider"');
+    expect(emptyHtml).toContain('aria-pressed="false"');
+    expect(emptyHtml).not.toContain('data-testid="ws-git-graph-view"');
+
+    // 2. Active file tab: divider separates file actions from permanent Git Graph button
+    store.tabs.value = [
+      {
+        key: "main\0Git Graph\0source",
+        rootId: "main",
+        path: "Git Graph",
+        viewKind: "source",
+        name: "Git Graph",
+        loading: false,
+        error: null,
+        fileData: {
+          rootId: "main",
+          path: "Git Graph",
+          content: "notes",
+          size: 5,
+          mtimeMs: 1,
+          isBinary: false,
+          truncated: false,
+          encoding: "utf-8",
+          lineEnding: "lf",
+          languageHint: "plaintext",
+        },
+        diffData: null,
+        commitDiffData: null,
+        requestSeq: 1,
+      },
+    ];
+    store.activeTabKey.value = "main\0Git Graph\0source";
+
+    const fileHtml = await renderToString(
+      createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
+    );
+    expect(fileHtml).toContain('data-testid="ws-stage-refresh"');
+    expect(fileHtml).toContain('data-testid="ws-tab-actions-divider"');
+    expect(fileHtml).toContain('data-testid="ws-open-git-graph"');
+    expect(fileHtml).not.toContain('data-testid="ws-tab-root-pill"');
+
+    // 3. openGitGraph opens a single tab, excludes disambiguation, and refreshTab is a no-op
+    const ggTab = store.openGitGraph();
+    expect(ggTab.key).toBe("__git-graph__");
+    expect(store.openGitGraph()).toBe(ggTab);
+    expect(store.tabs.value.filter((tab) => tab.viewKind === "git-graph")).toHaveLength(1);
+    expect(store.needsRootDisambiguation(ggTab)).toBe(false);
+    expect(store.needsRootDisambiguation(store.tabs.value[0]!)).toBe(false);
+    await store.refreshTab(ggTab.key);
+
+    // 4. Active Git Graph tab highlights button, omits file actions/divider, and mounts view
+    const activeGgApp = createSSRApp({
+      render: () => h(WorkspaceEditorStage, { workspace: store }),
+    });
+    activeGgApp.use(createAppI18n());
+    const activeGgHtml = await renderToString(activeGgApp);
+    expect(activeGgHtml).toContain('data-testid="ws-open-git-graph"');
+    expect(activeGgHtml).toContain('aria-pressed="true"');
+    expect(activeGgHtml).toMatch(
+      /class="[^"]*\bws-git-graph-trigger\b[^"]*\bis-active\b[^"]*"|class="[^"]*\bis-active\b[^"]*\bws-git-graph-trigger\b[^"]*"/,
+    );
+    expect(activeGgHtml).not.toContain('data-testid="ws-tab-actions-divider"');
+    expect(activeGgHtml).not.toContain('data-testid="ws-stage-refresh"');
+    expect(activeGgHtml).toContain('data-testid="ws-git-graph-view"');
+    expect(activeGgHtml).not.toContain("ws-stage-empty");
+
+    // 5. Closing and reopening works cleanly
+    store.closeTab(ggTab.key);
+    expect(store.tabs.value.some((tab) => tab.viewKind === "git-graph")).toBe(false);
+    expect(store.activeTabKey.value).toBe("main\0Git Graph\0source");
+    const reopened = store.openGitGraph();
+    expect(reopened.key).toBe("__git-graph__");
+  });
+
+  it("supports custom pane labels in WorkspaceDiffView and renders commit-diff tabs with guards in WorkspaceEditorStage", async () => {
+    const defaultHtml = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(WorkspaceDiffView, {
+            originalContent: "a",
+            modifiedContent: "b",
+            path: "src/app.ts",
+            headSha: "1234567890abcdef",
+          }),
+      }),
+    );
+    expect(defaultHtml).toContain("Original · HEAD (12345678)");
+    expect(defaultHtml).toContain("Working Tree");
+
+    const customHtml = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(WorkspaceDiffView, {
+            originalContent: "a",
+            modifiedContent: "b",
+            path: "src/app.ts",
+            originalLabel: "Parent (bbbb2222)",
+            modifiedLabel: "Commit (aaaa1111)",
+          }),
+      }),
+    );
+    expect(customHtml).toContain("Parent (bbbb2222)");
+    expect(customHtml).toContain("Commit (aaaa1111)");
+    expect(customHtml).not.toContain("Working Tree");
+
+    const store = createPopulatedStore();
+    store.tabs.value = [
+      {
+        key: "main\0aaaa1111\0src/app.ts\0commit-diff",
+        rootId: "main",
+        path: "src/app.ts",
+        viewKind: "commit-diff",
+        name: "app.ts",
+        commitSha: "aaaa111122223333",
+        commitShortSha: "aaaa1111",
+        oldPath: "src/old-app.ts",
+        loading: false,
+        error: null,
+        fileData: null,
+        diffData: null,
+        commitDiffData: {
+          rootId: "main",
+          sha: "aaaa111122223333",
+          parentSha: "bbbb222233334444",
+          path: "src/app.ts",
+          oldPath: "src/old-app.ts",
+          status: "R",
+          languageHint: "typescript",
+          originalExists: true,
+          modifiedExists: true,
+          originalContent: "const a = 1;\n",
+          modifiedContent: "const a = 2;\n",
+          isBinary: false,
+          truncated: true,
+          unifiedDiff: "@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n",
+        },
+        requestSeq: 1,
+      },
+    ];
+    store.activeTabKey.value = store.tabs.value[0]!.key;
+
+    const commitDiffHtml = await renderToString(
+      createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
+    );
+    expect(commitDiffHtml).toContain("app.ts @ aaaa1111");
+    expect(commitDiffHtml).toContain('data-view-kind="commit-diff"');
+    expect(commitDiffHtml).toContain('data-testid="ws-commit-diff-meta"');
+    expect(commitDiffHtml).toContain("bbbb2222 → aaaa1111");
+    expect(commitDiffHtml).toContain("src/old-app.ts → src/app.ts");
+    expect(commitDiffHtml).toContain("Parent (bbbb2222)");
+    expect(commitDiffHtml).toContain("Commit (aaaa1111)");
+    expect(commitDiffHtml).toContain("ws-truncated-banner");
+    expect(commitDiffHtml).toContain('data-testid="ws-diff-side-by-side"');
+    expect(commitDiffHtml).toContain('data-testid="ws-diff-inline"');
+    expect(commitDiffHtml).toContain("TypeScript");
+
+    // Root commit (parentSha: null) shows empty root label
+    store.tabs.value[0]!.commitDiffData = {
+      ...store.tabs.value[0]!.commitDiffData!,
+      parentSha: null,
+      oldPath: null,
+      status: "A",
+      originalExists: false,
+      originalContent: "",
+      truncated: false,
+    };
+    const rootCommitHtml = await renderToString(
+      createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
+    );
+    expect(rootCommitHtml).toContain("Empty (Root commit)");
+    expect(rootCommitHtml).not.toContain("ws-truncated-banner");
+
+    // Binary commit diff shows binary guard card
+    store.tabs.value[0]!.commitDiffData = {
+      ...store.tabs.value[0]!.commitDiffData!,
+      isBinary: true,
+      originalContent: "",
+      modifiedContent: "",
+    };
+    const binaryCommitHtml = await renderToString(
+      createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
+    );
+    expect(binaryCommitHtml).toContain("Cannot preview this file as text");
+    expect(binaryCommitHtml).toContain("Binary file diff cannot be displayed inline.");
+
+    // Error state shows diff error + retry button
+    store.tabs.value[0]!.commitDiffData = null;
+    store.tabs.value[0]!.error = new Error("boom");
+    const errorCommitHtml = await renderToString(
+      createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
+    );
+    expect(errorCommitHtml).toContain('data-testid="ws-stage-error"');
+    expect(errorCommitHtml).toContain("Failed to load diff content.");
+    expect(errorCommitHtml).toContain("Retry");
+
+    // WorkspaceGitActionConfirmDialog mounts cleanly with AppDialog/i18n when closed
+    const dialogApp = createSSRApp({
+      render: () =>
+        h(WorkspaceGitActionConfirmDialog, {
+          open: false,
+          title: "Busy agents detected",
+          description: "Proceed?",
+          confirmLabel: "Continue",
+          busyAgents: [
+            { memberId: "m-1", name: "Backend", channelId: "ch-1", channelName: "git-graph" },
+          ],
+          gitStderr: "fatal: error",
+          conflictedFiles: ["src/a.ts"],
+        }),
+    });
+    dialogApp.use(createAppI18n());
+    await expect(renderToString(dialogApp)).resolves.toBeTypeOf("string");
+  });
+
   it("wires tab, sidebar, changes, and markdown context menus without switching active tab or intercepting mobile", async () => {
     vi.stubGlobal("window", {
       matchMedia: () => ({ matches: false }),
@@ -1008,6 +1242,7 @@ describe("workspace components and monaco config", () => {
           error: null,
           fileData: null,
           diffData: null,
+          commitDiffData: null,
           requestSeq: 1,
         },
         {
@@ -1020,6 +1255,7 @@ describe("workspace components and monaco config", () => {
           error: null,
           fileData: null,
           diffData: null,
+          commitDiffData: null,
           requestSeq: 1,
         },
       ];

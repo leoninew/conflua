@@ -1,6 +1,8 @@
 import type { WorkspaceRoot, WorkspaceRootChanges } from "@/services/workspaceFilesApi";
 
-export type WorkspaceTabViewKind = "preview" | "source" | "diff";
+export type WorkspaceTabViewKind = "preview" | "source" | "diff" | "git-graph" | "commit-diff";
+
+export const GIT_GRAPH_TAB_KEY = "__git-graph__";
 
 const MARKDOWN_EXTENSIONS = new Set([".md", ".mdx", ".markdown"]);
 
@@ -319,6 +321,10 @@ export function formatLanguageLabel(path: string, hint?: string | null): string 
 
 export function makeTabKey(rootId: string, path: string, viewKind: WorkspaceTabViewKind): string {
   return `${rootId}\0${normalizeRelativePath(path)}\0${viewKind}`;
+}
+
+export function makeCommitDiffTabKey(rootId: string, commitSha: string, path: string): string {
+  return `${rootId}\0${commitSha.trim()}\0${normalizeRelativePath(path)}\0commit-diff`;
 }
 
 export function makeDirKey(rootId: string, path: string): string {
