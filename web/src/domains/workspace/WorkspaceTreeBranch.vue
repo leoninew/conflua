@@ -220,6 +220,10 @@
     return props.workspace.rootById.value.get(props.rootId)?.channelId ?? null;
   }
 
+  function isGitRepoRoot(): boolean {
+    return Boolean(props.workspace.rootById.value.get(props.rootId)?.isGitRepo);
+  }
+
   function buildDirMenuOptions(entryPath: string) {
     const normalized = workspaceNormalizedPath(entryPath);
     return {
@@ -270,6 +274,9 @@
         onOpenSource: () =>
           emit("open-file", { rootId: props.rootId, path: entryPath, viewKind: "source" }),
         onOpenDiff: () => emit("open-diff", { rootId: props.rootId, path: entryPath }),
+        onViewFileHistory: isGitRepoRoot()
+          ? () => props.workspace.openGitGraphForPath(props.rootId, normalized)
+          : undefined,
         onCopyRelativePath: () => copyWorkspaceText(normalized),
         onCopyFileName: () => copyWorkspaceText(workspaceFileDisplayName(normalized)),
         onQuotePath: () => emit("quote-path", normalized),

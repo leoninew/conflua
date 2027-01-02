@@ -1,5 +1,10 @@
 <template>
-  <section class="ws-git-graph" data-testid="ws-git-graph-view">
+  <section
+    ref="rootSectionRef"
+    class="ws-git-graph"
+    data-testid="ws-git-graph-view"
+    @keydown="onGraphKeydown"
+  >
     <div class="ws-gg-toolbar">
       <div class="ws-gg-filter-group">
         <label class="ws-gg-select-wrap" :title="t('workspace.gitGraph.repoLabel')">
@@ -18,54 +23,16 @@
           </select>
         </label>
 
-        <label class="ws-gg-select-wrap" :title="t('workspace.gitGraph.branchesLabel')">
-          <span class="ws-gg-field-label">{{ t("workspace.gitGraph.branchesLabel") }}</span>
-          <select
-            class="ws-gg-select ws-gg-select-branch"
-            :value="gitGraph.selectedBranch.value ?? ''"
-            :disabled="!gitGraph.isSelectedRootGitRepo.value || gitGraph.refs.value.length === 0"
-            :aria-label="t('workspace.gitGraph.branchesLabel')"
-            data-testid="ws-gg-branch-select"
-            @change="onBranchChange"
-          >
-            <option value="">{{ t("workspace.gitGraph.allBranches") }}</option>
-            <optgroup
-              v-if="gitGraph.localBranches.value.length > 0"
-              :label="t('workspace.gitGraph.localBranches')"
-            >
-              <option
-                v-for="item in gitGraph.localBranches.value"
-                :key="item.fullName"
-                :value="item.fullName"
-              >
-                {{
-                  item.isHead ? `${item.name} (${t("workspace.gitGraph.headBadge")})` : item.name
-                }}
-              </option>
-            </optgroup>
-            <optgroup
-              v-if="gitGraph.remoteBranches.value.length > 0"
-              :label="t('workspace.gitGraph.remoteBranches')"
-            >
-              <option
-                v-for="item in gitGraph.remoteBranches.value"
-                :key="item.fullName"
-                :value="item.fullName"
-              >
-                {{ item.name }}
-              </option>
-            </optgroup>
-            <optgroup v-if="gitGraph.tags.value.length > 0" :label="t('workspace.gitGraph.tags')">
-              <option
-                v-for="item in gitGraph.tags.value"
-                :key="item.fullName"
-                :value="item.fullName"
-              >
-                {{ item.name }}
-              </option>
-            </optgroup>
-          </select>
-        </label>
+        <WorkspaceGitBranchFilter
+          :local-branches="gitGraph.localBranches.value"
+          :remote-branches="gitGraph.remoteBranches.value"
+          :tags="gitGraph.tags.value"
+          :selected-branches="gitGraph.selectedBranches.value"
+          :disabled="!gitGraph.isSelectedRootGitRepo.value || gitGraph.refs.value.length === 0"
+          @toggle-branch="gitGraph.toggleBranch"
+          @set-branches="gitGraph.setBranches"
+          @clear="gitGraph.clearBranches"
+        />
 
         <button
           type="button"
@@ -78,6 +45,35 @@
         >
           <Globe :size="12" aria-hidden="true" />
           <span>{{ t("workspace.gitGraph.showRemotes") }}</span>
+        </button>
+
+        <label class="ws-gg-select-wrap" :title="t('workspace.gitGraph.orderLabel')">
+          <select
+            class="ws-gg-select ws-gg-select-order"
+            :value="gitGraph.commitOrder.value"
+            :disabled="!gitGraph.isSelectedRootGitRepo.value"
+            :aria-label="t('workspace.gitGraph.orderLabel')"
+            data-testid="ws-gg-order-select"
+            @change="onOrderChange"
+          >
+            <option value="topo">{{ t("workspace.gitGraph.orderTopo") }}</option>
+            <option value="date">{{ t("workspace.gitGraph.orderDate") }}</option>
+            <option value="author-date">{{ t("workspace.gitGraph.orderAuthorDate") }}</option>
+          </select>
+        </label>
+
+        <button
+          type="button"
+          class="ws-gg-toggle"
+          :class="{ 'is-active': gitGraph.firstParent.value }"
+          :aria-pressed="gitGraph.firstParent.value"
+          :disabled="!gitGraph.isSelectedRootGitRepo.value"
+          :title="t('workspace.gitGraph.firstParentTooltip')"
+          data-testid="ws-gg-first-parent"
+          @click="gitGraph.toggleFirstParent()"
+        >
+          <GitCommitHorizontal :size="12" aria-hidden="true" />
+          <span>{{ t("workspace.gitGraph.firstParent") }}</span>
         </button>
       </div>
 
@@ -187,6 +183,32 @@
         <button
           type="button"
           class="ws-gg-icon-btn"
+          :class="{ 'is-active': showAdvancedFilters || hasAdvancedFilterValues }"
+          :aria-pressed="showAdvancedFilters"
+          :disabled="!gitGraph.isSelectedRootGitRepo.value"
+          :title="t('workspace.gitGraph.toggleFilters')"
+          :aria-label="t('workspace.gitGraph.toggleFilters')"
+          data-testid="ws-gg-toggle-filters"
+          @click="filtersExpanded = !filtersExpanded"
+        >
+          <SlidersHorizontal :size="13" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          class="ws-gg-icon-btn"
+          :disabled="!gitGraph.isSelectedRootGitRepo.value"
+          :title="t('workspace.gitGraph.jumpToHead')"
+          :aria-label="t('workspace.gitGraph.jumpToHead')"
+          data-testid="ws-gg-jump-head"
+          @click="onJumpToHead"
+        >
+          <LocateFixed :size="13" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          class="ws-gg-icon-btn"
           :disabled="!gitGraph.selectedRootId.value || !gitGraph.isSelectedRootGitRepo.value"
           :title="t('workspace.gitGraph.refresh')"
           :aria-label="t('workspace.gitGraph.refresh')"
@@ -196,6 +218,89 @@
           <RefreshCw :class="{ 'ws-gg-spin': isRefreshing }" :size="14" aria-hidden="true" />
         </button>
       </div>
+    </div>
+
+    <div
+      v-if="showAdvancedFilters && gitGraph.isSelectedRootGitRepo.value"
+      class="ws-gg-advanced-filters"
+      data-testid="ws-gg-advanced-filters"
+    >
+      <div class="ws-gg-adv-field">
+        <span class="ws-gg-field-label">{{ t("workspace.gitGraph.authorFilterLabel") }}</span>
+        <div class="ws-gg-adv-input-wrap">
+          <input
+            type="text"
+            class="ws-gg-adv-input"
+            :value="gitGraph.authorQuery.value"
+            :placeholder="t('workspace.gitGraph.authorFilterPlaceholder')"
+            :aria-label="t('workspace.gitGraph.authorFilterLabel')"
+            data-testid="ws-gg-author-input"
+            @input="onAuthorInput"
+          />
+          <button
+            v-if="gitGraph.authorQuery.value"
+            type="button"
+            class="ws-gg-search-clear"
+            :aria-label="t('workspace.gitGraph.clearSearch')"
+            @click="gitGraph.clearAuthorQuery()"
+          >
+            <X :size="11" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div class="ws-gg-adv-field ws-gg-adv-field-path">
+        <span class="ws-gg-field-label">{{ t("workspace.gitGraph.pathFilterLabel") }}</span>
+        <div class="ws-gg-adv-input-wrap">
+          <input
+            v-model="pathDraft"
+            type="text"
+            class="ws-gg-adv-input ws-gg-mono"
+            :placeholder="t('workspace.gitGraph.pathFilterPlaceholder')"
+            :aria-label="t('workspace.gitGraph.pathFilterLabel')"
+            data-testid="ws-gg-path-input"
+            @keydown.enter.prevent="onApplyPathDraft"
+          />
+          <button
+            v-if="pathDraft || gitGraph.activePathFilter.value"
+            type="button"
+            class="ws-gg-search-clear"
+            :aria-label="t('workspace.gitGraph.clearPathFilter')"
+            @click="onClearPathFilter"
+          >
+            <X :size="11" aria-hidden="true" />
+          </button>
+        </div>
+        <button
+          type="button"
+          class="ws-gg-adv-apply-btn"
+          data-testid="ws-gg-path-apply"
+          @click="onApplyPathDraft"
+        >
+          {{ t("workspace.gitGraph.applyPathFilter") }}
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-if="gitGraph.activePathFilter.value && gitGraph.isSelectedRootGitRepo.value"
+      class="ws-gg-file-history-banner"
+      data-testid="ws-gg-file-history-banner"
+    >
+      <History :size="13" aria-hidden="true" />
+      <span class="ws-gg-fh-label">{{ t("workspace.gitGraph.fileHistoryBanner") }}</span>
+      <code class="ws-gg-fh-path" :title="gitGraph.activePathFilter.value">
+        {{ gitGraph.activePathFilter.value }}
+      </code>
+      <button
+        type="button"
+        class="ws-gg-fh-clear-btn"
+        data-testid="ws-gg-clear-path-filter"
+        @click="onClearPathFilter"
+      >
+        <X :size="12" aria-hidden="true" />
+        <span>{{ t("workspace.gitGraph.clearPathFilter") }}</span>
+      </button>
     </div>
 
     <WorkspaceGitConflictBanner
@@ -260,19 +365,29 @@
     </div>
 
     <div
-      v-else-if="gitGraph.commits.value.length === 0 && gitGraph.activeSearchQuery.value"
+      v-else-if="gitGraph.commits.value.length === 0 && !showUncommittedRow && isFilteringActive"
       class="ws-gg-state"
       data-testid="ws-gg-empty-search"
     >
       <Search :size="20" aria-hidden="true" />
-      <p class="ws-gg-state-title">{{ t("workspace.gitGraph.emptySearchTitle") }}</p>
-      <button type="button" class="ws-gg-action-btn" @click="gitGraph.clearSearch()">
-        {{ t("workspace.gitGraph.clearSearch") }}
+      <p class="ws-gg-state-title">
+        {{
+          gitGraph.activeSearchQuery.value
+            ? t("workspace.gitGraph.emptySearchTitle")
+            : t("workspace.gitGraph.emptyFilterTitle")
+        }}
+      </p>
+      <button type="button" class="ws-gg-action-btn" @click="onClearAllFilters">
+        {{
+          gitGraph.activeSearchQuery.value && !hasOtherFiltersBesideSearch
+            ? t("workspace.gitGraph.clearSearch")
+            : t("workspace.gitGraph.clearAllFilters")
+        }}
       </button>
     </div>
 
     <div
-      v-else-if="gitGraph.commits.value.length === 0"
+      v-else-if="gitGraph.commits.value.length === 0 && !showUncommittedRow"
       class="ws-gg-state"
       data-testid="ws-gg-empty-repo"
     >
@@ -281,338 +396,716 @@
       <p class="ws-gg-state-hint">{{ t("workspace.gitGraph.emptyRepoHint") }}</p>
     </div>
 
-    <template v-else>
-      <div
-        v-if="gitGraph.logError.value"
-        class="ws-gg-inline-error"
-        data-testid="ws-gg-inline-error"
-      >
-        <AlertCircle :size="13" aria-hidden="true" />
-        <span>{{ t("workspace.gitGraph.loadError") }}</span>
-        <button
-          type="button"
-          class="ws-gg-inline-retry"
-          @click="gitGraph.hasMore.value ? gitGraph.loadMore() : gitGraph.refresh()"
+    <div v-else class="ws-gg-body" :class="`is-layout-${effectiveDetailLayout}`">
+      <div class="ws-gg-main-pane">
+        <div
+          v-if="gitGraph.logError.value"
+          class="ws-gg-inline-error"
+          data-testid="ws-gg-inline-error"
         >
-          {{ t("workspace.sidebar.retry") }}
-        </button>
-      </div>
-
-      <ContextMenuRoot :modal="false">
-        <ContextMenuTrigger as-child>
-          <div
-            ref="tableScrollRef"
-            class="ws-gg-table-scroll"
-            @contextmenu.capture="onTableContextMenuCapture"
-          >
-            <table class="ws-gg-table">
-              <thead>
-                <tr>
-                  <th
-                    class="ws-gg-th ws-gg-th-graph"
-                    scope="col"
-                    :style="{ width: `${graphColumnWidth}px`, minWidth: `${graphColumnWidth}px` }"
-                  >
-                    {{ t("workspace.gitGraph.colGraph") }}
-                  </th>
-                  <th class="ws-gg-th ws-gg-th-desc" scope="col">
-                    {{ t("workspace.gitGraph.colDescription") }}
-                  </th>
-                  <th class="ws-gg-th ws-gg-th-date" scope="col">
-                    {{ t("workspace.gitGraph.colDate") }}
-                  </th>
-                  <th class="ws-gg-th ws-gg-th-author" scope="col">
-                    {{ t("workspace.gitGraph.colAuthor") }}
-                  </th>
-                  <th class="ws-gg-th ws-gg-th-commit" scope="col">
-                    {{ t("workspace.gitGraph.colCommit") }}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr
-                  v-for="(commit, index) in gitGraph.commits.value"
-                  :key="commit.sha"
-                  class="ws-gg-row"
-                  :class="{ 'is-selected': commit.sha === gitGraph.selectedCommitSha.value }"
-                  :aria-selected="commit.sha === gitGraph.selectedCommitSha.value"
-                  :data-commit-sha="commit.sha"
-                  data-testid="ws-gg-row"
-                  tabindex="0"
-                  @click="onSelectCommitRow(commit.sha)"
-                  @keydown.enter.self.prevent="onSelectCommitRow(commit.sha)"
-                  @keydown.space.self.prevent="onSelectCommitRow(commit.sha)"
-                >
-                  <td
-                    class="ws-gg-cell ws-gg-cell-graph"
-                    :style="{ width: `${graphColumnWidth}px`, minWidth: `${graphColumnWidth}px` }"
-                  >
-                    <WorkspaceGitGraphSvgCell
-                      v-if="rowLayout(commit.sha, index)"
-                      :row="rowLayout(commit.sha, index)!"
-                      :max-lanes="graphMaxLanes"
-                    />
-                  </td>
-                  <td class="ws-gg-cell ws-gg-cell-desc">
-                    <div class="ws-gg-desc-inner">
-                      <span
-                        v-if="commit.isHead && gitGraph.isDetached.value"
-                        class="ws-gg-ref-badge is-head"
-                        data-testid="ws-gg-ref-badge"
-                      >
-                        {{ t("workspace.gitGraph.headBadge") }}
-                      </span>
-                      <span
-                        v-for="refItem in commit.refs"
-                        :key="refItem.fullName"
-                        class="ws-gg-ref-badge"
-                        :class="refBadgeClass(refItem)"
-                        :title="refItem.fullName"
-                        :data-ref-full-name="refItem.fullName"
-                        data-testid="ws-gg-ref-badge"
-                      >
-                        <Tag v-if="refItem.kind === 'tag'" :size="10" aria-hidden="true" />
-                        <Globe
-                          v-else-if="refItem.kind === 'remote'"
-                          :size="10"
-                          aria-hidden="true"
-                        />
-                        <GitBranch v-else :size="10" aria-hidden="true" />
-                        <span>{{ refItem.name }}</span>
-                      </span>
-                      <span
-                        class="ws-gg-subject"
-                        :class="{ 'is-empty': !commit.subject }"
-                        :title="commit.subject || t('workspace.gitGraph.noSubject')"
-                      >
-                        {{ commit.subject || t("workspace.gitGraph.noSubject") }}
-                      </span>
-                    </div>
-                  </td>
-                  <td
-                    class="ws-gg-cell ws-gg-cell-date"
-                    :title="formatFullCommitDate(commit.committedAt)"
-                  >
-                    {{ formatShortCommitDate(commit.committedAt) }}
-                  </td>
-                  <td
-                    class="ws-gg-cell ws-gg-cell-author"
-                    :title="formatAuthorTitle(commit.authorName, commit.authorEmail)"
-                  >
-                    {{ commit.authorName }}
-                  </td>
-                  <td class="ws-gg-cell ws-gg-cell-commit">
-                    <button
-                      type="button"
-                      class="ws-gg-sha-btn"
-                      :class="{ 'is-copied': copiedSha === commit.sha }"
-                      :title="
-                        copiedSha === commit.sha
-                          ? t('workspace.gitGraph.copiedSha', { sha: commit.shortSha })
-                          : t('workspace.gitGraph.copySha', { sha: commit.sha })
-                      "
-                      :aria-label="
-                        copiedSha === commit.sha
-                          ? t('workspace.gitGraph.copiedSha', { sha: commit.shortSha })
-                          : t('workspace.gitGraph.copySha', { sha: commit.sha })
-                      "
-                      data-testid="ws-gg-copy-sha"
-                      @click.stop="copyCommitSha(commit.sha)"
-                    >
-                      <span class="ws-gg-sha-text">{{ commit.shortSha }}</span>
-                      <Check v-if="copiedSha === commit.sha" :size="11" aria-hidden="true" />
-                      <Copy v-else class="ws-gg-copy-icon" :size="11" aria-hidden="true" />
-                    </button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </ContextMenuTrigger>
-
-        <ContextMenuPortal>
-          <ContextMenuContent
-            v-if="contextTarget"
-            class="room-switcher-menu ws-gg-context-menu"
-            :collision-padding="12"
-            data-testid="ws-gg-context-menu"
-            @contextmenu.prevent.stop
-          >
-            <template v-for="branch in contextLocalBranches" :key="branch.fullName">
-              <ContextMenuLabel class="ws-gg-menu-label">
-                {{ t("workspace.gitGraph.menuGroupBranch", { branch: branch.name }) }}
-              </ContextMenuLabel>
-              <ContextMenuItem
-                class="room-menu-action"
-                :disabled="isActionBusy"
-                data-testid="ws-gg-menu-checkout-local"
-                @select="onContextCheckout(branch.name)"
-              >
-                <ArrowRight :size="14" aria-hidden="true" />
-                <span>{{ t("workspace.gitGraph.menuCheckout", { ref: branch.name }) }}</span>
-              </ContextMenuItem>
-              <ContextMenuItem
-                class="room-menu-action"
-                :disabled="isActionBusy || !contextCanMerge"
-                data-testid="ws-gg-menu-merge-local"
-                @select="onContextMerge(branch.name)"
-              >
-                <GitMerge :size="14" aria-hidden="true" />
-                <span>
-                  {{
-                    contextCanMerge
-                      ? t("workspace.gitGraph.menuMergeInto", {
-                          ref: branch.name,
-                          target: gitGraph.headBranch.value ?? "",
-                        })
-                      : t("workspace.gitGraph.menuMergeDetached", { ref: branch.name })
-                  }}
-                </span>
-              </ContextMenuItem>
-              <ContextMenuItem
-                class="room-menu-action room-menu-danger"
-                :disabled="isActionBusy"
-                data-testid="ws-gg-menu-delete-branch"
-                @select="onContextDeleteBranch(branch.name)"
-              >
-                <Trash2 :size="14" aria-hidden="true" />
-                <span>{{ t("workspace.gitGraph.menuDeleteBranch", { branch: branch.name }) }}</span>
-              </ContextMenuItem>
-              <ContextMenuSeparator class="ws-gg-menu-separator" />
-            </template>
-
-            <template v-for="branch in contextRemoteBranches" :key="branch.fullName">
-              <ContextMenuLabel class="ws-gg-menu-label">
-                {{ t("workspace.gitGraph.menuGroupBranch", { branch: branch.name }) }}
-              </ContextMenuLabel>
-              <ContextMenuItem
-                class="room-menu-action"
-                :disabled="isActionBusy"
-                data-testid="ws-gg-menu-checkout-remote"
-                @select="onContextCheckout(branch.name)"
-              >
-                <ArrowRight :size="14" aria-hidden="true" />
-                <span>{{ t("workspace.gitGraph.menuCheckout", { ref: branch.name }) }}</span>
-              </ContextMenuItem>
-              <ContextMenuItem
-                class="room-menu-action"
-                :disabled="isActionBusy || !contextCanMerge"
-                data-testid="ws-gg-menu-merge-remote"
-                @select="onContextMerge(branch.name)"
-              >
-                <GitMerge :size="14" aria-hidden="true" />
-                <span>
-                  {{
-                    contextCanMerge
-                      ? t("workspace.gitGraph.menuMergeInto", {
-                          ref: branch.name,
-                          target: gitGraph.headBranch.value ?? "",
-                        })
-                      : t("workspace.gitGraph.menuMergeDetached", { ref: branch.name })
-                  }}
-                </span>
-              </ContextMenuItem>
-              <ContextMenuSeparator class="ws-gg-menu-separator" />
-            </template>
-
-            <ContextMenuLabel class="ws-gg-menu-label">
-              {{ t("workspace.gitGraph.menuGroupCommit") }}
-            </ContextMenuLabel>
-            <ContextMenuItem
-              class="room-menu-action"
-              :disabled="isActionBusy"
-              data-testid="ws-gg-menu-create-branch"
-              @select="onContextOpenCreateBranch(contextTarget.commit)"
-            >
-              <GitBranchPlus :size="14" aria-hidden="true" />
-              <span>{{ t("workspace.gitGraph.menuCreateBranchHere") }}</span>
-            </ContextMenuItem>
-            <ContextMenuItem
-              class="room-menu-action"
-              :disabled="isActionBusy || contextIsMergeCommit"
-              data-testid="ws-gg-menu-cherry-pick"
-              @select="onContextCherryPick(contextTarget.commit)"
-            >
-              <GitCommitHorizontal :size="14" aria-hidden="true" />
-              <span>
-                {{
-                  contextIsMergeCommit
-                    ? t("workspace.gitGraph.menuCherryPickMergeDisabled")
-                    : t("workspace.gitGraph.menuCherryPick")
-                }}
-              </span>
-            </ContextMenuItem>
-            <ContextMenuSeparator class="ws-gg-menu-separator" />
-            <ContextMenuItem
-              class="room-menu-action"
-              data-testid="ws-gg-menu-copy-sha"
-              @select="copyCommitSha(contextTarget.commit.sha)"
-            >
-              <Copy :size="14" aria-hidden="true" />
-              <span>{{ t("workspace.gitGraph.menuCopyFullSha") }}</span>
-            </ContextMenuItem>
-            <ContextMenuItem
-              class="room-menu-action"
-              data-testid="ws-gg-menu-copy-subject"
-              @select="copyCommitSubject(contextTarget.commit.subject)"
-            >
-              <FileText :size="14" aria-hidden="true" />
-              <span>{{ t("workspace.gitGraph.menuCopySubject") }}</span>
-            </ContextMenuItem>
-          </ContextMenuContent>
-        </ContextMenuPortal>
-      </ContextMenuRoot>
-
-      <footer class="ws-gg-footer">
-        <div class="ws-gg-footer-left">
-          <span>
-            {{ t("workspace.gitGraph.commitCount", { count: gitGraph.commits.value.length }) }}
-          </span>
-          <template v-if="gitGraph.isDetached.value">
-            <span class="ws-gg-footer-sep">·</span>
-            <span class="ws-gg-detached-tag">{{ t("workspace.gitGraph.detachedHead") }}</span>
-          </template>
-        </div>
-        <div class="ws-gg-footer-right">
+          <AlertCircle :size="13" aria-hidden="true" />
+          <span>{{ t("workspace.gitGraph.loadError") }}</span>
           <button
-            v-if="gitGraph.hasMore.value"
             type="button"
-            class="ws-gg-load-more-btn"
-            :disabled="gitGraph.logLoadingMore.value || gitGraph.logLoading.value"
-            data-testid="ws-gg-load-more"
-            @click="gitGraph.loadMore()"
+            class="ws-gg-inline-retry"
+            @click="gitGraph.hasMore.value ? gitGraph.loadMore() : gitGraph.refresh()"
           >
-            <LoaderCircle
-              v-if="gitGraph.logLoadingMore.value"
-              class="ws-gg-spin"
-              :size="12"
-              aria-hidden="true"
-            />
-            <span>
-              {{
-                gitGraph.logLoadingMore.value
-                  ? t("workspace.gitGraph.loadingMore")
-                  : t("workspace.gitGraph.loadMore")
-              }}
-            </span>
+            {{ t("workspace.sidebar.retry") }}
           </button>
         </div>
-      </footer>
 
-      <WorkspaceGitCommitDetail
-        v-if="gitGraph.selectedCommitSha.value"
-        :detail="gitGraph.commitDetail.value"
-        :loading="gitGraph.commitDetailLoading.value"
-        :error="gitGraph.commitDetailError.value"
-        :selected-sha="gitGraph.selectedCommitSha.value"
-        :selected-commit-summary="gitGraph.selectedCommit.value"
-        :parent-out-of-view-hint="parentOutOfViewHint"
-        @close="onCloseDetail"
-        @retry="onRetryDetail"
-        @select-parent="onSelectParent"
-        @open-commit-diff="onOpenCommitDiff"
-      />
-    </template>
+        <ContextMenuRoot :modal="false">
+          <ContextMenuTrigger as-child>
+            <div
+              ref="tableScrollRef"
+              class="ws-gg-table-scroll"
+              @scroll="onTableScroll"
+              @contextmenu.capture="onTableContextMenuCapture"
+            >
+              <table class="ws-gg-table">
+                <thead>
+                  <tr>
+                    <th
+                      class="ws-gg-th ws-gg-th-graph"
+                      scope="col"
+                      :style="{ width: `${graphColumnWidth}px`, minWidth: `${graphColumnWidth}px` }"
+                    >
+                      {{ t("workspace.gitGraph.colGraph") }}
+                    </th>
+                    <th class="ws-gg-th ws-gg-th-desc" scope="col">
+                      {{ t("workspace.gitGraph.colDescription") }}
+                    </th>
+                    <th class="ws-gg-th ws-gg-th-date" scope="col">
+                      {{ t("workspace.gitGraph.colDate") }}
+                    </th>
+                    <th class="ws-gg-th ws-gg-th-author" scope="col">
+                      {{ t("workspace.gitGraph.colAuthor") }}
+                    </th>
+                    <th class="ws-gg-th ws-gg-th-commit" scope="col">
+                      {{ t("workspace.gitGraph.colCommit") }}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-if="showUncommittedRow"
+                    class="ws-gg-row ws-gg-uncommitted-row"
+                    :class="{
+                      'is-selected': gitGraph.uncommittedSelected.value,
+                      'is-compare-head': Boolean(gitGraph.compareTarget.value?.headIsWorking),
+                    }"
+                    :aria-selected="
+                      gitGraph.uncommittedSelected.value ||
+                      Boolean(gitGraph.compareTarget.value?.headIsWorking)
+                    "
+                    :data-commit-sha="GIT_GRAPH_UNCOMMITTED_SHA"
+                    data-testid="ws-gg-uncommitted-row"
+                    tabindex="0"
+                    @click="onUncommittedRowClick($event)"
+                    @keydown.enter.self.prevent="gitGraph.selectUncommitted(true)"
+                    @keydown.space.self.prevent="gitGraph.selectUncommitted(true)"
+                  >
+                    <td
+                      class="ws-gg-cell ws-gg-cell-graph"
+                      :style="{ width: `${graphColumnWidth}px`, minWidth: `${graphColumnWidth}px` }"
+                    >
+                      <WorkspaceGitGraphSvgCell
+                        :row="uncommittedRowLayout"
+                        :max-lanes="graphMaxLanes"
+                      />
+                    </td>
+                    <td class="ws-gg-cell ws-gg-cell-desc">
+                      <div class="ws-gg-desc-inner">
+                        <span
+                          v-if="gitGraph.compareTarget.value?.headIsWorking"
+                          class="ws-gg-compare-pill is-head"
+                          data-testid="ws-gg-compare-head-badge"
+                        >
+                          {{ t("workspace.gitGraph.compareHeadBadge") }}
+                        </span>
+                        <span class="ws-gg-uncommitted-title">
+                          {{
+                            t("workspace.gitGraph.uncommittedChanges", {
+                              count: filteredUncommittedFiles.length,
+                            })
+                          }}
+                        </span>
+                        <span v-if="uncommittedCounts.staged > 0" class="ws-gg-uc-badge is-staged">
+                          {{
+                            t("workspace.gitGraph.uncommittedStagedCount", {
+                              count: uncommittedCounts.staged,
+                            })
+                          }}
+                        </span>
+                        <span
+                          v-if="uncommittedCounts.unstaged > 0"
+                          class="ws-gg-uc-badge is-unstaged"
+                        >
+                          {{
+                            t("workspace.gitGraph.uncommittedUnstagedCount", {
+                              count: uncommittedCounts.unstaged,
+                            })
+                          }}
+                        </span>
+                        <span
+                          v-if="uncommittedCounts.conflicted > 0"
+                          class="ws-gg-uc-badge is-conflicted"
+                        >
+                          {{
+                            t("workspace.gitGraph.uncommittedConflictedCount", {
+                              count: uncommittedCounts.conflicted,
+                            })
+                          }}
+                        </span>
+                      </div>
+                    </td>
+                    <td class="ws-gg-cell ws-gg-cell-date">—</td>
+                    <td class="ws-gg-cell ws-gg-cell-author">
+                      {{ t("workspace.gitGraph.uncommittedWorkingTreeLabel") }}
+                    </td>
+                    <td class="ws-gg-cell ws-gg-cell-commit">
+                      <span class="ws-gg-sha-placeholder">*</span>
+                    </td>
+                  </tr>
+
+                  <tr
+                    v-for="(commit, index) in gitGraph.commits.value"
+                    :key="commit.sha"
+                    class="ws-gg-row"
+                    :class="commitRowClass(commit.sha)"
+                    :aria-selected="isRowSelectedOrCompared(commit.sha)"
+                    :data-commit-sha="commit.sha"
+                    data-testid="ws-gg-row"
+                    tabindex="0"
+                    @click="onCommitRowClick($event, commit.sha)"
+                    @keydown.enter.self.prevent="onSelectCommitRow(commit.sha)"
+                    @keydown.space.self.prevent="onSelectCommitRow(commit.sha)"
+                  >
+                    <td
+                      class="ws-gg-cell ws-gg-cell-graph"
+                      :style="{ width: `${graphColumnWidth}px`, minWidth: `${graphColumnWidth}px` }"
+                    >
+                      <WorkspaceGitGraphSvgCell
+                        v-if="rowLayout(commit.sha, index)"
+                        :row="rowLayout(commit.sha, index)!"
+                        :max-lanes="graphMaxLanes"
+                      />
+                    </td>
+                    <td class="ws-gg-cell ws-gg-cell-desc">
+                      <div class="ws-gg-desc-inner">
+                        <span
+                          v-if="gitGraph.compareTarget.value?.baseSha === commit.sha"
+                          class="ws-gg-compare-pill is-base"
+                          data-testid="ws-gg-compare-base-badge"
+                        >
+                          {{ t("workspace.gitGraph.compareBaseBadge") }}
+                        </span>
+                        <span
+                          v-else-if="
+                            !gitGraph.compareTarget.value?.headIsWorking &&
+                            gitGraph.compareTarget.value?.headSha === commit.sha
+                          "
+                          class="ws-gg-compare-pill is-head"
+                          data-testid="ws-gg-compare-head-badge"
+                        >
+                          {{ t("workspace.gitGraph.compareHeadBadge") }}
+                        </span>
+                        <span
+                          v-else-if="
+                            !gitGraph.compareTarget.value &&
+                            gitGraph.compareAnchorSha.value === commit.sha
+                          "
+                          class="ws-gg-compare-pill is-anchor"
+                          data-testid="ws-gg-compare-anchor-badge"
+                        >
+                          {{ t("workspace.gitGraph.compareAnchorBadge") }}
+                        </span>
+
+                        <span
+                          v-if="commit.isHead && gitGraph.isDetached.value"
+                          class="ws-gg-ref-badge is-head"
+                          data-testid="ws-gg-ref-badge"
+                        >
+                          {{ t("workspace.gitGraph.headBadge") }}
+                        </span>
+                        <span
+                          v-for="refItem in commit.refs"
+                          :key="refItem.fullName"
+                          class="ws-gg-ref-badge"
+                          :class="refBadgeClass(refItem)"
+                          :title="refItem.fullName"
+                          :data-ref-full-name="refItem.fullName"
+                          data-testid="ws-gg-ref-badge"
+                        >
+                          <Tag v-if="refItem.kind === 'tag'" :size="10" aria-hidden="true" />
+                          <Globe
+                            v-else-if="refItem.kind === 'remote'"
+                            :size="10"
+                            aria-hidden="true"
+                          />
+                          <GitBranch v-else :size="10" aria-hidden="true" />
+                          <span>{{ refItem.name }}</span>
+                        </span>
+                        <span
+                          class="ws-gg-subject"
+                          :class="{ 'is-empty': !commit.subject }"
+                          :title="commit.subject || t('workspace.gitGraph.noSubject')"
+                        >
+                          {{ commit.subject || t("workspace.gitGraph.noSubject") }}
+                        </span>
+                      </div>
+                    </td>
+                    <td
+                      class="ws-gg-cell ws-gg-cell-date"
+                      :title="formatFullCommitDate(commit.committedAt)"
+                    >
+                      {{ formatShortCommitDate(commit.committedAt) }}
+                    </td>
+                    <td
+                      class="ws-gg-cell ws-gg-cell-author"
+                      :title="formatAuthorTitle(commit.authorName, commit.authorEmail)"
+                    >
+                      {{ commit.authorName }}
+                    </td>
+                    <td class="ws-gg-cell ws-gg-cell-commit">
+                      <button
+                        type="button"
+                        class="ws-gg-sha-btn"
+                        :class="{ 'is-copied': copiedSha === commit.sha }"
+                        :title="
+                          copiedSha === commit.sha
+                            ? t('workspace.gitGraph.copiedSha', { sha: commit.shortSha })
+                            : t('workspace.gitGraph.copySha', { sha: commit.sha })
+                        "
+                        :aria-label="
+                          copiedSha === commit.sha
+                            ? t('workspace.gitGraph.copiedSha', { sha: commit.shortSha })
+                            : t('workspace.gitGraph.copySha', { sha: commit.sha })
+                        "
+                        data-testid="ws-gg-copy-sha"
+                        @click.stop="copyCommitSha(commit.sha)"
+                      >
+                        <span class="ws-gg-sha-text">{{ commit.shortSha }}</span>
+                        <Check v-if="copiedSha === commit.sha" :size="11" aria-hidden="true" />
+                        <Copy v-else class="ws-gg-copy-icon" :size="11" aria-hidden="true" />
+                      </button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </ContextMenuTrigger>
+
+          <ContextMenuPortal>
+            <ContextMenuContent
+              v-if="contextTarget"
+              class="room-switcher-menu ws-gg-context-menu"
+              :collision-padding="12"
+              data-testid="ws-gg-context-menu"
+              @contextmenu.prevent.stop
+            >
+              <template v-for="branch in contextLocalBranches" :key="branch.fullName">
+                <ContextMenuLabel class="ws-gg-menu-label">
+                  {{ t("workspace.gitGraph.menuGroupBranch", { branch: branch.name }) }}
+                </ContextMenuLabel>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  :disabled="isActionBusy"
+                  data-testid="ws-gg-menu-checkout-local"
+                  @select="onContextCheckout(branch.name)"
+                >
+                  <ArrowRight :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuCheckout", { ref: branch.name }) }}</span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  :disabled="isActionBusy || !contextCanMerge"
+                  data-testid="ws-gg-menu-merge-local"
+                  @select="onContextMerge(branch.name)"
+                >
+                  <GitMerge :size="14" aria-hidden="true" />
+                  <span>
+                    {{
+                      contextCanMerge
+                        ? t("workspace.gitGraph.menuMergeInto", {
+                            ref: branch.name,
+                            target: gitGraph.headBranch.value ?? "",
+                          })
+                        : t("workspace.gitGraph.menuMergeDetached", { ref: branch.name })
+                    }}
+                  </span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="room-menu-action room-menu-danger"
+                  :disabled="isActionBusy"
+                  data-testid="ws-gg-menu-delete-branch"
+                  @select="onContextDeleteBranch(branch.name)"
+                >
+                  <Trash2 :size="14" aria-hidden="true" />
+                  <span>{{
+                    t("workspace.gitGraph.menuDeleteBranch", { branch: branch.name })
+                  }}</span>
+                </ContextMenuItem>
+                <ContextMenuSeparator class="ws-gg-menu-separator" />
+              </template>
+
+              <template v-for="branch in contextRemoteBranches" :key="branch.fullName">
+                <ContextMenuLabel class="ws-gg-menu-label">
+                  {{ t("workspace.gitGraph.menuGroupBranch", { branch: branch.name }) }}
+                </ContextMenuLabel>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  :disabled="isActionBusy"
+                  data-testid="ws-gg-menu-checkout-remote"
+                  @select="onContextCheckout(branch.name)"
+                >
+                  <ArrowRight :size="14" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.menuCheckout", { ref: branch.name }) }}</span>
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="room-menu-action"
+                  :disabled="isActionBusy || !contextCanMerge"
+                  data-testid="ws-gg-menu-merge-remote"
+                  @select="onContextMerge(branch.name)"
+                >
+                  <GitMerge :size="14" aria-hidden="true" />
+                  <span>
+                    {{
+                      contextCanMerge
+                        ? t("workspace.gitGraph.menuMergeInto", {
+                            ref: branch.name,
+                            target: gitGraph.headBranch.value ?? "",
+                          })
+                        : t("workspace.gitGraph.menuMergeDetached", { ref: branch.name })
+                    }}
+                  </span>
+                </ContextMenuItem>
+                <ContextMenuSeparator class="ws-gg-menu-separator" />
+              </template>
+
+              <ContextMenuLabel class="ws-gg-menu-label">
+                {{ t("workspace.gitGraph.menuGroupCommit") }}
+              </ContextMenuLabel>
+              <ContextMenuItem
+                class="room-menu-action"
+                data-testid="ws-gg-menu-select-compare"
+                @select="onContextSelectForCompare(contextTarget.commit)"
+              >
+                <ArrowLeftRight :size="14" aria-hidden="true" />
+                <span>
+                  {{
+                    gitGraph.compareAnchorSha.value === contextTarget.commit.sha
+                      ? t("workspace.gitGraph.menuClearCompareAnchor")
+                      : t("workspace.gitGraph.menuSelectForCompare")
+                  }}
+                </span>
+              </ContextMenuItem>
+              <ContextMenuItem
+                v-if="
+                  gitGraph.compareAnchorSha.value &&
+                  gitGraph.compareAnchorSha.value !== contextTarget.commit.sha
+                "
+                class="room-menu-action"
+                data-testid="ws-gg-menu-compare-with-anchor"
+                @select="onContextCompareWithAnchor(contextTarget.commit)"
+              >
+                <ArrowLeftRight :size="14" aria-hidden="true" />
+                <span>
+                  {{
+                    t("workspace.gitGraph.menuCompareWithAnchor", {
+                      sha: gitGraph.compareAnchorSha.value.slice(0, 8),
+                    })
+                  }}
+                </span>
+              </ContextMenuItem>
+              <ContextMenuItem
+                class="room-menu-action"
+                data-testid="ws-gg-menu-compare-working"
+                @select="gitGraph.compareWithWorking(contextTarget.commit.sha)"
+              >
+                <FileDiff :size="14" aria-hidden="true" />
+                <span>{{ t("workspace.gitGraph.menuCompareWithWorking") }}</span>
+              </ContextMenuItem>
+              <ContextMenuSeparator class="ws-gg-menu-separator" />
+              <ContextMenuItem
+                class="room-menu-action"
+                :disabled="isActionBusy"
+                data-testid="ws-gg-menu-create-branch"
+                @select="onContextOpenCreateBranch(contextTarget.commit)"
+              >
+                <GitBranchPlus :size="14" aria-hidden="true" />
+                <span>{{ t("workspace.gitGraph.menuCreateBranchHere") }}</span>
+              </ContextMenuItem>
+              <ContextMenuItem
+                class="room-menu-action"
+                :disabled="isActionBusy || contextIsMergeCommit"
+                data-testid="ws-gg-menu-cherry-pick"
+                @select="onContextCherryPick(contextTarget.commit)"
+              >
+                <GitCommitHorizontal :size="14" aria-hidden="true" />
+                <span>
+                  {{
+                    contextIsMergeCommit
+                      ? t("workspace.gitGraph.menuCherryPickMergeDisabled")
+                      : t("workspace.gitGraph.menuCherryPick")
+                  }}
+                </span>
+              </ContextMenuItem>
+              <ContextMenuSeparator class="ws-gg-menu-separator" />
+              <ContextMenuItem
+                class="room-menu-action"
+                data-testid="ws-gg-menu-copy-sha"
+                @select="copyCommitSha(contextTarget.commit.sha)"
+              >
+                <Copy :size="14" aria-hidden="true" />
+                <span>{{ t("workspace.gitGraph.menuCopyFullSha") }}</span>
+              </ContextMenuItem>
+              <ContextMenuItem
+                class="room-menu-action"
+                data-testid="ws-gg-menu-copy-subject"
+                @select="copyCommitSubject(contextTarget.commit.subject)"
+              >
+                <FileText :size="14" aria-hidden="true" />
+                <span>{{ t("workspace.gitGraph.menuCopySubject") }}</span>
+              </ContextMenuItem>
+            </ContextMenuContent>
+          </ContextMenuPortal>
+        </ContextMenuRoot>
+
+        <footer class="ws-gg-footer">
+          <div class="ws-gg-footer-left">
+            <span>
+              {{ t("workspace.gitGraph.commitCount", { count: gitGraph.commits.value.length }) }}
+            </span>
+            <template v-if="gitGraph.isDetached.value">
+              <span class="ws-gg-footer-sep">·</span>
+              <span class="ws-gg-detached-tag">{{ t("workspace.gitGraph.detachedHead") }}</span>
+            </template>
+            <template v-if="gitGraph.compareAnchorSha.value && !gitGraph.compareTarget.value">
+              <span class="ws-gg-footer-sep">·</span>
+              <span class="ws-gg-compare-hint">{{ t("workspace.gitGraph.compareHint") }}</span>
+            </template>
+          </div>
+          <div class="ws-gg-footer-right">
+            <button
+              v-if="gitGraph.hasMore.value"
+              type="button"
+              class="ws-gg-load-more-btn"
+              :disabled="gitGraph.logLoadingMore.value || gitGraph.logLoading.value"
+              data-testid="ws-gg-load-more"
+              @click="gitGraph.loadMore()"
+            >
+              <LoaderCircle
+                v-if="gitGraph.logLoadingMore.value"
+                class="ws-gg-spin"
+                :size="12"
+                aria-hidden="true"
+              />
+              <span>
+                {{
+                  gitGraph.logLoadingMore.value
+                    ? t("workspace.gitGraph.loadingMore")
+                    : t("workspace.gitGraph.loadMore")
+                }}
+              </span>
+            </button>
+          </div>
+        </footer>
+      </div>
+
+      <template v-if="hasActiveDetailPane">
+        <div
+          class="ws-gg-detail-resizer"
+          :class="`is-${effectiveDetailLayout}`"
+          role="separator"
+          :aria-orientation="effectiveDetailLayout === 'right' ? 'vertical' : 'horizontal'"
+          :aria-label="t('workspace.gitGraph.detailResizerAria')"
+          data-testid="ws-gg-detail-resizer"
+          @mousedown.prevent="onDetailResizerMouseDown"
+        />
+
+        <div class="ws-gg-detail-pane" :style="detailPaneStyle">
+          <WorkspaceGitCommitDetail
+            v-if="gitGraph.selectedCommitSha.value"
+            :detail="gitGraph.commitDetail.value"
+            :loading="gitGraph.commitDetailLoading.value"
+            :error="gitGraph.commitDetailError.value"
+            :selected-sha="gitGraph.selectedCommitSha.value"
+            :selected-commit-summary="gitGraph.selectedCommit.value"
+            :selected-parent-index="gitGraph.selectedParentIndex.value"
+            :parent-out-of-view-hint="parentOutOfViewHint"
+            :layout="effectiveDetailLayout"
+            @close="onCloseDetail"
+            @retry="onRetryDetail"
+            @toggle-layout="toggleDetailLayout"
+            @select-parent="onSelectParent"
+            @select-parent-index="gitGraph.selectCommitParentIndex"
+            @open-commit-diff="onOpenCommitDiff"
+            @open-commit-file="onOpenCommitFile"
+            @open-working-file="onOpenWorkingFile"
+            @view-file-history="onViewFileHistory"
+          />
+
+          <aside
+            v-else-if="gitGraph.compareTarget.value"
+            class="ws-gg-side-panel"
+            data-testid="ws-gg-compare-panel"
+          >
+            <header class="ws-gg-side-panel-header">
+              <div class="ws-gg-side-panel-title-wrap">
+                <ArrowLeftRight :size="13" aria-hidden="true" />
+                <span class="ws-gg-side-panel-title ws-gg-mono">
+                  {{ compareHeaderTitle }}
+                </span>
+              </div>
+              <div class="ws-gg-side-panel-actions">
+                <button
+                  v-if="!gitGraph.compareTarget.value.headIsWorking"
+                  type="button"
+                  class="ws-gg-panel-btn"
+                  :disabled="gitGraph.compareLoading.value"
+                  :title="t('workspace.gitGraph.compareSwapDirection')"
+                  :aria-label="t('workspace.gitGraph.compareSwapDirection')"
+                  data-testid="ws-gg-compare-swap"
+                  @click="gitGraph.swapCompareDirection()"
+                >
+                  <ArrowLeftRight :size="12" aria-hidden="true" />
+                  <span>{{ t("workspace.gitGraph.compareSwapDirection") }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="ws-gg-panel-icon-btn"
+                  :title="
+                    effectiveDetailLayout === 'right'
+                      ? t('workspace.gitGraph.detailLayoutSwitchBottom')
+                      : t('workspace.gitGraph.detailLayoutSwitchRight')
+                  "
+                  :aria-label="
+                    effectiveDetailLayout === 'right'
+                      ? t('workspace.gitGraph.detailLayoutSwitchBottom')
+                      : t('workspace.gitGraph.detailLayoutSwitchRight')
+                  "
+                  data-testid="ws-gg-detail-layout-toggle"
+                  @click="toggleDetailLayout"
+                >
+                  <Rows2 v-if="effectiveDetailLayout === 'right'" :size="13" aria-hidden="true" />
+                  <Columns2 v-else :size="13" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="ws-gg-panel-icon-btn"
+                  :title="t('workspace.gitGraph.compareClose')"
+                  :aria-label="t('workspace.gitGraph.compareClose')"
+                  data-testid="ws-gg-compare-close"
+                  @click="gitGraph.clearCompare()"
+                >
+                  <X :size="14" aria-hidden="true" />
+                </button>
+              </div>
+            </header>
+
+            <div
+              v-if="gitGraph.compareLoading.value && !gitGraph.compareDetail.value"
+              class="ws-gg-panel-state"
+              data-testid="ws-gg-compare-loading"
+            >
+              <LoaderCircle class="ws-gg-spin" :size="16" aria-hidden="true" />
+              <span>{{ t("workspace.gitGraph.compareLoading") }}</span>
+            </div>
+
+            <div
+              v-else-if="gitGraph.compareError.value && !gitGraph.compareDetail.value"
+              class="ws-gg-panel-state is-error"
+              data-testid="ws-gg-compare-error"
+            >
+              <AlertCircle :size="16" aria-hidden="true" />
+              <span>{{ t("workspace.gitGraph.compareLoadError") }}</span>
+              <button type="button" class="ws-gg-action-btn" @click="onRetryCompare">
+                {{ t("workspace.sidebar.retry") }}
+              </button>
+            </div>
+
+            <template v-else-if="gitGraph.compareDetail.value">
+              <div class="ws-gg-compare-summary">
+                <div class="ws-gg-compare-endpoint">
+                  <span class="ws-gg-compare-pill is-base">
+                    {{ t("workspace.gitGraph.compareBaseBadge") }}
+                  </span>
+                  <span class="ws-gg-mono">{{
+                    gitGraph.compareDetail.value.baseCommit.shortSha
+                  }}</span>
+                  <span class="ws-gg-compare-subject">
+                    {{
+                      gitGraph.compareDetail.value.baseCommit.subject ||
+                      t("workspace.gitGraph.noSubject")
+                    }}
+                  </span>
+                </div>
+                <div class="ws-gg-compare-endpoint">
+                  <span class="ws-gg-compare-pill is-head">
+                    {{ t("workspace.gitGraph.compareHeadBadge") }}
+                  </span>
+                  <template v-if="gitGraph.compareDetail.value.headIsWorking">
+                    <span class="ws-gg-compare-subject">
+                      {{ t("workspace.gitGraph.compareDiffWorkingLabel") }}
+                    </span>
+                  </template>
+                  <template v-else-if="gitGraph.compareDetail.value.headCommit">
+                    <span class="ws-gg-mono">
+                      {{ gitGraph.compareDetail.value.headCommit.shortSha }}
+                    </span>
+                    <span class="ws-gg-compare-subject">
+                      {{
+                        gitGraph.compareDetail.value.headCommit.subject ||
+                        t("workspace.gitGraph.noSubject")
+                      }}
+                    </span>
+                  </template>
+                </div>
+              </div>
+
+              <WorkspaceGitChangedFiles
+                :files="gitGraph.compareDetail.value.files"
+                :total-files="gitGraph.compareDetail.value.totalFiles"
+                :truncated="gitGraph.compareDetail.value.truncated"
+                :stats="gitGraph.compareDetail.value.stats"
+                :empty-text="t('workspace.gitGraph.compareNoChanges')"
+                mode="compare"
+                :can-view-snapshot="false"
+                @select-file="onOpenCompareDiff"
+                @view-working-file="onOpenWorkingFile"
+                @view-file-history="onViewFileHistory"
+              />
+            </template>
+          </aside>
+
+          <aside
+            v-else-if="gitGraph.uncommittedSelected.value"
+            class="ws-gg-side-panel"
+            data-testid="ws-gg-uncommitted-panel"
+          >
+            <header class="ws-gg-side-panel-header">
+              <div class="ws-gg-side-panel-title-wrap">
+                <FileDiff :size="13" aria-hidden="true" />
+                <span class="ws-gg-side-panel-title">
+                  {{
+                    t("workspace.gitGraph.uncommittedChanges", {
+                      count: filteredUncommittedFiles.length,
+                    })
+                  }}
+                </span>
+              </div>
+              <div class="ws-gg-side-panel-actions">
+                <button
+                  type="button"
+                  class="ws-gg-panel-icon-btn"
+                  :title="
+                    effectiveDetailLayout === 'right'
+                      ? t('workspace.gitGraph.detailLayoutSwitchBottom')
+                      : t('workspace.gitGraph.detailLayoutSwitchRight')
+                  "
+                  :aria-label="
+                    effectiveDetailLayout === 'right'
+                      ? t('workspace.gitGraph.detailLayoutSwitchBottom')
+                      : t('workspace.gitGraph.detailLayoutSwitchRight')
+                  "
+                  data-testid="ws-gg-detail-layout-toggle"
+                  @click="toggleDetailLayout"
+                >
+                  <Rows2 v-if="effectiveDetailLayout === 'right'" :size="13" aria-hidden="true" />
+                  <Columns2 v-else :size="13" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  class="ws-gg-panel-icon-btn"
+                  :title="t('workspace.gitGraph.detailClose')"
+                  :aria-label="t('workspace.gitGraph.detailClose')"
+                  data-testid="ws-gg-uncommitted-close"
+                  @click="gitGraph.selectUncommitted(false)"
+                >
+                  <X :size="14" aria-hidden="true" />
+                </button>
+              </div>
+            </header>
+
+            <p class="ws-gg-uncommitted-hint">
+              {{ t("workspace.gitGraph.uncommittedDetailHint") }}
+            </p>
+
+            <WorkspaceGitChangedFiles
+              :files="filteredUncommittedFiles"
+              :total-files="filteredUncommittedFiles.length"
+              :truncated="Boolean(currentRootChanges?.truncated)"
+              mode="uncommitted"
+              :can-view-snapshot="false"
+              @select-file="onOpenUncommittedFileDiff"
+              @view-working-file="onOpenWorkingFile"
+              @view-file-history="onViewFileHistory"
+            />
+          </aside>
+        </div>
+      </template>
+    </div>
 
     <div
       v-if="syncFeedback"
@@ -660,11 +1153,14 @@
   import {
     AlertCircle,
     ArrowDown,
+    ArrowLeftRight,
     ArrowRight,
     ArrowUp,
     Check,
+    Columns2,
     Copy,
     Download,
+    FileDiff,
     FileText,
     FileWarning,
     GitBranch,
@@ -672,9 +1168,13 @@
     GitCommitHorizontal,
     GitMerge,
     Globe,
+    History,
     LoaderCircle,
+    LocateFixed,
     RefreshCw,
+    Rows2,
     Search,
+    SlidersHorizontal,
     Tag,
     Trash2,
     X,
@@ -688,7 +1188,7 @@
     ContextMenuSeparator,
     ContextMenuTrigger,
   } from "reka-ui";
-  import { computed, getCurrentScope, nextTick, onScopeDispose, ref, watch } from "vue";
+  import { computed, getCurrentScope, nextTick, onMounted, onScopeDispose, ref, watch } from "vue";
 
   import { ApiClientError } from "@/services/api";
   import { shouldAllowNativeContextMenu } from "@/services/desktopContextMenuGuard";
@@ -702,17 +1202,22 @@
   } from "@/services/workspaceFilesApi";
   import type {
     WorkspaceBusyAgent,
+    WorkspaceChangedFile,
     WorkspaceGitCommit,
     WorkspaceGitCommitFile,
     WorkspaceGitCommitRef,
     WorkspaceGitInProgressOp,
+    WorkspaceGitLogOrder,
     WorkspaceGitWriteResult,
     WorkspaceRoot,
   } from "@/services/workspaceFilesApi";
   import { copyText } from "@/utils/clipboard";
   import { formatCompactDateTime, formatDateTime } from "@/utils/time";
+  import type { GitChangedFileLike } from "./gitFileTree";
   import {
     GIT_GRAPH_DEFAULT_GEOMETRY,
+    GIT_GRAPH_UNCOMMITTED_SHA,
+    buildUncommittedGraphRowLayout,
     gitGraphRowSvgWidth,
     type GitGraphRowLayout,
   } from "./gitGraphLayout";
@@ -724,10 +1229,67 @@
   } from "./useWorkspaceMultiRoot";
   import WorkspaceGitActionConfirmDialog from "./WorkspaceGitActionConfirmDialog.vue";
   import WorkspaceGitBranchDialog from "./WorkspaceGitBranchDialog.vue";
+  import WorkspaceGitBranchFilter from "./WorkspaceGitBranchFilter.vue";
+  import WorkspaceGitChangedFiles from "./WorkspaceGitChangedFiles.vue";
   import WorkspaceGitCommitDetail from "./WorkspaceGitCommitDetail.vue";
   import WorkspaceGitConflictBanner from "./WorkspaceGitConflictBanner.vue";
   import WorkspaceGitGraphSvgCell from "./WorkspaceGitGraphSvgCell.vue";
   import { useWorkspaceText } from "./workspaceI18n";
+  import { normalizeRelativePath } from "./workspacePaths";
+
+  const DETAIL_LAYOUT_STORAGE_KEY = "conflua.gitGraph.detailLayout";
+  const DETAIL_HEIGHT_STORAGE_KEY = "conflua.gitGraph.detailHeight";
+  const DETAIL_WIDTH_STORAGE_KEY = "conflua.gitGraph.detailWidth";
+  const MIN_DETAIL_HEIGHT = 160;
+  const MAX_DETAIL_HEIGHT = 560;
+  const DEFAULT_DETAIL_HEIGHT = 260;
+  const MIN_DETAIL_WIDTH = 280;
+  const MAX_DETAIL_WIDTH = 760;
+  const DEFAULT_DETAIL_WIDTH = 420;
+  const NARROW_LAYOUT_BREAKPOINT = 860;
+  const AUTO_LOAD_SCROLL_THRESHOLD = 120;
+
+  function readStorageString(key: string): string | null {
+    if (typeof window === "undefined") {
+      return null;
+    }
+    try {
+      return window.localStorage?.getItem(key) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeStorageString(key: string, value: string): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+    try {
+      window.localStorage?.setItem(key, value);
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+  }
+
+  function clampNumber(value: number, min: number, max: number): number {
+    return Math.max(min, Math.min(max, Math.round(value)));
+  }
+
+  function readStoredLayout(): "bottom" | "right" {
+    return readStorageString(DETAIL_LAYOUT_STORAGE_KEY) === "right" ? "right" : "bottom";
+  }
+
+  function readStoredDimension(key: string, fallback: number, min: number, max: number): number {
+    const raw = readStorageString(key);
+    if (!raw) {
+      return fallback;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      return fallback;
+    }
+    return clampNumber(parsed, min, max);
+  }
 
   const props = withDefaults(
     defineProps<{
@@ -753,15 +1315,39 @@
     activeChannelId: () => props.workspace.activeChannelId.value,
   });
 
+  const rootSectionRef = ref<HTMLElement | null>(null);
   const copiedSha = ref<string | null>(null);
   const tableScrollRef = ref<HTMLElement | null>(null);
   const parentOutOfViewHint = ref(false);
   const syncFeedback = ref<string | null>(null);
   const mutatingOp = ref<string | null>(null);
   const lastConflictFiles = ref<string[]>([]);
+  const filtersExpanded = ref(false);
+  const pathDraft = ref("");
+  const detailLayout = ref<"bottom" | "right">(readStoredLayout());
+  const detailHeight = ref(
+    readStoredDimension(
+      DETAIL_HEIGHT_STORAGE_KEY,
+      DEFAULT_DETAIL_HEIGHT,
+      MIN_DETAIL_HEIGHT,
+      MAX_DETAIL_HEIGHT,
+    ),
+  );
+  const detailWidth = ref(
+    readStoredDimension(
+      DETAIL_WIDTH_STORAGE_KEY,
+      DEFAULT_DETAIL_WIDTH,
+      MIN_DETAIL_WIDTH,
+      MAX_DETAIL_WIDTH,
+    ),
+  );
+  const containerWidth = ref(1200);
+
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
   let syncFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let mutationAbortController: AbortController | null = null;
+  let resizeObserver: ResizeObserver | null = null;
+  let activeDragCleanup: (() => void) | null = null;
 
   type SyncActionKind = "fetch" | "pull" | "push";
   type MutationActionKind =
@@ -829,6 +1415,146 @@
     () =>
       !gitGraph.selectedRootId.value || !gitGraph.isSelectedRootGitRepo.value || isActionBusy.value,
   );
+
+  const hasAdvancedFilterValues = computed(() =>
+    Boolean(gitGraph.authorQuery.value.trim() || gitGraph.activePathFilter.value),
+  );
+
+  const showAdvancedFilters = computed(
+    () => filtersExpanded.value || hasAdvancedFilterValues.value,
+  );
+
+  const isFilteringActive = computed(() =>
+    Boolean(
+      gitGraph.activeSearchQuery.value ||
+      gitGraph.activeAuthorQuery.value ||
+      gitGraph.activePathFilter.value ||
+      gitGraph.selectedBranches.value.length > 0 ||
+      gitGraph.firstParent.value,
+    ),
+  );
+
+  const hasOtherFiltersBesideSearch = computed(() =>
+    Boolean(
+      gitGraph.activeAuthorQuery.value ||
+      gitGraph.activePathFilter.value ||
+      gitGraph.selectedBranches.value.length > 0 ||
+      gitGraph.firstParent.value,
+    ),
+  );
+
+  const currentRootChanges = computed(() => {
+    const rootId = gitGraph.selectedRootId.value;
+    if (!rootId) {
+      return null;
+    }
+    return props.workspace.changesByRootId.value.get(rootId) ?? null;
+  });
+
+  const filteredUncommittedFiles = computed<WorkspaceChangedFile[]>(() => {
+    const group = currentRootChanges.value;
+    if (!group || !gitGraph.isSelectedRootGitRepo.value || group.files.length === 0) {
+      return [];
+    }
+    if (gitGraph.activeSearchQuery.value || gitGraph.activeAuthorQuery.value) {
+      return [];
+    }
+    const pathFilter = gitGraph.activePathFilter.value;
+    if (!pathFilter) {
+      return group.files;
+    }
+    const prefix = `${pathFilter}/`;
+    return group.files.filter((file) => {
+      const normalized = normalizeRelativePath(file.path);
+      if (normalized === pathFilter || normalized.startsWith(prefix)) {
+        return true;
+      }
+      if (file.oldPath) {
+        const normalizedOld = normalizeRelativePath(file.oldPath);
+        return normalizedOld === pathFilter || normalizedOld.startsWith(prefix);
+      }
+      return false;
+    });
+  });
+
+  const showUncommittedRow = computed(
+    () => gitGraph.isSelectedRootGitRepo.value && filteredUncommittedFiles.value.length > 0,
+  );
+
+  const uncommittedCounts = computed(() => {
+    let staged = 0;
+    let unstaged = 0;
+    let conflicted = 0;
+    for (const file of filteredUncommittedFiles.value) {
+      if (file.conflicted === true) {
+        conflicted += 1;
+        continue;
+      }
+      if (file.staged === true) {
+        staged += 1;
+      }
+      if (file.unstaged === true || !file.staged) {
+        unstaged += 1;
+      }
+    }
+    return { staged, unstaged, conflicted };
+  });
+
+  const headCommitLayout = computed(() => {
+    const commits = gitGraph.commits.value;
+    const headIndex = commits.findIndex(
+      (commit) =>
+        commit.isHead || (gitGraph.headSha.value && commit.sha === gitGraph.headSha.value),
+    );
+    if (headIndex >= 0) {
+      return gitGraph.layoutRows.value[headIndex] ?? null;
+    }
+    return null;
+  });
+
+  const uncommittedRowLayout = computed(() =>
+    buildUncommittedGraphRowLayout(
+      headCommitLayout.value?.lane ?? 0,
+      headCommitLayout.value?.colorIndex ?? 0,
+      Math.max(gitGraph.maxLanes.value, 1),
+      {
+        headSha: gitGraph.headSha.value,
+        hasHead: Boolean(gitGraph.headSha.value || gitGraph.commits.value.length > 0),
+      },
+    ),
+  );
+
+  const effectiveDetailLayout = computed<"bottom" | "right">(() =>
+    containerWidth.value < NARROW_LAYOUT_BREAKPOINT ? "bottom" : detailLayout.value,
+  );
+
+  const hasActiveDetailPane = computed(() =>
+    Boolean(
+      gitGraph.selectedCommitSha.value ||
+      gitGraph.compareTarget.value ||
+      gitGraph.uncommittedSelected.value,
+    ),
+  );
+
+  const detailPaneStyle = computed(() => {
+    if (effectiveDetailLayout.value === "right") {
+      return { width: `${detailWidth.value}px`, flexBasis: `${detailWidth.value}px` };
+    }
+    return { height: `${detailHeight.value}px`, flexBasis: `${detailHeight.value}px` };
+  });
+
+  const compareHeaderTitle = computed(() => {
+    const target = gitGraph.compareTarget.value;
+    if (!target) {
+      return "";
+    }
+    const baseShort =
+      gitGraph.compareDetail.value?.baseCommit.shortSha || target.baseSha.slice(0, 8);
+    const headLabel = target.headIsWorking
+      ? t("workspace.gitGraph.compareDiffWorkingLabel")
+      : gitGraph.compareDetail.value?.headCommit?.shortSha || target.headSha?.slice(0, 8) || "";
+    return t("workspace.gitGraph.compareHeaderTitle", { base: baseShort, head: headLabel });
+  });
 
   const contextLocalBranches = computed<WorkspaceGitCommitRef[]>(() => {
     const target = contextTarget.value;
@@ -932,6 +1658,27 @@
     return gitGraph.layoutBySha.value.get(sha);
   }
 
+  function commitRowClass(sha: string): Record<string, boolean> {
+    const compare = gitGraph.compareTarget.value;
+    return {
+      "is-selected": sha === gitGraph.selectedCommitSha.value,
+      "is-compare-base": compare?.baseSha === sha,
+      "is-compare-head": Boolean(compare && !compare.headIsWorking && compare.headSha === sha),
+      "is-compare-anchor": !compare && gitGraph.compareAnchorSha.value === sha,
+    };
+  }
+
+  function isRowSelectedOrCompared(sha: string): boolean {
+    const compare = gitGraph.compareTarget.value;
+    if (sha === gitGraph.selectedCommitSha.value) {
+      return true;
+    }
+    if (compare) {
+      return compare.baseSha === sha || (!compare.headIsWorking && compare.headSha === sha);
+    }
+    return gitGraph.compareAnchorSha.value === sha;
+  }
+
   function formatRootOptionLabel(root: WorkspaceRoot): string {
     const base =
       root.kind === "main"
@@ -977,9 +1724,12 @@
     }
   }
 
-  function onBranchChange(event: Event): void {
-    const value = (event.target as HTMLSelectElement | null)?.value ?? "";
-    void gitGraph.setBranch(value || null);
+  function onOrderChange(event: Event): void {
+    const value = (event.target as HTMLSelectElement | null)?.value as
+      WorkspaceGitLogOrder | undefined;
+    if (value === "topo" || value === "date" || value === "author-date") {
+      void gitGraph.setCommitOrder(value);
+    }
   }
 
   function onSearchInput(event: Event): void {
@@ -987,9 +1737,68 @@
     gitGraph.setSearchQuery(value);
   }
 
+  function onAuthorInput(event: Event): void {
+    const value = (event.target as HTMLInputElement | null)?.value ?? "";
+    gitGraph.setAuthorQuery(value);
+  }
+
+  async function onApplyPathDraft(): Promise<void> {
+    await gitGraph.setPathFilter(pathDraft.value);
+    pathDraft.value = gitGraph.activePathFilter.value;
+  }
+
+  async function onClearPathFilter(): Promise<void> {
+    pathDraft.value = "";
+    await gitGraph.clearPathFilter();
+  }
+
+  async function onClearAllFilters(): Promise<void> {
+    pathDraft.value = "";
+    await gitGraph.clearAllFilters();
+  }
+
   function onSelectCommitRow(sha: string): void {
     parentOutOfViewHint.value = false;
     void gitGraph.selectCommit(sha);
+  }
+
+  function onCommitRowClick(event: MouseEvent, sha: string): void {
+    if (event.ctrlKey || event.metaKey) {
+      parentOutOfViewHint.value = false;
+      void gitGraph.toggleCompareCommit(sha);
+      return;
+    }
+    onSelectCommitRow(sha);
+  }
+
+  function onUncommittedRowClick(event: MouseEvent): void {
+    if (event.ctrlKey || event.metaKey) {
+      const baseSha =
+        gitGraph.compareAnchorSha.value ??
+        gitGraph.compareTarget.value?.baseSha ??
+        gitGraph.selectedCommitSha.value;
+      if (baseSha) {
+        void gitGraph.compareWithWorking(baseSha);
+        return;
+      }
+    }
+    gitGraph.selectUncommitted(true);
+  }
+
+  function onContextSelectForCompare(commit: WorkspaceGitCommit): void {
+    if (gitGraph.compareAnchorSha.value === commit.sha) {
+      gitGraph.setCompareAnchor(null);
+      return;
+    }
+    gitGraph.setCompareAnchor(commit.sha);
+  }
+
+  function onContextCompareWithAnchor(commit: WorkspaceGitCommit): void {
+    const anchor = gitGraph.compareAnchorSha.value;
+    if (!anchor || anchor === commit.sha) {
+      return;
+    }
+    void gitGraph.startCompare(anchor, commit.sha);
   }
 
   function onCloseDetail(): void {
@@ -1000,7 +1809,17 @@
   function onRetryDetail(): void {
     const sha = gitGraph.selectedCommitSha.value;
     if (sha) {
-      void gitGraph.loadCommitDetail(sha, true);
+      void gitGraph.loadCommitDetail(sha, true, gitGraph.selectedParentIndex.value);
+    }
+  }
+
+  function onRetryCompare(): void {
+    const target = gitGraph.compareTarget.value;
+    if (target) {
+      void gitGraph.startCompare(target.baseSha, target.headSha, {
+        headIsWorking: target.headIsWorking,
+        force: true,
+      });
     }
   }
 
@@ -1016,6 +1835,164 @@
         return;
       }
     }
+  }
+
+  async function onJumpToHead(): Promise<void> {
+    if (!gitGraph.isSelectedRootGitRepo.value) {
+      return;
+    }
+    const findLoadedHead = () =>
+      gitGraph.commits.value.find(
+        (commit) =>
+          commit.isHead || (gitGraph.headSha.value && commit.sha === gitGraph.headSha.value),
+      );
+    let headMatch = findLoadedHead();
+    if (!headMatch && isFilteringActive.value) {
+      await onClearAllFilters();
+      headMatch = findLoadedHead();
+      if (headMatch) {
+        showSyncFeedback(t("workspace.gitGraph.jumpToHeadResetAndJump"));
+      }
+    }
+    if (!headMatch) {
+      showSyncFeedback(t("workspace.gitGraph.jumpToHeadNotFound"));
+      return;
+    }
+    await gitGraph.selectCommit(headMatch.sha);
+    await nextTick();
+    scrollCommitRowIntoView(headMatch.sha);
+  }
+
+  function onTableScroll(): void {
+    const el = tableScrollRef.value;
+    if (
+      !el ||
+      !gitGraph.hasMore.value ||
+      gitGraph.logLoadingMore.value ||
+      gitGraph.logLoading.value
+    ) {
+      return;
+    }
+    const remaining = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (remaining < AUTO_LOAD_SCROLL_THRESHOLD) {
+      void gitGraph.loadMore();
+    }
+  }
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!target || typeof target !== "object" || !("tagName" in target)) {
+      return false;
+    }
+    const tag = String((target as { tagName: string }).tagName).toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  }
+
+  function onGraphKeydown(event: KeyboardEvent): void {
+    if (event.key === "Escape") {
+      if (gitGraph.isComparing.value || gitGraph.compareAnchorSha.value) {
+        event.preventDefault();
+        gitGraph.clearCompare();
+        return;
+      }
+      if (gitGraph.uncommittedSelected.value) {
+        event.preventDefault();
+        gitGraph.selectUncommitted(false);
+        return;
+      }
+      if (gitGraph.selectedCommitSha.value) {
+        event.preventDefault();
+        onCloseDetail();
+      }
+      return;
+    }
+
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
+      return;
+    }
+    if (isEditableTarget(event.target)) {
+      return;
+    }
+    const orderedKeys: string[] = [
+      ...(showUncommittedRow.value ? [GIT_GRAPH_UNCOMMITTED_SHA] : []),
+      ...gitGraph.commits.value.map((commit) => commit.sha),
+    ];
+    if (orderedKeys.length === 0) {
+      return;
+    }
+    event.preventDefault();
+    const currentKey = gitGraph.uncommittedSelected.value
+      ? GIT_GRAPH_UNCOMMITTED_SHA
+      : gitGraph.selectedCommitSha.value;
+    const currentIndex = currentKey ? orderedKeys.indexOf(currentKey) : -1;
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    const nextIndex =
+      currentIndex < 0
+        ? delta > 0
+          ? 0
+          : orderedKeys.length - 1
+        : Math.max(0, Math.min(orderedKeys.length - 1, currentIndex + delta));
+    const nextKey = orderedKeys[nextIndex];
+    if (!nextKey || nextKey === currentKey) {
+      return;
+    }
+    if (nextKey === GIT_GRAPH_UNCOMMITTED_SHA) {
+      gitGraph.selectUncommitted(true);
+    } else {
+      onSelectCommitRow(nextKey);
+    }
+    void nextTick(() => {
+      scrollCommitRowIntoView(nextKey);
+    });
+  }
+
+  function toggleDetailLayout(): void {
+    const next = detailLayout.value === "right" ? "bottom" : "right";
+    detailLayout.value = next;
+    writeStorageString(DETAIL_LAYOUT_STORAGE_KEY, next);
+  }
+
+  function cleanupActiveDrag(): void {
+    if (activeDragCleanup) {
+      activeDragCleanup();
+      activeDragCleanup = null;
+    }
+  }
+
+  function onDetailResizerMouseDown(event: MouseEvent): void {
+    if (typeof window === "undefined") {
+      return;
+    }
+    cleanupActiveDrag();
+    const layout = effectiveDetailLayout.value;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startSize = layout === "right" ? detailWidth.value : detailHeight.value;
+
+    const onMove = (moveEvent: MouseEvent) => {
+      if (layout === "right") {
+        const delta = startX - moveEvent.clientX;
+        detailWidth.value = clampNumber(startSize + delta, MIN_DETAIL_WIDTH, MAX_DETAIL_WIDTH);
+      } else {
+        const delta = startY - moveEvent.clientY;
+        detailHeight.value = clampNumber(startSize + delta, MIN_DETAIL_HEIGHT, MAX_DETAIL_HEIGHT);
+      }
+    };
+
+    const onUp = () => {
+      if (layout === "right") {
+        writeStorageString(DETAIL_WIDTH_STORAGE_KEY, String(detailWidth.value));
+      } else {
+        writeStorageString(DETAIL_HEIGHT_STORAGE_KEY, String(detailHeight.value));
+      }
+      cleanupActiveDrag();
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    activeDragCleanup = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
   }
 
   async function onSelectParent(parentSha: string): Promise<void> {
@@ -1041,7 +2018,57 @@
     props.workspace.openCommitDiff(rootId, sha, file.path, {
       oldPath: file.oldPath,
       shortSha: detail?.shortSha ?? sha.slice(0, 8),
+      parentIndex: gitGraph.selectedParentIndex.value,
     });
+  }
+
+  function onOpenCommitFile(file: WorkspaceGitCommitFile): void {
+    const rootId = gitGraph.selectedRootId.value;
+    const detail = gitGraph.commitDetail.value;
+    const sha = detail?.sha ?? gitGraph.selectedCommitSha.value;
+    if (!rootId || !sha) {
+      return;
+    }
+    props.workspace.openCommitFile(rootId, sha, file.path, {
+      shortSha: detail?.shortSha ?? sha.slice(0, 8),
+    });
+  }
+
+  function onOpenCompareDiff(file: GitChangedFileLike): void {
+    const rootId = gitGraph.selectedRootId.value;
+    const target = gitGraph.compareTarget.value;
+    const detail = gitGraph.compareDetail.value;
+    if (!rootId || !target) {
+      return;
+    }
+    props.workspace.openCommitCompareDiff(rootId, target.baseSha, target.headSha, file.path, {
+      oldPath: file.oldPath ?? null,
+      baseShortSha: detail?.baseCommit.shortSha ?? target.baseSha.slice(0, 8),
+      headShortSha: detail?.headCommit?.shortSha ?? target.headSha?.slice(0, 8),
+      headIsWorking: target.headIsWorking,
+    });
+  }
+
+  function onOpenUncommittedFileDiff(file: GitChangedFileLike): void {
+    const rootId = gitGraph.selectedRootId.value;
+    if (!rootId) {
+      return;
+    }
+    props.workspace.openDiff(rootId, file.path);
+  }
+
+  function onOpenWorkingFile(file: GitChangedFileLike): void {
+    const rootId = gitGraph.selectedRootId.value;
+    if (!rootId) {
+      return;
+    }
+    props.workspace.openFile(rootId, file.path, { viewKind: "source" });
+  }
+
+  function onViewFileHistory(file: GitChangedFileLike): void {
+    const normalized = normalizeRelativePath(file.path);
+    pathDraft.value = normalized;
+    void gitGraph.setPathFilter(normalized);
   }
 
   function actionDisplayName(action: SyncActionKind): string {
@@ -1705,6 +2732,7 @@
       contextTarget.value = null;
       lastConflictFiles.value = [];
       syncFeedback.value = null;
+      pathDraft.value = gitGraph.activePathFilter.value;
       if (syncFeedbackTimer !== null) {
         clearTimeout(syncFeedbackTimer);
         syncFeedbackTimer = null;
@@ -1717,6 +2745,15 @@
     ([, nextSha], [prevRoot]) => {
       if (!nextSha || prevRoot !== gitGraph.selectedRootId.value) {
         parentOutOfViewHint.value = false;
+      }
+    },
+  );
+
+  watch(
+    () => gitGraph.activePathFilter.value,
+    (next) => {
+      if (pathDraft.value !== next) {
+        pathDraft.value = next;
       }
     },
   );
@@ -1739,6 +2776,58 @@
       }
     },
   );
+
+  watch(
+    () => props.workspace.gitGraphNavigationRequest.value,
+    (req) => {
+      if (!req) {
+        return;
+      }
+      props.workspace.clearGitGraphNavigationRequest(req.seq);
+      pathDraft.value = req.path;
+      void gitGraph.applyFileHistoryFilter(req.rootId, req.path);
+    },
+    { immediate: true },
+  );
+
+  watch(
+    () => [gitGraph.roomId.value, gitGraph.isSelectedRootGitRepo.value] as const,
+    ([roomId, isGit]) => {
+      if (
+        roomId &&
+        isGit &&
+        props.workspace.rootChanges.value.length === 0 &&
+        !props.workspace.changesLoading.value
+      ) {
+        void props.workspace.loadChanges();
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(showUncommittedRow, (visible) => {
+    if (!visible && gitGraph.uncommittedSelected.value) {
+      gitGraph.selectUncommitted(false);
+    }
+  });
+
+  onMounted(() => {
+    const el = rootSectionRef.value;
+    if (el && typeof el.clientWidth === "number" && el.clientWidth > 0) {
+      containerWidth.value = el.clientWidth;
+    } else if (typeof window !== "undefined" && typeof window.innerWidth === "number") {
+      containerWidth.value = window.innerWidth;
+    }
+    if (el && typeof ResizeObserver === "function") {
+      resizeObserver = new ResizeObserver((entries) => {
+        const width = entries[0]?.contentRect.width;
+        if (typeof width === "number" && width > 0) {
+          containerWidth.value = width;
+        }
+      });
+      resizeObserver.observe(el);
+    }
+  });
 
   async function copyCommitSha(sha: string): Promise<void> {
     try {
@@ -1770,6 +2859,9 @@
   if (getCurrentScope()) {
     onScopeDispose(() => {
       abortPendingMutation();
+      cleanupActiveDrag();
+      resizeObserver?.disconnect();
+      resizeObserver = null;
       if (copyResetTimer !== null) {
         clearTimeout(copyResetTimer);
         copyResetTimer = null;
@@ -1793,6 +2885,14 @@
     effectiveConflictedFiles,
     showConflictBanner,
     isActionBusy,
+    showUncommittedRow,
+    filteredUncommittedFiles,
+    detailLayout,
+    effectiveDetailLayout,
+    detailHeight,
+    detailWidth,
+    filtersExpanded,
+    pathDraft,
     onClickFetch,
     onClickPull,
     onClickPush,
@@ -1806,8 +2906,24 @@
     onContextDeleteBranch,
     onContextMerge,
     onContextCherryPick,
+    onContextSelectForCompare,
+    onContextCompareWithAnchor,
     onOpenConflictFile,
     onOpenConflictExternal,
+    onCommitRowClick,
+    onUncommittedRowClick,
+    onJumpToHead,
+    onTableScroll,
+    onGraphKeydown,
+    onApplyPathDraft,
+    onClearPathFilter,
+    onOpenCommitDiff,
+    onOpenCommitFile,
+    onOpenCompareDiff,
+    onOpenUncommittedFileDiff,
+    onOpenWorkingFile,
+    onViewFileHistory,
+    toggleDetailLayout,
     copyCommitSubject,
   });
 </script>
@@ -1858,6 +2974,10 @@
     --ws-git-lane-9: #818cf8;
   }
 
+  .ws-gg-mono {
+    font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  }
+
   .ws-gg-toolbar {
     display: flex;
     align-items: center;
@@ -1875,7 +2995,7 @@
   .ws-gg-actions-group {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
     flex-wrap: wrap;
   }
@@ -1901,7 +3021,7 @@
 
   .ws-gg-select {
     height: 26px;
-    max-width: 210px;
+    max-width: 196px;
     padding: 0 8px;
     border: 1px solid hsl(var(--border));
     border-radius: var(--radius-xs);
@@ -1912,8 +3032,8 @@
     font-weight: 500;
   }
 
-  .ws-gg-select-branch {
-    max-width: 190px;
+  .ws-gg-select-order {
+    max-width: 120px;
   }
 
   .ws-gg-select option,
@@ -1924,6 +3044,7 @@
 
   .ws-gg-select:focus-visible,
   .ws-gg-search-input:focus-visible,
+  .ws-gg-adv-input:focus-visible,
   .ws-gg-toggle:focus-visible,
   .ws-gg-icon-btn:focus-visible,
   .ws-gg-action-btn:focus-visible,
@@ -1977,8 +3098,8 @@
     position: relative;
     display: inline-flex;
     align-items: center;
-    min-width: 180px;
-    max-width: 240px;
+    min-width: 164px;
+    max-width: 224px;
   }
 
   .ws-gg-search-icon {
@@ -2000,7 +3121,8 @@
     line-height: 1.2;
   }
 
-  .ws-gg-search-input::placeholder {
+  .ws-gg-search-input::placeholder,
+  .ws-gg-adv-input::placeholder {
     color: hsl(var(--muted-foreground));
   }
 
@@ -2037,6 +3159,309 @@
   .ws-gg-icon-btn:hover:not(:disabled) {
     background: hsl(var(--muted));
     color: hsl(var(--foreground));
+  }
+
+  .ws-gg-icon-btn.is-active {
+    border-color: hsl(var(--primary) / 0.45);
+    background: hsl(var(--primary) / 0.12);
+    color: hsl(var(--primary));
+  }
+
+  .ws-gg-advanced-filters {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    padding: 6px 12px;
+    border-bottom: 1px solid hsl(var(--border));
+    background: hsl(var(--background) / 0.35);
+  }
+
+  .ws-gg-adv-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 200px;
+  }
+
+  .ws-gg-adv-field-path {
+    flex: 1 1 280px;
+  }
+
+  .ws-gg-adv-input-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    flex: 1 1 0;
+    min-width: 140px;
+  }
+
+  .ws-gg-adv-input {
+    width: 100%;
+    height: 24px;
+    padding: 0 24px 0 8px;
+    border: 1px solid hsl(var(--input));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--card));
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-caption);
+  }
+
+  .ws-gg-adv-apply-btn {
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--card));
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-micro);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .ws-gg-adv-apply-btn:hover {
+    background: hsl(var(--muted));
+  }
+
+  .ws-gg-file-history-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+    padding: 5px 12px;
+    border-bottom: 1px solid hsl(var(--primary) / 0.25);
+    background: hsl(var(--primary) / 0.08);
+    color: hsl(var(--primary));
+    font-size: var(--font-size-caption);
+  }
+
+  .ws-gg-fh-label {
+    flex-shrink: 0;
+    font-weight: 600;
+  }
+
+  .ws-gg-fh-path {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: hsl(var(--foreground));
+    font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+    font-size: var(--font-size-caption);
+  }
+
+  .ws-gg-fh-clear-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid hsl(var(--primary) / 0.35);
+    border-radius: var(--radius-xs);
+    background: hsl(var(--card));
+    color: hsl(var(--primary));
+    font-size: var(--font-size-micro);
+    font-weight: 500;
+  }
+
+  .ws-gg-fh-clear-btn:hover {
+    background: hsl(var(--primary) / 0.14);
+  }
+
+  .ws-gg-body {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .ws-gg-body.is-layout-bottom {
+    flex-direction: column;
+  }
+
+  .ws-gg-body.is-layout-right {
+    flex-direction: row;
+  }
+
+  .ws-gg-main-pane {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .ws-gg-detail-resizer {
+    position: relative;
+    flex-shrink: 0;
+    background: hsl(var(--border));
+    transition: background-color 120ms ease;
+    user-select: none;
+  }
+
+  .ws-gg-detail-resizer.is-bottom {
+    height: 4px;
+    cursor: row-resize;
+  }
+
+  .ws-gg-detail-resizer.is-right {
+    width: 4px;
+    cursor: col-resize;
+  }
+
+  .ws-gg-detail-resizer:hover {
+    background: hsl(var(--primary) / 0.65);
+  }
+
+  .ws-gg-detail-pane {
+    display: flex;
+    flex: 0 0 auto;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .ws-gg-side-panel {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: hsl(var(--background) / 0.55);
+    color: hsl(var(--foreground));
+    overflow: hidden;
+  }
+
+  .ws-gg-side-panel-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+    min-height: 34px;
+    padding: 4px 12px;
+    border-bottom: 1px solid hsl(var(--border));
+    background: hsl(var(--card));
+  }
+
+  .ws-gg-side-panel-title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .ws-gg-side-panel-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-caption);
+    font-weight: 600;
+  }
+
+  .ws-gg-side-panel-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .ws-gg-panel-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 7px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-xs);
+    background: hsl(var(--card));
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-micro);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .ws-gg-panel-btn:hover:not(:disabled) {
+    background: hsl(var(--muted));
+  }
+
+  .ws-gg-panel-btn:disabled {
+    opacity: 0.48;
+  }
+
+  .ws-gg-panel-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: hsl(var(--muted-foreground));
+  }
+
+  .ws-gg-panel-icon-btn:hover {
+    border-color: hsl(var(--border));
+    background: hsl(var(--muted));
+    color: hsl(var(--foreground));
+  }
+
+  .ws-gg-panel-state {
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 16px;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+  }
+
+  .ws-gg-panel-state.is-error {
+    color: hsl(var(--destructive));
+  }
+
+  .ws-gg-compare-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 7px 12px;
+    border-bottom: 1px solid hsl(var(--border) / 0.7);
+    background: hsl(var(--card) / 0.6);
+    font-size: var(--font-size-caption);
+  }
+
+  .ws-gg-compare-endpoint {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .ws-gg-compare-subject {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: hsl(var(--muted-foreground));
+  }
+
+  .ws-gg-uncommitted-hint {
+    margin: 0;
+    padding: 6px 12px;
+    border-bottom: 1px solid hsl(var(--border) / 0.7);
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
   }
 
   .ws-gg-state {
@@ -2185,6 +3610,90 @@
   .ws-gg-row.is-selected {
     background: var(--selection-background);
     --ws-git-node-bg: var(--selection-background);
+  }
+
+  .ws-gg-row.is-compare-base {
+    background: hsl(var(--warning) / 0.11);
+    --ws-git-node-bg: hsl(var(--warning) / 0.11);
+  }
+
+  .ws-gg-row.is-compare-head {
+    background: hsl(var(--primary) / 0.12);
+    --ws-git-node-bg: hsl(var(--primary) / 0.12);
+  }
+
+  .ws-gg-row.is-compare-anchor {
+    background: hsl(var(--primary) / 0.07);
+    box-shadow: inset 2px 0 0 hsl(var(--primary));
+  }
+
+  .ws-gg-uncommitted-title {
+    font-style: italic;
+    font-weight: 600;
+    color: hsl(var(--foreground));
+  }
+
+  .ws-gg-uc-badge {
+    flex-shrink: 0;
+    padding: 0 5px;
+    border-radius: var(--radius-xs);
+    font-size: var(--font-size-micro);
+    line-height: 1.45;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ws-gg-uc-badge.is-staged {
+    background: hsl(var(--success) / 0.14);
+    color: hsl(var(--success));
+  }
+
+  .ws-gg-uc-badge.is-unstaged {
+    background: hsl(var(--warning) / 0.14);
+    color: hsl(var(--warning));
+  }
+
+  .ws-gg-uc-badge.is-conflicted {
+    background: hsl(var(--destructive) / 0.14);
+    color: hsl(var(--destructive));
+  }
+
+  .ws-gg-compare-pill {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: var(--radius-xs);
+    font-size: var(--font-size-micro);
+    line-height: 1;
+    font-weight: 600;
+  }
+
+  .ws-gg-compare-pill.is-base {
+    background: hsl(var(--warning) / 0.2);
+    color: hsl(var(--warning));
+  }
+
+  .ws-gg-compare-pill.is-head {
+    background: hsl(var(--primary) / 0.18);
+    color: hsl(var(--primary));
+  }
+
+  .ws-gg-compare-pill.is-anchor {
+    border: 1px dashed hsl(var(--primary) / 0.6);
+    background: hsl(var(--primary) / 0.08);
+    color: hsl(var(--primary));
+  }
+
+  .ws-gg-compare-hint {
+    color: hsl(var(--primary));
+  }
+
+  .ws-gg-sha-placeholder {
+    padding: 0 5px;
+    color: hsl(var(--muted-foreground));
+    font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
   }
 
   .ws-gg-cell {

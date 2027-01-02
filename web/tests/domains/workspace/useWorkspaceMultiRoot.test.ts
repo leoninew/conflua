@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { effectScope, ref, type EffectScope } from "vue";
 
 vi.mock("@/services/workspaceFilesApi", () => ({
+  WORKSPACE_GIT_COMPARE_WORKING: "WORKING",
   fetchWorkspaceRoots: vi.fn(),
   fetchWorkspaceTree: vi.fn(),
   searchWorkspaceFiles: vi.fn(),
@@ -9,18 +10,28 @@ vi.mock("@/services/workspaceFilesApi", () => ({
   fetchWorkspaceGitChanges: vi.fn(),
   fetchWorkspaceGitDiff: vi.fn(),
   fetchWorkspaceGitCommitDiff: vi.fn(),
+  fetchWorkspaceGitCommitFile: vi.fn(),
+  fetchWorkspaceGitCompareDiff: vi.fn(),
 }));
 
 import {
   fetchWorkspaceFile,
   fetchWorkspaceGitChanges,
   fetchWorkspaceGitCommitDiff,
+  fetchWorkspaceGitCommitFile,
+  fetchWorkspaceGitCompareDiff,
   fetchWorkspaceGitDiff,
   fetchWorkspaceRoots,
   fetchWorkspaceTree,
   searchWorkspaceFiles,
 } from "@/services/workspaceFilesApi";
 import { useWorkspaceMultiRoot } from "@/domains/workspace/useWorkspaceMultiRoot";
+import {
+  GIT_GRAPH_TAB_KEY,
+  makeCommitCompareDiffTabKey,
+  makeCommitDiffTabKey,
+  makeCommitFileTabKey,
+} from "@/domains/workspace/workspacePaths";
 
 const mockedRoots = vi.mocked(fetchWorkspaceRoots);
 const mockedTree = vi.mocked(fetchWorkspaceTree);
@@ -29,6 +40,8 @@ const mockedFile = vi.mocked(fetchWorkspaceFile);
 const mockedChanges = vi.mocked(fetchWorkspaceGitChanges);
 const mockedDiff = vi.mocked(fetchWorkspaceGitDiff);
 const mockedCommitDiff = vi.mocked(fetchWorkspaceGitCommitDiff);
+const mockedCommitFile = vi.mocked(fetchWorkspaceGitCommitFile);
+const mockedCompareDiff = vi.mocked(fetchWorkspaceGitCompareDiff);
 
 describe("useWorkspaceMultiRoot", () => {
   const scopes: EffectScope[] = [];
@@ -136,6 +149,7 @@ describe("useWorkspaceMultiRoot", () => {
     mockedCommitDiff.mockImplementation(async (_roomId, opts) => ({
       rootId: opts.rootId ?? "main",
       sha: opts.sha,
+      parentIndex: opts.parentIndex ?? 0,
       parentSha: "bbbb2222cccc3333dddd4444eeee5555ffff6666",
       path: opts.path,
       oldPath: opts.oldPath ?? null,
@@ -148,6 +162,36 @@ describe("useWorkspaceMultiRoot", () => {
       isBinary: false,
       truncated: false,
       unifiedDiff: "@@ -1 +1 @@\n-export const v = 1;\n+export const v = 2;\n",
+    }));
+    mockedCommitFile.mockImplementation(async (_roomId, opts) => ({
+      rootId: opts.rootId ?? "main",
+      sha: opts.sha,
+      shortSha: opts.sha.slice(0, 8),
+      path: opts.path,
+      content: `// snapshot @ ${opts.sha}\n`,
+      size: 24,
+      isBinary: false,
+      truncated: false,
+      encoding: "utf-8",
+      lineEnding: "lf",
+      languageHint: "typescript",
+    }));
+    mockedCompareDiff.mockImplementation(async (_roomId, opts) => ({
+      rootId: opts.rootId ?? "main",
+      baseSha: opts.base,
+      headSha: opts.head === "WORKING" ? null : opts.head,
+      headIsWorking: opts.head === "WORKING",
+      path: opts.path,
+      oldPath: opts.oldPath ?? null,
+      status: opts.oldPath ? "R" : "M",
+      languageHint: "typescript",
+      originalExists: true,
+      modifiedExists: true,
+      originalContent: "const base = 1;\n",
+      modifiedContent: "const head = 2;\n",
+      isBinary: false,
+      truncated: false,
+      unifiedDiff: "@@ -1 +1 @@\n-const base = 1;\n+const head = 2;\n",
     }));
     mockedSearch.mockResolvedValue({
       query: "README",
@@ -340,6 +384,21 @@ describe("useWorkspaceMultiRoot", () => {
     await vi.waitFor(() => expect(mockedChanges).toHaveBeenCalledTimes(1));
   });
 
+  it("lazily loads git changes on openGitGraph when autoLoadChanges is false", async () => {
+    const roomId = ref("room-1");
+    const store = createStore({
+      roomId,
+      autoLoad: true,
+      autoLoadChanges: false,
+    });
+
+    await vi.waitFor(() => expect(store.roots.value).toHaveLength(2));
+    expect(mockedChanges).not.toHaveBeenCalled();
+
+    store.openGitGraph();
+    await vi.waitFor(() => expect(mockedChanges).toHaveBeenCalledTimes(1));
+  });
+
   it("opens multiple commit-diff tabs for the same file without colliding with working-tree diff", async () => {
     const store = createStore({ roomId: "room-1", autoLoad: false });
     await store.loadRoots(true);
@@ -456,5 +515,165 @@ describe("useWorkspaceMultiRoot", () => {
       "room-1",
       expect.objectContaining({ rootId: "main", path: "src" }),
     );
+  });
+
+  it("differentiates non-zero commit-diff parentIndex and opens commit-file and commit-compare-diff tabs", async () => {
+    expect(makeCommitDiffTabKey("main", "aaaa1111", "src/app.ts")).toBe(
+      makeCommitDiffTabKey("main", "aaaa1111", "src/app.ts", 0),
+    );
+    expect(makeCommitDiffTabKey("main", "aaaa1111", "src/app.ts", 1)).not.toBe(
+      makeCommitDiffTabKey("main", "aaaa1111", "src/app.ts", 0),
+    );
+    expect(makeCommitFileTabKey("main", "aaaa1111", "./src/app.ts")).toBe(
+      makeCommitFileTabKey("main", "aaaa1111", "src/app.ts"),
+    );
+    expect(makeCommitCompareDiffTabKey("main", "aaaa1111", "WORKING", "src/app.ts")).not.toBe(
+      makeCommitCompareDiffTabKey("main", "aaaa1111", "bbbb2222", "src/app.ts"),
+    );
+
+    const store = createStore({ roomId: "room-1", autoLoad: false });
+    await store.loadRoots(true);
+
+    // Merge commit parentIndex=0 vs parentIndex=1 open separate tabs
+    const p0Tab = store.openCommitDiff("main", "merge11112222", "src/app.ts", {
+      shortSha: "merge111",
+      parentIndex: 0,
+    });
+    const p1Tab = store.openCommitDiff("main", "merge11112222", "src/app.ts", {
+      shortSha: "merge111",
+      parentIndex: 1,
+    });
+    await vi.waitFor(() => {
+      expect(p0Tab.commitDiffData).not.toBeNull();
+      expect(p1Tab.commitDiffData).not.toBeNull();
+    });
+    expect(p0Tab.key).not.toBe(p1Tab.key);
+    expect(p0Tab.commitParentIndex).toBe(0);
+    expect(p1Tab.commitParentIndex).toBe(1);
+    expect(mockedCommitDiff.mock.calls[0]?.[1]?.parentIndex).toBeUndefined();
+    expect(mockedCommitDiff.mock.calls[1]?.[1]).toEqual(
+      expect.objectContaining({ sha: "merge11112222", path: "src/app.ts", parentIndex: 1 }),
+    );
+
+    // Commit file snapshot tab
+    const fileTab = store.openCommitFile("main", "aaaa11112222", "./src/app.ts", {
+      shortSha: "aaaa1111",
+    });
+    await vi.waitFor(() => expect(fileTab.commitFileData).not.toBeNull());
+    expect(fileTab.viewKind).toBe("commit-file");
+    expect(fileTab.commitShortSha).toBe("aaaa1111");
+    expect(fileTab.commitFileData?.content).toBe("// snapshot @ aaaa11112222\n");
+    expect(mockedCommitFile).toHaveBeenCalledTimes(1);
+
+    // Re-opening activates without refetching; refreshTab forces reload
+    const sameFileTab = store.openCommitFile("main", "aaaa11112222", "src/app.ts");
+    expect(sameFileTab).toBe(fileTab);
+    expect(mockedCommitFile).toHaveBeenCalledTimes(1);
+    await store.refreshTab(fileTab.key);
+    expect(mockedCommitFile).toHaveBeenCalledTimes(2);
+
+    // Commit-to-commit and commit-to-WORKING compare diff tabs
+    const compareTab = store.openCommitCompareDiff(
+      "main",
+      "base11112222",
+      "head33334444",
+      "src/app.ts",
+      {
+        baseShortSha: "base1111",
+        headShortSha: "head3333",
+        oldPath: "src/old.ts",
+      },
+    );
+    const workingCompareTab = store.openCommitCompareDiff(
+      "main",
+      "base11112222",
+      null,
+      "src/app.ts",
+      { headIsWorking: true },
+    );
+    await vi.waitFor(() => {
+      expect(compareTab.compareDiffData).not.toBeNull();
+      expect(workingCompareTab.compareDiffData).not.toBeNull();
+    });
+
+    expect(compareTab.viewKind).toBe("commit-compare-diff");
+    expect(compareTab.compareHeadIsWorking).toBe(false);
+    expect(compareTab.compareHeadSha).toBe("head33334444");
+    expect(compareTab.compareBaseShortSha).toBe("base1111");
+    expect(compareTab.compareHeadShortSha).toBe("head3333");
+    expect(workingCompareTab.key).not.toBe(compareTab.key);
+    expect(workingCompareTab.compareHeadIsWorking).toBe(true);
+    expect(workingCompareTab.compareHeadSha).toBeNull();
+    expect(workingCompareTab.compareHeadShortSha).toBe("WORKING");
+    expect(mockedCompareDiff).toHaveBeenCalledWith(
+      "room-1",
+      expect.objectContaining({
+        rootId: "main",
+        base: "base11112222",
+        head: "head33334444",
+        path: "src/app.ts",
+        oldPath: "src/old.ts",
+      }),
+    );
+    expect(mockedCompareDiff).toHaveBeenCalledWith(
+      "room-1",
+      expect.objectContaining({
+        rootId: "main",
+        base: "base11112222",
+        head: "WORKING",
+        path: "src/app.ts",
+      }),
+    );
+
+    // Re-opening compare tab hits cache without refetching
+    mockedCompareDiff.mockClear();
+    expect(store.openCommitCompareDiff("main", "base11112222", "head33334444", "src/app.ts")).toBe(
+      compareTab,
+    );
+    expect(mockedCompareDiff).not.toHaveBeenCalled();
+
+    // Closing an in-flight commit-file tab aborts its request
+    let fileAbortSignal: AbortSignal | undefined;
+    mockedCommitFile.mockImplementationOnce((_roomId, opts) => {
+      fileAbortSignal = opts.signal;
+      return new Promise(() => {});
+    });
+    const pendingSnapshot = store.openCommitFile("main", "cccc5555", "src/pending.ts");
+    store.closeTab(pendingSnapshot.key);
+    expect(fileAbortSignal?.aborted).toBe(true);
+  });
+
+  it("opens Git Graph for a file path with monotonic navigation requests and resets on room change", async () => {
+    const roomId = ref("room-1");
+    const store = createStore({ roomId, autoLoad: false });
+    await store.loadRoots(true);
+
+    const graphTab = store.openGitGraphForPath("channel:ch-wb", "./src/app.ts/");
+    expect(graphTab.key).toBe(GIT_GRAPH_TAB_KEY);
+    expect(store.activeTabKey.value).toBe(GIT_GRAPH_TAB_KEY);
+    expect(store.gitGraphNavigationRequest.value).toEqual({
+      seq: 1,
+      rootId: "channel:ch-wb",
+      path: "src/app.ts",
+    });
+
+    // Clearing with stale seq does not wipe a newer navigation request
+    store.openGitGraphForPath("main", "README.md");
+    expect(store.gitGraphNavigationRequest.value).toEqual({
+      seq: 2,
+      rootId: "main",
+      path: "README.md",
+    });
+    store.clearGitGraphNavigationRequest(1);
+    expect(store.gitGraphNavigationRequest.value?.seq).toBe(2);
+    store.clearGitGraphNavigationRequest(2);
+    expect(store.gitGraphNavigationRequest.value).toBeNull();
+
+    // Room switch resets pending navigation request
+    store.openGitGraphForPath("main", "docs/plan.md");
+    expect(store.gitGraphNavigationRequest.value).not.toBeNull();
+    roomId.value = "room-2";
+    await Promise.resolve();
+    expect(store.gitGraphNavigationRequest.value).toBeNull();
   });
 });

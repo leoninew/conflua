@@ -1,9 +1,10 @@
 use crate::dto::{
     WorkspaceFileResponse, WorkspaceGitChangesResponse, WorkspaceGitCommitDetailResponse,
-    WorkspaceGitCommitDiffResponse, WorkspaceGitDiffResponse, WorkspaceGitLogResponse,
-    WorkspaceGitPullMode, WorkspaceGitRefsResponse, WorkspaceGitRootChanges,
-    WorkspaceGitWriteResult, WorkspaceRootItem, WorkspaceRootsResponse, WorkspaceSearchResponse,
-    WorkspaceTreeResponse,
+    WorkspaceGitCommitDiffResponse, WorkspaceGitCommitFileResponse,
+    WorkspaceGitCompareDiffResponse, WorkspaceGitCompareResponse, WorkspaceGitDiffResponse,
+    WorkspaceGitLogOptions, WorkspaceGitLogResponse, WorkspaceGitPullMode,
+    WorkspaceGitRefsResponse, WorkspaceGitRootChanges, WorkspaceGitWriteResult, WorkspaceRootItem,
+    WorkspaceRootsResponse, WorkspaceSearchResponse, WorkspaceTreeResponse,
 };
 use crate::errors::WorkspaceFilesError;
 use crate::local_files::LocalWorkspaceFileReader;
@@ -239,20 +240,14 @@ impl WorkspaceFilesService {
         self.git_reader.git_refs(root)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn git_log(
         &self,
         roots: &[WorkspaceRoot],
         root_id: &str,
-        branch: Option<&str>,
-        include_remotes: bool,
-        query: Option<&str>,
-        limit: usize,
-        skip: usize,
+        options: &WorkspaceGitLogOptions<'_>,
     ) -> Result<WorkspaceGitLogResponse, WorkspaceFilesError> {
         let root = resolve_workspace_root(roots, root_id)?;
-        self.git_reader
-            .git_log(root, branch, include_remotes, query, limit, skip)
+        self.git_reader.git_log(root, options)
     }
 
     pub fn git_commit_detail(
@@ -260,10 +255,11 @@ impl WorkspaceFilesService {
         roots: &[WorkspaceRoot],
         root_id: &str,
         sha: &str,
+        parent_index: usize,
     ) -> Result<WorkspaceGitCommitDetailResponse, WorkspaceFilesError> {
         let root = resolve_workspace_root(roots, root_id)?;
         self.git_reader
-            .git_commit_detail(root, sha, self.max_git_files)
+            .git_commit_detail(root, sha, parent_index, self.max_git_files)
     }
 
     pub fn git_commit_diff(
@@ -273,11 +269,58 @@ impl WorkspaceFilesService {
         sha: &str,
         path: &str,
         old_path: Option<&str>,
+        parent_index: usize,
     ) -> Result<WorkspaceGitCommitDiffResponse, WorkspaceFilesError> {
         let root = resolve_workspace_root(roots, root_id)?;
         self.git_reader.git_commit_diff(
             root,
             sha,
+            path,
+            old_path,
+            parent_index,
+            self.max_file_bytes,
+            self.max_unified_diff_chars,
+        )
+    }
+
+    pub fn git_commit_file(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        sha: &str,
+        path: &str,
+    ) -> Result<WorkspaceGitCommitFileResponse, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader
+            .git_commit_file(root, sha, path, self.max_file_bytes)
+    }
+
+    pub fn git_compare(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<WorkspaceGitCompareResponse, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader
+            .git_compare(root, base, head, self.max_git_files, self.max_file_bytes)
+    }
+
+    pub fn git_compare_diff(
+        &self,
+        roots: &[WorkspaceRoot],
+        root_id: &str,
+        base: &str,
+        head: &str,
+        path: &str,
+        old_path: Option<&str>,
+    ) -> Result<WorkspaceGitCompareDiffResponse, WorkspaceFilesError> {
+        let root = resolve_workspace_root(roots, root_id)?;
+        self.git_reader.git_compare_diff(
+            root,
+            base,
+            head,
             path,
             old_path,
             self.max_file_bytes,

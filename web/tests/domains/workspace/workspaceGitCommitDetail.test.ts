@@ -38,6 +38,11 @@ vi.mock("@/domains/workspace/useWorkspaceGitGraph", async (importOriginal) => {
 
 import { createAppI18n } from "@/i18n";
 import {
+  resetContextMenuForTest,
+  useContextMenu,
+  type ContextMenuActionItem,
+} from "@/services/contextMenu";
+import {
   fetchWorkspaceGitCommitDetail,
   fetchWorkspaceGitLog,
   fetchWorkspaceGitRefs,
@@ -45,8 +50,10 @@ import {
 import type { WorkspaceGitCommitDetailResponse, WorkspaceRoot } from "@/services/workspaceFilesApi";
 import { useWorkspaceGitGraph } from "@/domains/workspace/useWorkspaceGitGraph";
 import { useWorkspaceMultiRoot } from "@/domains/workspace/useWorkspaceMultiRoot";
+import WorkspaceGitChangedFiles from "@/domains/workspace/WorkspaceGitChangedFiles.vue";
 import WorkspaceGitCommitDetail from "@/domains/workspace/WorkspaceGitCommitDetail.vue";
 import WorkspaceGitGraphView from "@/domains/workspace/WorkspaceGitGraphView.vue";
+import { createRenderer, nextTick, ssrContextKey, type Component } from "vue";
 
 const mockedRefs = vi.mocked(fetchWorkspaceGitRefs);
 const mockedLog = vi.mocked(fetchWorkspaceGitLog);
@@ -297,5 +304,164 @@ describe("WorkspaceGitCommitDetail and Git Graph integration", () => {
     const selectedHtml = await renderToString(selectedApp);
     expect(selectedHtml).toContain('data-testid="ws-gg-detail-panel"');
     expect(selectedHtml).toContain("WorkspaceGitCommitDetail.vue");
+  });
+
+  it("renders merge parent diff switcher tabs and supports tree/list toggle, filter, and file context menu", async () => {
+    const mergeHtml = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(WorkspaceGitCommitDetail, {
+            detail: { ...SAMPLE_DETAIL, parentIndex: 1 },
+            loading: false,
+            error: null,
+            selectedSha: SAMPLE_DETAIL.sha,
+            selectedParentIndex: 1,
+          }),
+      }),
+    );
+    expect(mergeHtml).toContain('data-testid="ws-gg-parent-diff-bar"');
+    expect(mergeHtml).toContain('data-testid="ws-gg-parent-diff-tab"');
+    expect(mergeHtml).toContain("Parent 1 (bbbb2222)");
+    expect(mergeHtml).toContain("Parent 2 (cccc3333)");
+    expect(mergeHtml).toContain('data-testid="ws-gg-file-tree-dir"');
+    expect(mergeHtml).toContain("web/src/domains/workspace");
+    expect(mergeHtml).toContain('data-testid="ws-gg-files-view-toggle"');
+    expect(mergeHtml).toContain('data-testid="ws-gg-files-filter"');
+
+    // Interactive tree/list toggle, filter, and context menu on WorkspaceGitChangedFiles
+    vi.stubGlobal("window", {
+      matchMedia: () => ({ matches: false }),
+      innerWidth: 1280,
+    });
+    resetContextMenuForTest();
+    const ctx = useContextMenu();
+
+    const selectedFiles: string[] = [];
+    const snapshotFiles: string[] = [];
+    const workingFiles: string[] = [];
+    const historyFiles: string[] = [];
+
+    type ChangedFilesExposed = {
+      viewMode: "tree" | "list";
+      filterQuery: string;
+      flatTreeItems: Array<{ kind: string; path: string }>;
+      toggleViewMode: () => void;
+      toggleDir: (dirPath: string) => void;
+      onFileContextMenu: (event: MouseEvent, file: (typeof SAMPLE_DETAIL.files)[number]) => void;
+    };
+    let exposed: ChangedFilesExposed | null = null;
+    type NoopNode = { tag: string };
+    const renderer = createRenderer<NoopNode, NoopNode>({
+      createElement: () => ({ tag: "div" }),
+      createText: () => ({ tag: "#text" }),
+      createComment: () => ({ tag: "#comment" }),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      insert: () => undefined,
+      remove: () => undefined,
+      parentNode: () => null,
+      nextSibling: () => null,
+      patchProp: () => undefined,
+    });
+    const Harness = { ...WorkspaceGitChangedFiles, render: () => null } as Component;
+    const app = renderer.createApp({
+      render: () =>
+        h(Harness, {
+          files: SAMPLE_DETAIL.files,
+          mode: "commit",
+          onSelectFile: (file: { path: string }) => selectedFiles.push(file.path),
+          onViewSnapshot: (file: { path: string }) => snapshotFiles.push(file.path),
+          onViewWorkingFile: (file: { path: string }) => workingFiles.push(file.path),
+          onViewFileHistory: (file: { path: string }) => historyFiles.push(file.path),
+          ref: (inst: unknown) => {
+            exposed = inst as ChangedFilesExposed | null;
+          },
+        }),
+    });
+    app.use(createAppI18n());
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.mount({ tag: "root" });
+
+    try {
+      expect(exposed!.viewMode).toBe("tree");
+      expect(exposed!.flatTreeItems.some((item) => item.kind === "dir")).toBe(true);
+
+      // Collapsing directory hides its child files
+      exposed!.toggleDir("web/src/domains/workspace");
+      await nextTick();
+      expect(
+        exposed!.flatTreeItems.some(
+          (item) => item.path === "web/src/domains/workspace/WorkspaceGitCommitDetail.vue",
+        ),
+      ).toBe(false);
+
+      // Filtering narrows down to matching file and expands its parent dir
+      exposed!.filterQuery = "banner";
+      await nextTick();
+      expect(exposed!.flatTreeItems.filter((item) => item.kind === "file")).toHaveLength(1);
+
+      // Toggle to flat list view
+      exposed!.toggleViewMode();
+      expect(exposed!.viewMode).toBe("list");
+
+      // Right-click menu exposes all 5 commit file actions and disables snapshot/working on deleted files
+      exposed!.onFileContextMenu(
+        {
+          clientX: 40,
+          clientY: 60,
+          currentTarget: null,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        } as unknown as MouseEvent,
+        SAMPLE_DETAIL.files[0]!,
+      );
+      expect(ctx.state.open).toBe(true);
+      const actions = ctx.state.items.filter(
+        (item): item is ContextMenuActionItem => item.kind !== "separator",
+      );
+      expect(actions.map((item) => item.id)).toEqual([
+        "gg-file-open-diff",
+        "gg-file-view-snapshot",
+        "gg-file-view-working",
+        "gg-file-view-history",
+        "gg-file-copy-path",
+      ]);
+      actions[0]!.onSelect();
+      actions[1]!.onSelect();
+      actions[2]!.onSelect();
+      actions[3]!.onSelect();
+      expect(selectedFiles).toEqual(["web/src/domains/workspace/WorkspaceGitCommitDetail.vue"]);
+      expect(snapshotFiles).toEqual(["web/src/domains/workspace/WorkspaceGitCommitDetail.vue"]);
+      expect(workingFiles).toEqual(["web/src/domains/workspace/WorkspaceGitCommitDetail.vue"]);
+      expect(historyFiles).toEqual(["web/src/domains/workspace/WorkspaceGitCommitDetail.vue"]);
+
+      // Deleted file disables snapshot and working-tree actions
+      exposed!.onFileContextMenu(
+        {
+          clientX: 40,
+          clientY: 60,
+          currentTarget: null,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        } as unknown as MouseEvent,
+        {
+          path: "removed.ts",
+          oldPath: null,
+          status: "D",
+          insertions: 0,
+          deletions: 10,
+          isBinary: false,
+        },
+      );
+      const deletedActions = ctx.state.items.filter(
+        (item): item is ContextMenuActionItem => item.kind !== "separator",
+      );
+      expect(deletedActions.find((a) => a.id === "gg-file-view-snapshot")?.disabled).toBe(true);
+      expect(deletedActions.find((a) => a.id === "gg-file-view-working")?.disabled).toBe(true);
+    } finally {
+      app.unmount();
+      resetContextMenuForTest();
+      vi.unstubAllGlobals();
+    }
   });
 });

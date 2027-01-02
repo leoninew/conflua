@@ -151,6 +151,13 @@ describe("translations", () => {
     expect(
       i18n.global.t("workspace.gitGraph.tabCommitDiff", { name: "main.ts", sha: "12345678" }),
     ).toBe("main.ts @ 12345678");
+    expect(
+      i18n.global.t("workspace.gitGraph.tabCommitFile", { name: "main.ts", sha: "12345678" }),
+    ).toBe("main.ts @ 12345678");
+    expect(i18n.global.t("workspace.gitGraph.uncommittedChanges", { count: 3 })).toBe(
+      "未提交更改（3）",
+    );
+    expect(i18n.global.t("workspace.gitGraph.fileMenuViewFileHistory")).toBe("查看此文件历史");
     expect(i18n.global.t("settings.autoReadHint")).not.toContain("朗读按钮");
     expect(i18n.global.t("details.deleteMessageTitle", { seq: 7 })).toBe("删除消息 #7");
     expect(i18n.global.t("tasks.panel")).toBe("流程");
@@ -167,6 +174,13 @@ describe("translations", () => {
     expect(
       i18n.global.t("workspace.gitGraph.tabCommitDiff", { name: "main.ts", sha: "12345678" }),
     ).toBe("main.ts @ 12345678");
+    expect(
+      i18n.global.t("workspace.gitGraph.tabCommitFile", { name: "main.ts", sha: "12345678" }),
+    ).toBe("main.ts @ 12345678");
+    expect(i18n.global.t("workspace.gitGraph.uncommittedChanges", { count: 3 })).toBe(
+      "Uncommitted Changes (3)",
+    );
+    expect(i18n.global.t("workspace.gitGraph.fileMenuViewFileHistory")).toBe("View file history");
     expect(i18n.global.t("settings.autoReadHint")).not.toContain("speaker action");
     expect(i18n.global.t("details.deleteMessageTitle", { seq: 7 })).toBe("Delete message #7");
     expect(i18n.global.t("tasks.panel")).toBe("Flow");

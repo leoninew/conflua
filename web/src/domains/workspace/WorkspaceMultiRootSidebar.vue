@@ -278,7 +278,9 @@
 
   function buildSearchMatchMenuOptions(match: WorkspaceSearchMatch) {
     const normalized = workspaceNormalizedPath(match.path);
-    const channelId = props.workspace.rootById.value.get(match.rootId)?.channelId ?? null;
+    const root = props.workspace.rootById.value.get(match.rootId);
+    const channelId = root?.channelId ?? null;
+    const isGitRepo = Boolean(root?.isGitRepo);
     const changeStatus = props.workspace.getFileStatus(match.rootId, normalized);
     return {
       ariaLabel: workspaceFileDisplayName(normalized),
@@ -295,6 +297,9 @@
         onOpenSource: () =>
           onOpenFile({ rootId: match.rootId, path: match.path, viewKind: "source" }),
         onOpenDiff: () => onOpenDiff({ rootId: match.rootId, path: match.path }),
+        onViewFileHistory: isGitRepo
+          ? () => props.workspace.openGitGraphForPath(match.rootId, normalized)
+          : undefined,
         onCopyRelativePath: () => copyWorkspaceText(normalized),
         onCopyFileName: () => copyWorkspaceText(workspaceFileDisplayName(normalized)),
         onQuotePath: () => emit("quote-path", normalized),

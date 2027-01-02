@@ -2,7 +2,9 @@ import { computed, getCurrentScope, onScopeDispose, ref, shallowRef, toValue, wa
 import type { MaybeRefOrGetter } from "vue";
 
 import {
+  WORKSPACE_GIT_COMPARE_WORKING,
   fetchWorkspaceGitCommitDetail,
+  fetchWorkspaceGitCompare,
   fetchWorkspaceGitLog,
   fetchWorkspaceGitRefs,
   postWorkspaceGitFetch,
@@ -16,7 +18,9 @@ import type {
   WorkspaceBusyAgent,
   WorkspaceGitCommit,
   WorkspaceGitCommitDetailResponse,
+  WorkspaceGitCompareResponse,
   WorkspaceGitInProgressOp,
+  WorkspaceGitLogOrder,
   WorkspaceGitRef,
   WorkspaceGitWriteResult,
   WorkspaceRoot,
@@ -28,6 +32,7 @@ import {
   type GitGraphRowLayout,
 } from "./gitGraphLayout";
 import { isWorkspaceRequestCanceledError } from "./resolveWorkspaceFileLink";
+import { normalizeRelativePath } from "./workspacePaths";
 
 export const DEFAULT_GIT_GRAPH_PAGE_SIZE = 100;
 export const DEFAULT_GIT_GRAPH_SEARCH_DEBOUNCE_MS = 220;
@@ -47,11 +52,76 @@ export type LoadWorkspaceGitLogOptions = {
   append?: boolean;
 };
 
+export type GitGraphCompareTarget = {
+  baseSha: string;
+  headSha: string | null;
+  headIsWorking: boolean;
+};
+
+export type StartCompareOptions = {
+  headIsWorking?: boolean;
+  force?: boolean;
+};
+
 function clampPageSize(raw: number | undefined): number {
   if (raw === undefined || !Number.isFinite(raw)) {
     return DEFAULT_GIT_GRAPH_PAGE_SIZE;
   }
   return Math.max(1, Math.min(MAX_GIT_GRAPH_PAGE_SIZE, Math.trunc(raw)));
+}
+
+function normalizeParentIndex(raw: number | undefined): number {
+  if (raw === undefined || !Number.isInteger(raw) || raw < 0) {
+    return 0;
+  }
+  return raw;
+}
+
+function normalizeBranchSelection(branches: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of branches) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+function areStringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let index = 0; index < a.length; index += 1) {
+    if (a[index] !== b[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function normalizePathFilterValue(raw: string | null | undefined): string {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) {
+    return "";
+  }
+  return normalizeRelativePath(trimmed).replace(/\/+$/, "");
+}
+
+function isSameCompareTarget(
+  a: GitGraphCompareTarget | null,
+  b: GitGraphCompareTarget | null,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b) {
+    return false;
+  }
+  return a.baseSha === b.baseSha && a.headSha === b.headSha && a.headIsWorking === b.headIsWorking;
 }
 
 function resolveDefaultRootId(
@@ -79,8 +149,13 @@ function resolveDefaultRootId(
   return channelRoot?.rootId ?? mainRoot?.rootId ?? roots[0]!.rootId;
 }
 
-function makeDetailCacheKey(roomId: string, rootId: string, sha: string): string {
-  return `${roomId}\0${rootId}\0${sha}`;
+function makeDetailCacheKey(
+  roomId: string,
+  rootId: string,
+  sha: string,
+  parentIndex: number,
+): string {
+  return `${roomId}\0${rootId}\0${sha}\0${parentIndex}`;
 }
 
 export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
@@ -124,10 +199,29 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
   const refsLoading = ref(false);
   const refsError = ref<unknown>(null);
 
-  const selectedBranch = ref<string | null>(null);
+  const selectedBranches = ref<string[]>([]);
+  const selectedBranch = computed<string | null>(() =>
+    selectedBranches.value.length === 1 ? selectedBranches.value[0]! : null,
+  );
   const includeRemotes = ref(true);
+  const commitOrder = ref<WorkspaceGitLogOrder>("topo");
+  const firstParent = ref(false);
   const searchQuery = ref("");
   const activeSearchQuery = ref("");
+  const authorQuery = ref("");
+  const activeAuthorQuery = ref("");
+  const pathFilter = ref("");
+  const activePathFilter = ref("");
+
+  const hasActiveFilters = computed(
+    () =>
+      selectedBranches.value.length > 0 ||
+      activeSearchQuery.value.length > 0 ||
+      activeAuthorQuery.value.length > 0 ||
+      activePathFilter.value.length > 0 ||
+      commitOrder.value !== "topo" ||
+      firstParent.value,
+  );
 
   const commits = shallowRef<WorkspaceGitCommit[]>([]);
   const layoutRows = shallowRef<GitGraphRowLayout[]>([]);
@@ -139,9 +233,19 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
   const logError = ref<unknown>(null);
 
   const selectedCommitSha = ref<string | null>(null);
+  const selectedParentIndex = ref(0);
   const commitDetail = shallowRef<WorkspaceGitCommitDetailResponse | null>(null);
   const commitDetailLoading = ref(false);
   const commitDetailError = ref<unknown>(null);
+
+  const compareTarget = ref<GitGraphCompareTarget | null>(null);
+  const compareAnchorSha = ref<string | null>(null);
+  const compareDetail = shallowRef<WorkspaceGitCompareResponse | null>(null);
+  const compareLoading = ref(false);
+  const compareError = ref<unknown>(null);
+  const isComparing = computed(() => compareTarget.value !== null);
+
+  const uncommittedSelected = ref(false);
 
   const localBranches = computed(() => refs.value.filter((item) => item.kind === "local"));
   const remoteBranches = computed(() => refs.value.filter((item) => item.kind === "remote"));
@@ -173,18 +277,35 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
   let refsRequestSeq = 0;
   let logRequestSeq = 0;
   let detailRequestSeq = 0;
+  let compareRequestSeq = 0;
 
   let refsController: AbortController | null = null;
   let logController: AbortController | null = null;
   let detailController: AbortController | null = null;
+  let compareController: AbortController | null = null;
   let syncController: AbortController | null = null;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  let authorTimer: ReturnType<typeof setTimeout> | null = null;
 
   function clearSearchTimer(): void {
     if (searchTimer !== null) {
       clearTimeout(searchTimer);
       searchTimer = null;
     }
+  }
+
+  function clearAuthorTimer(): void {
+    if (authorTimer !== null) {
+      clearTimeout(authorTimer);
+      authorTimer = null;
+    }
+  }
+
+  function flushPendingFilterInputs(): void {
+    clearSearchTimer();
+    clearAuthorTimer();
+    activeSearchQuery.value = searchQuery.value.trim();
+    activeAuthorQuery.value = authorQuery.value.trim();
   }
 
   function abortRefs(): void {
@@ -202,6 +323,11 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     detailController = null;
   }
 
+  function abortCompare(): void {
+    compareController?.abort();
+    compareController = null;
+  }
+
   function abortSync(): void {
     syncController?.abort();
     syncController = null;
@@ -210,9 +336,11 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
 
   function abortAll(): void {
     clearSearchTimer();
+    clearAuthorTimer();
     abortRefs();
     abortLog();
     abortDetail();
+    abortCompare();
     abortSync();
   }
 
@@ -220,9 +348,24 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     abortDetail();
     detailRequestSeq += 1;
     selectedCommitSha.value = null;
+    selectedParentIndex.value = 0;
     commitDetail.value = null;
     commitDetailLoading.value = false;
     commitDetailError.value = null;
+  }
+
+  function clearCompareActiveState(): void {
+    abortCompare();
+    compareRequestSeq += 1;
+    compareTarget.value = null;
+    compareDetail.value = null;
+    compareLoading.value = false;
+    compareError.value = null;
+  }
+
+  function clearCompare(): void {
+    clearCompareActiveState();
+    compareAnchorSha.value = null;
   }
 
   function clearDetailCache(): void {
@@ -233,9 +376,10 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     roomId: string,
     rootId: string,
     sha: string,
+    parentIndex: number,
     detail: WorkspaceGitCommitDetailResponse,
   ): void {
-    const key = makeDetailCacheKey(roomId, rootId, sha);
+    const key = makeDetailCacheKey(roomId, rootId, sha, parentIndex);
     if (detailCache.has(key)) {
       detailCache.delete(key);
     } else if (detailCache.size >= MAX_DETAIL_CACHE_ENTRIES) {
@@ -280,14 +424,23 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
 
   function resetState(): void {
     clearSearchTimer();
+    clearAuthorTimer();
     abortSync();
     clearRefsData();
     clearLogData();
     clearDetailState();
+    clearCompare();
     clearDetailCache();
-    selectedBranch.value = null;
+    uncommittedSelected.value = false;
+    selectedBranches.value = [];
+    commitOrder.value = "topo";
+    firstParent.value = false;
     searchQuery.value = "";
     activeSearchQuery.value = "";
+    authorQuery.value = "";
+    activeAuthorQuery.value = "";
+    pathFilter.value = "";
+    activePathFilter.value = "";
     lastLoadedContextKey = null;
   }
 
@@ -382,9 +535,13 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     logController = controller;
     const seq = ++logRequestSeq;
     const requestedSkip = append ? nextSkip.value : 0;
-    const requestedBranch = selectedBranch.value;
+    const requestedBranches = [...selectedBranches.value];
     const requestedIncludeRemotes = includeRemotes.value;
+    const requestedOrder = commitOrder.value;
+    const requestedFirstParent = firstParent.value;
     const requestedQuery = activeSearchQuery.value;
+    const requestedAuthor = activeAuthorQuery.value;
+    const requestedPath = activePathFilter.value;
 
     if (append) {
       logLoadingMore.value = true;
@@ -396,9 +553,17 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     try {
       const response = await fetchWorkspaceGitLog(roomId, {
         rootId,
-        ...(requestedBranch ? { branch: requestedBranch } : {}),
+        ...(requestedBranches.length === 1
+          ? { branch: requestedBranches[0] }
+          : requestedBranches.length > 1
+            ? { branches: requestedBranches }
+            : {}),
         includeRemotes: requestedIncludeRemotes,
+        order: requestedOrder,
+        firstParent: requestedFirstParent,
         ...(requestedQuery ? { query: requestedQuery } : {}),
+        ...(requestedAuthor ? { author: requestedAuthor } : {}),
+        ...(requestedPath ? { path: requestedPath } : {}),
         limit: pageSize,
         skip: requestedSkip,
         signal: controller.signal,
@@ -478,8 +643,13 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     await loadLog({ append: true });
   }
 
-  async function loadCommitDetail(sha: string, force = false): Promise<void> {
+  async function loadCommitDetail(
+    sha: string,
+    force = false,
+    parentIndex = selectedParentIndex.value,
+  ): Promise<void> {
     const trimmedSha = sha.trim();
+    const normalizedParentIndex = normalizeParentIndex(parentIndex);
     const roomId = activeRoomId.value;
     const rootId = selectedRootId.value;
     if (disposed || !trimmedSha || !roomId || !rootId || !isSelectedRootGitRepo.value) {
@@ -488,7 +658,7 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
 
     abortDetail();
     const seq = ++detailRequestSeq;
-    const cacheKey = makeDetailCacheKey(roomId, rootId, trimmedSha);
+    const cacheKey = makeDetailCacheKey(roomId, rootId, trimmedSha, normalizedParentIndex);
 
     if (!force) {
       const cached = detailCache.get(cacheKey);
@@ -510,6 +680,7 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
       const detail = await fetchWorkspaceGitCommitDetail(roomId, {
         rootId,
         sha: trimmedSha,
+        ...(normalizedParentIndex > 0 ? { parentIndex: normalizedParentIndex } : {}),
         signal: controller.signal,
       });
       if (
@@ -518,11 +689,12 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
         controller.signal.aborted ||
         activeRoomId.value !== roomId ||
         selectedRootId.value !== rootId ||
-        selectedCommitSha.value !== trimmedSha
+        selectedCommitSha.value !== trimmedSha ||
+        selectedParentIndex.value !== normalizedParentIndex
       ) {
         return;
       }
-      setCachedDetail(roomId, rootId, trimmedSha, detail);
+      setCachedDetail(roomId, rootId, trimmedSha, normalizedParentIndex, detail);
       commitDetail.value = detail;
     } catch (error) {
       if (
@@ -544,20 +716,218 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     }
   }
 
-  async function selectCommit(sha: string | null): Promise<void> {
+  async function selectCommit(sha: string | null, parentIndex = 0): Promise<void> {
     const trimmed = sha?.trim() || null;
     if (!trimmed) {
       clearDetailState();
       return;
     }
+    clearCompareActiveState();
+    uncommittedSelected.value = false;
+    const normalizedParentIndex = normalizeParentIndex(parentIndex);
     selectedCommitSha.value = trimmed;
-    await loadCommitDetail(trimmed, false);
+    selectedParentIndex.value = normalizedParentIndex;
+    await loadCommitDetail(trimmed, false, normalizedParentIndex);
+  }
+
+  async function selectCommitParentIndex(index: number): Promise<void> {
+    const sha = selectedCommitSha.value;
+    if (!sha || !Number.isInteger(index) || index < 0) {
+      return;
+    }
+    const knownParents =
+      commitDetail.value?.sha === sha ? commitDetail.value.parents : selectedCommit.value?.parents;
+    if (knownParents) {
+      if (knownParents.length === 0 && index > 0) {
+        return;
+      }
+      if (knownParents.length > 0 && index >= knownParents.length) {
+        return;
+      }
+    }
+    if (
+      selectedParentIndex.value === index &&
+      commitDetail.value?.sha === sha &&
+      (commitDetail.value.parentIndex ?? 0) === index &&
+      !commitDetailError.value
+    ) {
+      return;
+    }
+    selectedParentIndex.value = index;
+    await loadCommitDetail(sha, false, index);
+  }
+
+  async function loadCompare(target: GitGraphCompareTarget): Promise<void> {
+    const roomId = activeRoomId.value;
+    const rootId = selectedRootId.value;
+    if (disposed || !roomId || !rootId || !isSelectedRootGitRepo.value) {
+      clearCompareActiveState();
+      return;
+    }
+
+    abortCompare();
+    const controller = new AbortController();
+    compareController = controller;
+    const seq = ++compareRequestSeq;
+    compareDetail.value = null;
+    compareLoading.value = true;
+    compareError.value = null;
+
+    try {
+      const response = await fetchWorkspaceGitCompare(roomId, {
+        rootId,
+        base: target.baseSha,
+        head: target.headIsWorking ? WORKSPACE_GIT_COMPARE_WORKING : target.headSha!,
+        signal: controller.signal,
+      });
+      if (
+        disposed ||
+        seq !== compareRequestSeq ||
+        controller.signal.aborted ||
+        activeRoomId.value !== roomId ||
+        selectedRootId.value !== rootId ||
+        !isSameCompareTarget(compareTarget.value, target)
+      ) {
+        return;
+      }
+      compareDetail.value = response;
+    } catch (error) {
+      if (
+        disposed ||
+        seq !== compareRequestSeq ||
+        controller.signal.aborted ||
+        isWorkspaceRequestCanceledError(error)
+      ) {
+        return;
+      }
+      compareError.value = error;
+    } finally {
+      if (seq === compareRequestSeq) {
+        compareLoading.value = false;
+        if (compareController === controller) {
+          compareController = null;
+        }
+      }
+    }
+  }
+
+  async function startCompare(
+    baseSha: string,
+    headSha: string | null,
+    compareOptions: StartCompareOptions = {},
+  ): Promise<void> {
+    const base = baseSha.trim();
+    const headIsWorking =
+      Boolean(compareOptions.headIsWorking) ||
+      headSha === null ||
+      headSha.trim().toUpperCase() === WORKSPACE_GIT_COMPARE_WORKING;
+    const head = headIsWorking ? null : headSha.trim();
+    if (!base || (!headIsWorking && (!head || head === base))) {
+      return;
+    }
+
+    const nextTarget: GitGraphCompareTarget = {
+      baseSha: base,
+      headSha: head,
+      headIsWorking,
+    };
+
+    clearDetailState();
+    uncommittedSelected.value = false;
+    compareAnchorSha.value = null;
+
+    if (
+      !compareOptions.force &&
+      isSameCompareTarget(compareTarget.value, nextTarget) &&
+      compareDetail.value !== null &&
+      !compareError.value
+    ) {
+      return;
+    }
+
+    compareTarget.value = nextTarget;
+    await loadCompare(nextTarget);
+  }
+
+  async function compareWithWorking(baseSha: string, force = false): Promise<void> {
+    await startCompare(baseSha, null, { headIsWorking: true, force });
+  }
+
+  async function toggleCompareCommit(sha: string): Promise<void> {
+    const trimmed = sha.trim();
+    if (!trimmed) {
+      return;
+    }
+
+    if (uncommittedSelected.value) {
+      await compareWithWorking(trimmed);
+      return;
+    }
+
+    const currentTarget = compareTarget.value;
+    if (currentTarget) {
+      if (trimmed === currentTarget.baseSha) {
+        const remaining = currentTarget.headIsWorking ? null : currentTarget.headSha;
+        clearCompareActiveState();
+        compareAnchorSha.value = remaining;
+        return;
+      }
+      if (!currentTarget.headIsWorking && trimmed === currentTarget.headSha) {
+        clearCompareActiveState();
+        compareAnchorSha.value = currentTarget.baseSha;
+        return;
+      }
+      await startCompare(currentTarget.baseSha, trimmed, { headIsWorking: false });
+      return;
+    }
+
+    const anchor = compareAnchorSha.value;
+    if (anchor) {
+      if (anchor === trimmed) {
+        compareAnchorSha.value = null;
+        return;
+      }
+      await startCompare(anchor, trimmed, { headIsWorking: false });
+      return;
+    }
+
+    const selected = selectedCommitSha.value;
+    if (selected && selected !== trimmed) {
+      await startCompare(selected, trimmed, { headIsWorking: false });
+      return;
+    }
+
+    compareAnchorSha.value = trimmed;
+  }
+
+  async function swapCompareDirection(): Promise<void> {
+    const current = compareTarget.value;
+    if (!current || current.headIsWorking || !current.headSha) {
+      return;
+    }
+    await startCompare(current.headSha, current.baseSha, { headIsWorking: false });
+  }
+
+  function setCompareAnchor(sha: string | null): void {
+    compareAnchorSha.value = sha?.trim() || null;
+  }
+
+  function selectUncommitted(selected = true): void {
+    if (!selected) {
+      uncommittedSelected.value = false;
+      return;
+    }
+    clearDetailState();
+    clearCompareActiveState();
+    uncommittedSelected.value = true;
   }
 
   async function loadCurrentRootData(): Promise<void> {
     lastLoadedContextKey = currentContextKey(activeRoomId.value, selectedRoot.value);
     if (!activeRoomId.value || !selectedRootId.value || !isSelectedRootGitRepo.value) {
       clearDetailState();
+      clearCompare();
+      uncommittedSelected.value = false;
       clearRefsData();
       clearLogData();
       return;
@@ -566,13 +936,18 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
   }
 
   async function refresh(): Promise<void> {
-    clearSearchTimer();
-    activeSearchQuery.value = searchQuery.value.trim();
+    flushPendingFilterInputs();
     clearDetailCache();
     const pendingSha = selectedCommitSha.value;
+    const pendingParentIndex = selectedParentIndex.value;
+    const pendingCompare = compareTarget.value ? { ...compareTarget.value } : null;
     const tasks: Promise<void>[] = [loadCurrentRootData()];
-    if (pendingSha && activeRoomId.value && selectedRootId.value && isSelectedRootGitRepo.value) {
-      tasks.push(loadCommitDetail(pendingSha, true));
+    if (activeRoomId.value && selectedRootId.value && isSelectedRootGitRepo.value) {
+      if (pendingSha) {
+        tasks.push(loadCommitDetail(pendingSha, true, pendingParentIndex));
+      } else if (pendingCompare) {
+        tasks.push(loadCompare(pendingCompare));
+      }
     }
     await Promise.all(tasks);
   }
@@ -663,24 +1038,48 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     }
     manualRootSelection = true;
     abortSync();
-    clearSearchTimer();
-    activeSearchQuery.value = searchQuery.value.trim();
+    flushPendingFilterInputs();
     selectedRootId.value = trimmed;
-    selectedBranch.value = null;
+    selectedBranches.value = [];
+    pathFilter.value = "";
+    activePathFilter.value = "";
+    uncommittedSelected.value = false;
     clearDetailState();
+    clearCompare();
     clearRefsData();
     clearLogData();
     await loadCurrentRootData();
   }
 
-  async function setBranch(branch: string | null): Promise<void> {
-    const normalized = branch?.trim() || null;
-    if (selectedBranch.value === normalized) {
+  async function setBranches(branches: readonly string[]): Promise<void> {
+    const normalized = normalizeBranchSelection(branches);
+    if (areStringArraysEqual(selectedBranches.value, normalized)) {
       return;
     }
-    selectedBranch.value = normalized;
+    selectedBranches.value = normalized;
     clearDetailState();
     await loadLog({ append: false });
+  }
+
+  async function setBranch(branch: string | null): Promise<void> {
+    const normalized = branch?.trim() || null;
+    await setBranches(normalized ? [normalized] : []);
+  }
+
+  async function toggleBranch(branch: string): Promise<void> {
+    const trimmed = branch.trim();
+    if (!trimmed) {
+      return;
+    }
+    const exists = selectedBranches.value.includes(trimmed);
+    const next = exists
+      ? selectedBranches.value.filter((item) => item !== trimmed)
+      : [...selectedBranches.value, trimmed];
+    await setBranches(next);
+  }
+
+  async function clearBranches(): Promise<void> {
+    await setBranches([]);
   }
 
   async function setIncludeRemotes(value: boolean): Promise<void> {
@@ -689,6 +1088,26 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     }
     includeRemotes.value = value;
     await loadLog({ append: false });
+  }
+
+  async function setCommitOrder(order: WorkspaceGitLogOrder): Promise<void> {
+    if (commitOrder.value === order) {
+      return;
+    }
+    commitOrder.value = order;
+    await loadLog({ append: false });
+  }
+
+  async function setFirstParent(value: boolean): Promise<void> {
+    if (firstParent.value === value) {
+      return;
+    }
+    firstParent.value = value;
+    await loadLog({ append: false });
+  }
+
+  async function toggleFirstParent(): Promise<void> {
+    await setFirstParent(!firstParent.value);
   }
 
   function applyDebouncedSearch(query: string): void {
@@ -717,6 +1136,86 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     setSearchQuery("");
   }
 
+  function applyDebouncedAuthor(query: string): void {
+    activeAuthorQuery.value = query;
+    void loadLog({ append: false });
+  }
+
+  function setAuthorQuery(query: string): void {
+    authorQuery.value = query;
+    clearAuthorTimer();
+    const trimmed = query.trim();
+    if (trimmed === activeAuthorQuery.value) {
+      return;
+    }
+    if (!trimmed || searchDebounceMs <= 0) {
+      applyDebouncedAuthor(trimmed);
+      return;
+    }
+    authorTimer = setTimeout(() => {
+      authorTimer = null;
+      applyDebouncedAuthor(trimmed);
+    }, searchDebounceMs);
+  }
+
+  function clearAuthorQuery(): void {
+    setAuthorQuery("");
+  }
+
+  async function setPathFilter(path: string | null): Promise<void> {
+    const normalized = normalizePathFilterValue(path);
+    if (pathFilter.value === normalized && activePathFilter.value === normalized) {
+      return;
+    }
+    pathFilter.value = normalized;
+    activePathFilter.value = normalized;
+    await loadLog({ append: false });
+  }
+
+  async function clearPathFilter(): Promise<void> {
+    await setPathFilter(null);
+  }
+
+  async function clearAllFilters(): Promise<void> {
+    clearSearchTimer();
+    clearAuthorTimer();
+    searchQuery.value = "";
+    activeSearchQuery.value = "";
+    authorQuery.value = "";
+    activeAuthorQuery.value = "";
+    pathFilter.value = "";
+    activePathFilter.value = "";
+    selectedBranches.value = [];
+    firstParent.value = false;
+    await loadLog({ append: false });
+  }
+
+  async function applyFileHistoryFilter(rootId: string, path: string): Promise<void> {
+    const trimmedRootId = rootId.trim();
+    const normalizedPath = normalizePathFilterValue(path);
+    if (
+      trimmedRootId &&
+      rootById.value.has(trimmedRootId) &&
+      selectedRootId.value !== trimmedRootId
+    ) {
+      manualRootSelection = true;
+      abortSync();
+      flushPendingFilterInputs();
+      selectedRootId.value = trimmedRootId;
+      selectedBranches.value = [];
+      pathFilter.value = normalizedPath;
+      activePathFilter.value = normalizedPath;
+      uncommittedSelected.value = false;
+      clearDetailState();
+      clearCompare();
+      clearRefsData();
+      clearLogData();
+      await loadCurrentRootData();
+      return;
+    }
+    await setPathFilter(normalizedPath);
+  }
+
   watch(activeRoomId, (nextRoomId, prevRoomId) => {
     if (nextRoomId === prevRoomId) {
       return;
@@ -736,12 +1235,15 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     if (!nextRoot) {
       manualRootSelection = false;
       abortSync();
-      clearSearchTimer();
-      activeSearchQuery.value = searchQuery.value.trim();
+      flushPendingFilterInputs();
       const fallbackId = resolveDefaultRootId(nextRoots, activeChannelId.value);
       selectedRootId.value = fallbackId;
-      selectedBranch.value = null;
+      selectedBranches.value = [];
+      pathFilter.value = "";
+      activePathFilter.value = "";
+      uncommittedSelected.value = false;
       clearDetailState();
+      clearCompare();
       clearRefsData();
       clearLogData();
       lastLoadedContextKey = null;
@@ -757,6 +1259,8 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     if (!isSelectedRootGitRepo.value) {
       abortSync();
       clearDetailState();
+      clearCompare();
+      uncommittedSelected.value = false;
       clearDetailCache();
       clearRefsData();
       clearLogData();
@@ -764,9 +1268,10 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
       return;
     }
     abortSync();
-    clearSearchTimer();
-    activeSearchQuery.value = searchQuery.value.trim();
+    flushPendingFilterInputs();
     clearDetailState();
+    clearCompare();
+    uncommittedSelected.value = false;
     clearDetailCache();
     clearRefsData();
     clearLogData();
@@ -786,11 +1291,14 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
       return;
     }
     abortSync();
-    clearSearchTimer();
-    activeSearchQuery.value = searchQuery.value.trim();
+    flushPendingFilterInputs();
     selectedRootId.value = preferredId;
-    selectedBranch.value = null;
+    selectedBranches.value = [];
+    pathFilter.value = "";
+    activePathFilter.value = "";
+    uncommittedSelected.value = false;
     clearDetailState();
+    clearCompare();
     clearRefsData();
     clearLogData();
     if (options.autoLoad !== false && activeRoomId.value && preferredId) {
@@ -832,9 +1340,17 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     remoteBranches,
     tags,
     selectedBranch,
+    selectedBranches,
     includeRemotes,
+    commitOrder,
+    firstParent,
     searchQuery,
     activeSearchQuery,
+    authorQuery,
+    activeAuthorQuery,
+    pathFilter,
+    activePathFilter,
+    hasActiveFilters,
     commits,
     layoutRows,
     layoutBySha,
@@ -845,21 +1361,49 @@ export function useWorkspaceGitGraph(options: UseWorkspaceGitGraphOptions) {
     logLoadingMore,
     logError,
     selectedCommitSha,
+    selectedParentIndex,
     selectedCommit,
     commitDetail,
     commitDetailLoading,
     commitDetailError,
+    compareTarget,
+    compareAnchorSha,
+    compareDetail,
+    compareLoading,
+    compareError,
+    isComparing,
+    uncommittedSelected,
     selectRoot,
     loadRefs,
     loadLog,
     loadMore,
     refresh,
     setBranch,
+    setBranches,
+    toggleBranch,
+    clearBranches,
     setIncludeRemotes,
+    setCommitOrder,
+    setFirstParent,
+    toggleFirstParent,
     setSearchQuery,
     clearSearch,
+    setAuthorQuery,
+    clearAuthorQuery,
+    setPathFilter,
+    clearPathFilter,
+    clearAllFilters,
+    applyFileHistoryFilter,
     selectCommit,
+    selectCommitParentIndex,
     loadCommitDetail,
+    startCompare,
+    compareWithWorking,
+    toggleCompareCommit,
+    swapCompareDirection,
+    setCompareAnchor,
+    clearCompare,
+    selectUncommitted,
     applyWriteResultStatus,
     fetchRemote,
     pullRemote,

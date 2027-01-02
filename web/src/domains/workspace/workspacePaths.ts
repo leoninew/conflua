@@ -1,6 +1,13 @@
 import type { WorkspaceRoot, WorkspaceRootChanges } from "@/services/workspaceFilesApi";
 
-export type WorkspaceTabViewKind = "preview" | "source" | "diff" | "git-graph" | "commit-diff";
+export type WorkspaceTabViewKind =
+  | "preview"
+  | "source"
+  | "diff"
+  | "git-graph"
+  | "commit-diff"
+  | "commit-file"
+  | "commit-compare-diff";
 
 export const GIT_GRAPH_TAB_KEY = "__git-graph__";
 
@@ -323,8 +330,30 @@ export function makeTabKey(rootId: string, path: string, viewKind: WorkspaceTabV
   return `${rootId}\0${normalizeRelativePath(path)}\0${viewKind}`;
 }
 
-export function makeCommitDiffTabKey(rootId: string, commitSha: string, path: string): string {
-  return `${rootId}\0${commitSha.trim()}\0${normalizeRelativePath(path)}\0commit-diff`;
+export function makeCommitDiffTabKey(
+  rootId: string,
+  commitSha: string,
+  path: string,
+  parentIndex?: number,
+): string {
+  const baseKey = `${rootId}\0${commitSha.trim()}\0${normalizeRelativePath(path)}\0commit-diff`;
+  if (parentIndex !== undefined && Number.isInteger(parentIndex) && parentIndex > 0) {
+    return `${baseKey}\0p${parentIndex}`;
+  }
+  return baseKey;
+}
+
+export function makeCommitFileTabKey(rootId: string, commitSha: string, path: string): string {
+  return `${rootId}\0${commitSha.trim()}\0${normalizeRelativePath(path)}\0commit-file`;
+}
+
+export function makeCommitCompareDiffTabKey(
+  rootId: string,
+  baseSha: string,
+  headKey: string,
+  path: string,
+): string {
+  return `${rootId}\0${baseSha.trim()}\0${headKey.trim()}\0${normalizeRelativePath(path)}\0commit-compare-diff`;
 }
 
 export function makeDirKey(rootId: string, path: string): string {

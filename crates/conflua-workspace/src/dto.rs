@@ -232,6 +232,63 @@ pub struct WorkspaceGitCommitSummary {
     pub is_head: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkspaceGitLogOrder {
+    #[default]
+    Topo,
+    Date,
+    AuthorDate,
+}
+
+impl WorkspaceGitLogOrder {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "topo" => Some(Self::Topo),
+            "date" => Some(Self::Date),
+            "author-date" => Some(Self::AuthorDate),
+            _ => None,
+        }
+    }
+
+    pub fn git_flag(self) -> &'static str {
+        match self {
+            Self::Topo => "--topo-order",
+            Self::Date => "--date-order",
+            Self::AuthorDate => "--author-date-order",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceGitLogOptions<'a> {
+    pub branches: &'a [String],
+    pub include_remotes: bool,
+    pub query: Option<&'a str>,
+    pub author: Option<&'a str>,
+    pub path: Option<&'a str>,
+    pub order: WorkspaceGitLogOrder,
+    pub first_parent: bool,
+    pub limit: usize,
+    pub skip: usize,
+}
+
+impl Default for WorkspaceGitLogOptions<'_> {
+    fn default() -> Self {
+        Self {
+            branches: &[],
+            include_remotes: true,
+            query: None,
+            author: None,
+            path: None,
+            order: WorkspaceGitLogOrder::Topo,
+            first_parent: false,
+            limit: crate::path_policy::DEFAULT_GIT_LOG_LIMIT,
+            skip: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceGitLogResponse {
@@ -269,6 +326,8 @@ pub struct WorkspaceGitCommitDetailResponse {
     pub sha: String,
     pub short_sha: String,
     pub parents: Vec<String>,
+    pub parent_index: usize,
+    pub parent_sha: Option<String>,
     pub subject: String,
     pub body: String,
     pub author_name: String,
@@ -290,7 +349,59 @@ pub struct WorkspaceGitCommitDetailResponse {
 pub struct WorkspaceGitCommitDiffResponse {
     pub root_id: String,
     pub sha: String,
+    pub parent_index: usize,
     pub parent_sha: Option<String>,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: WorkspaceGitFileStatus,
+    pub language_hint: String,
+    pub original_exists: bool,
+    pub modified_exists: bool,
+    pub original_content: String,
+    pub modified_content: String,
+    pub is_binary: bool,
+    pub truncated: bool,
+    pub unified_diff: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitCommitFileResponse {
+    pub root_id: String,
+    pub sha: String,
+    pub short_sha: String,
+    pub path: String,
+    pub content: String,
+    pub size: u64,
+    pub is_binary: bool,
+    pub truncated: bool,
+    pub encoding: String,
+    pub line_ending: WorkspaceLineEnding,
+    pub language_hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitCompareResponse {
+    pub root_id: String,
+    pub base_sha: String,
+    pub head_sha: Option<String>,
+    pub head_is_working: bool,
+    pub base_commit: WorkspaceGitCommitSummary,
+    pub head_commit: Option<WorkspaceGitCommitSummary>,
+    pub files: Vec<WorkspaceGitCommitFileChange>,
+    pub total_files: usize,
+    pub truncated: bool,
+    pub stats: WorkspaceGitCommitStats,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGitCompareDiffResponse {
+    pub root_id: String,
+    pub base_sha: String,
+    pub head_sha: Option<String>,
+    pub head_is_working: bool,
     pub path: String,
     pub old_path: Option<String>,
     pub status: WorkspaceGitFileStatus,

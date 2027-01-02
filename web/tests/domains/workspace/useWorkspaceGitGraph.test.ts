@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { effectScope, nextTick, ref, type EffectScope } from "vue";
 
 vi.mock("@/services/workspaceFilesApi", () => ({
+  WORKSPACE_GIT_COMPARE_WORKING: "WORKING",
   fetchWorkspaceGitRefs: vi.fn(),
   fetchWorkspaceGitLog: vi.fn(),
   fetchWorkspaceGitCommitDetail: vi.fn(),
+  fetchWorkspaceGitCompare: vi.fn(),
   postWorkspaceGitFetch: vi.fn(),
   postWorkspaceGitPull: vi.fn(),
   postWorkspaceGitPush: vi.fn(),
@@ -12,6 +14,7 @@ vi.mock("@/services/workspaceFilesApi", () => ({
 
 import {
   fetchWorkspaceGitCommitDetail,
+  fetchWorkspaceGitCompare,
   fetchWorkspaceGitLog,
   fetchWorkspaceGitRefs,
   postWorkspaceGitFetch,
@@ -21,6 +24,7 @@ import {
 import type {
   WorkspaceGitCommit,
   WorkspaceGitCommitDetailResponse,
+  WorkspaceGitCompareResponse,
   WorkspaceGitLogResponse,
   WorkspaceGitRefsResponse,
   WorkspaceGitWriteResult,
@@ -31,6 +35,7 @@ import { useWorkspaceGitGraph } from "@/domains/workspace/useWorkspaceGitGraph";
 const mockedRefs = vi.mocked(fetchWorkspaceGitRefs);
 const mockedLog = vi.mocked(fetchWorkspaceGitLog);
 const mockedDetail = vi.mocked(fetchWorkspaceGitCommitDetail);
+const mockedCompare = vi.mocked(fetchWorkspaceGitCompare);
 const mockedFetch = vi.mocked(postWorkspaceGitFetch);
 const mockedPull = vi.mocked(postWorkspaceGitPull);
 const mockedPush = vi.mocked(postWorkspaceGitPush);
@@ -130,13 +135,20 @@ function makeLogResponse(
   };
 }
 
-function makeDetailResponse(rootId: string, sha: string): WorkspaceGitCommitDetailResponse {
+function makeDetailResponse(
+  rootId: string,
+  sha: string,
+  parentIndex = 0,
+  parents: string[] = [],
+): WorkspaceGitCommitDetailResponse {
   return {
     rootId,
     sha,
     shortSha: sha.slice(0, 8),
-    parents: [],
-    subject: `detail ${rootId}:${sha}`,
+    parents,
+    parentIndex,
+    parentSha: parents[parentIndex] ?? null,
+    subject: `detail ${rootId}:${sha}:p${parentIndex}`,
     body: "body",
     authorName: "Leon",
     authorEmail: "leon@example.com",
@@ -159,6 +171,35 @@ function makeDetailResponse(rootId: string, sha: string): WorkspaceGitCommitDeta
     totalFiles: 1,
     truncated: false,
     stats: { insertions: 3, deletions: 1 },
+  };
+}
+
+function makeCompareResponse(
+  rootId: string,
+  baseSha: string,
+  headSha: string | null,
+): WorkspaceGitCompareResponse {
+  const headIsWorking = headSha === null;
+  return {
+    rootId,
+    baseSha,
+    headSha,
+    headIsWorking,
+    baseCommit: makeCommit(baseSha),
+    headCommit: headIsWorking ? null : makeCommit(headSha),
+    files: [
+      {
+        path: "src/app.ts",
+        oldPath: null,
+        status: "M",
+        insertions: 7,
+        deletions: 2,
+        isBinary: false,
+      },
+    ],
+    totalFiles: 1,
+    truncated: false,
+    stats: { insertions: 7, deletions: 2 },
   };
 }
 
@@ -187,7 +228,14 @@ describe("useWorkspaceGitGraph", () => {
       makeLogResponse(opts?.rootId ?? "main", [makeCommit("c3", ["c2"], true), makeCommit("c2")]),
     );
     mockedDetail.mockImplementation(async (_roomId, opts) =>
-      makeDetailResponse(opts.rootId ?? "main", opts.sha),
+      makeDetailResponse(opts.rootId ?? "main", opts.sha, opts.parentIndex ?? 0),
+    );
+    mockedCompare.mockImplementation(async (_roomId, opts) =>
+      makeCompareResponse(
+        opts.rootId ?? "main",
+        opts.base,
+        opts.head === "WORKING" ? null : opts.head,
+      ),
     );
   });
 
@@ -363,7 +411,7 @@ describe("useWorkspaceGitGraph", () => {
 
     await store.selectCommit("c1");
     expect(mockedDetail).toHaveBeenCalledTimes(1);
-    expect(store.commitDetail.value?.subject).toBe("detail main:c1");
+    expect(store.commitDetail.value?.subject).toBe("detail main:c1:p0");
 
     // Re-selecting cached commit hits cache with zero extra API calls
     await store.selectCommit("c2");
@@ -390,7 +438,7 @@ describe("useWorkspaceGitGraph", () => {
     // Switching root isolates cache
     await store.selectRoot("channel:wt");
     await store.selectCommit("c1");
-    expect(store.commitDetail.value?.subject).toBe("detail channel:wt:c1");
+    expect(store.commitDetail.value?.subject).toBe("detail channel:wt:c1:p0");
 
     // Refresh clears cache and reloads selected commit detail
     mockedDetail.mockClear();
@@ -762,5 +810,328 @@ describe("useWorkspaceGitGraph", () => {
     scope.stop();
     expect(signals[4]?.aborted).toBe(true);
     expect(store.isSyncing.value).toBe(false);
+  });
+
+  it("supports multi-branch selection, order, firstParent, debounced author, path filter, and cross-root file history", async () => {
+    vi.useFakeTimers();
+
+    const main = makeRoot({ rootId: "main", kind: "main" });
+    const wt = makeRoot({ rootId: "channel:wt", channelId: "wt", channelName: "feat" });
+    const store = createStore({
+      roomId: "room-1",
+      roots: [main, wt],
+      searchDebounceMs: 150,
+      autoLoad: false,
+    });
+
+    // Multi-branch selection with backward-compatible selectedBranch
+    await store.setBranches([" refs/heads/develop ", "refs/heads/main", "refs/heads/develop", " "]);
+    expect(store.selectedBranches.value).toEqual(["refs/heads/develop", "refs/heads/main"]);
+    expect(store.selectedBranch.value).toBeNull();
+    expect(store.hasActiveFilters.value).toBe(true);
+    expect(mockedLog).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({
+        rootId: "main",
+        branches: ["refs/heads/develop", "refs/heads/main"],
+        order: "topo",
+        firstParent: false,
+      }),
+    );
+    expect(mockedLog.mock.calls[0]?.[1]?.branch).toBeUndefined();
+
+    // Toggling off one branch leaves single branch (sent via backward-compatible `branch`)
+    await store.toggleBranch("refs/heads/main");
+    expect(store.selectedBranches.value).toEqual(["refs/heads/develop"]);
+    expect(store.selectedBranch.value).toBe("refs/heads/develop");
+    expect(mockedLog).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ branch: "refs/heads/develop" }),
+    );
+    expect(mockedLog.mock.calls[1]?.[1]?.branches).toBeUndefined();
+
+    await store.clearBranches();
+    expect(store.selectedBranches.value).toEqual([]);
+    expect(store.selectedBranch.value).toBeNull();
+
+    // Order & firstParent toggles
+    await store.setCommitOrder("author-date");
+    expect(mockedLog).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ order: "author-date", firstParent: false }),
+    );
+    await store.toggleFirstParent();
+    expect(store.firstParent.value).toBe(true);
+    expect(mockedLog).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ order: "author-date", firstParent: true }),
+    );
+
+    // Debounced author query
+    mockedLog.mockClear();
+    store.setAuthorQuery("Le");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(mockedLog).not.toHaveBeenCalled();
+    store.setAuthorQuery("Leon");
+    await vi.advanceTimersByTimeAsync(150);
+    expect(mockedLog).toHaveBeenCalledTimes(1);
+    expect(mockedLog).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ author: "Leon" }),
+    );
+
+    store.clearAuthorQuery();
+    await Promise.resolve();
+    expect(store.activeAuthorQuery.value).toBe("");
+    expect(mockedLog.mock.calls[1]?.[1]?.author).toBeUndefined();
+
+    // Path filter normalization & clearing
+    mockedLog.mockClear();
+    await store.setPathFilter("./web\\src\\app.ts/");
+    expect(store.pathFilter.value).toBe("web/src/app.ts");
+    expect(store.activePathFilter.value).toBe("web/src/app.ts");
+    expect(mockedLog).toHaveBeenCalledTimes(1);
+    expect(mockedLog).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ path: "web/src/app.ts" }),
+    );
+
+    // Repeating same normalized path is a no-op
+    await store.setPathFilter("web/src/app.ts");
+    expect(mockedLog).toHaveBeenCalledTimes(1);
+
+    await store.clearPathFilter();
+    expect(store.activePathFilter.value).toBe("");
+
+    // Atomic cross-root file history switch issues only one log request with path filter
+    mockedLog.mockClear();
+    await store.applyFileHistoryFilter("channel:wt", "./crates/lib.rs");
+    expect(store.selectedRootId.value).toBe("channel:wt");
+    expect(store.activePathFilter.value).toBe("crates/lib.rs");
+    expect(mockedLog).toHaveBeenCalledTimes(1);
+    expect(mockedLog).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ rootId: "channel:wt", path: "crates/lib.rs" }),
+    );
+  });
+
+  it("switches merge commit parentIndex with separate cache entries, bounds guards, and race protection", async () => {
+    const mergeParents = ["p0sha", "p1sha"];
+    mockedDetail.mockImplementation(async (_roomId, opts) =>
+      makeDetailResponse(opts.rootId ?? "main", opts.sha, opts.parentIndex ?? 0, mergeParents),
+    );
+
+    const store = createStore({
+      roomId: "room-1",
+      roots: [makeRoot({ rootId: "main" })],
+      autoLoad: false,
+    });
+
+    await store.selectCommit("merge-sha");
+    expect(store.selectedParentIndex.value).toBe(0);
+    expect(store.commitDetail.value?.parentSha).toBe("p0sha");
+    expect(mockedDetail).toHaveBeenCalledTimes(1);
+
+    // Switching to parent 1 fetches with parentIndex=1 and caches separately
+    await store.selectCommitParentIndex(1);
+    expect(store.selectedParentIndex.value).toBe(1);
+    expect(store.commitDetail.value?.parentIndex).toBe(1);
+    expect(store.commitDetail.value?.parentSha).toBe("p1sha");
+    expect(mockedDetail).toHaveBeenCalledTimes(2);
+    expect(mockedDetail).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ sha: "merge-sha", parentIndex: 1 }),
+    );
+
+    // Out-of-bounds parentIndex is ignored without firing an API request
+    await store.selectCommitParentIndex(2);
+    await store.selectCommitParentIndex(-1);
+    expect(store.selectedParentIndex.value).toBe(1);
+    expect(mockedDetail).toHaveBeenCalledTimes(2);
+
+    // Switching back to cached parent 0 hits cache
+    await store.selectCommitParentIndex(0);
+    expect(store.commitDetail.value?.parentSha).toBe("p0sha");
+    expect(mockedDetail).toHaveBeenCalledTimes(2);
+
+    // Race: slow parent 1 refresh is aborted when user switches back to cached parent 0
+    store.clearDetailCache();
+    await store.selectCommitParentIndex(0);
+    const slowP1 = createDeferred<WorkspaceGitCommitDetailResponse>();
+    let p1Signal: AbortSignal | undefined;
+    mockedDetail.mockImplementationOnce(async (_roomId, opts) => {
+      p1Signal = opts.signal;
+      return slowP1.promise;
+    });
+    const pendingP1 = store.selectCommitParentIndex(1);
+    await store.selectCommitParentIndex(0);
+    expect(p1Signal?.aborted).toBe(true);
+    expect(store.selectedParentIndex.value).toBe(0);
+    slowP1.resolve(makeDetailResponse("main", "merge-sha", 1, mergeParents));
+    await pendingP1;
+    expect(store.commitDetail.value?.parentIndex).toBe(0);
+
+    // Refresh preserves selectedParentIndex when reloading active commit detail
+    await store.selectCommitParentIndex(1);
+    mockedDetail.mockClear();
+    await store.refresh();
+    expect(mockedDetail).toHaveBeenCalledWith(
+      "room-1",
+      expect.objectContaining({ sha: "merge-sha", parentIndex: 1 }),
+    );
+  });
+
+  it("manages commit/working compare state machine, uncommitted mutual exclusion, and compare race aborts", async () => {
+    const main = makeRoot({ rootId: "main", kind: "main" });
+    const wt = makeRoot({ rootId: "channel:wt", channelId: "wt" });
+    const roomId = ref("room-1");
+
+    const store = createStore({
+      roomId,
+      roots: [main, wt],
+      autoLoad: false,
+    });
+
+    // toggleCompareCommit sets anchor first, toggles off on repeat, then starts compare on second sha
+    await store.toggleCompareCommit("c1");
+    expect(store.compareAnchorSha.value).toBe("c1");
+    expect(store.compareTarget.value).toBeNull();
+
+    await store.toggleCompareCommit("c1");
+    expect(store.compareAnchorSha.value).toBeNull();
+
+    await store.toggleCompareCommit("c1");
+    await store.toggleCompareCommit("c2");
+    expect(store.isComparing.value).toBe(true);
+    expect(store.compareAnchorSha.value).toBeNull();
+    expect(store.compareTarget.value).toEqual({
+      baseSha: "c1",
+      headSha: "c2",
+      headIsWorking: false,
+    });
+    expect(store.compareDetail.value?.baseSha).toBe("c1");
+    expect(store.compareDetail.value?.headSha).toBe("c2");
+    expect(mockedCompare).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ rootId: "main", base: "c1", head: "c2" }),
+    );
+
+    // Exiting compare via normal commit selection leaves no stale compare anchor
+    await store.selectCommit("c3");
+    expect(store.isComparing.value).toBe(false);
+    expect(store.compareAnchorSha.value).toBeNull();
+    expect(store.selectedCommitSha.value).toBe("c3");
+
+    // Re-enter compare c1 <-> c2 to test swap and single-endpoint toggle
+    await store.startCompare("c1", "c2");
+    expect(store.compareAnchorSha.value).toBeNull();
+
+    // Swapping direction flips base and head
+    await store.swapCompareDirection();
+    expect(store.compareTarget.value).toEqual({
+      baseSha: "c2",
+      headSha: "c1",
+      headIsWorking: false,
+    });
+    expect(mockedCompare).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ base: "c2", head: "c1" }),
+    );
+
+    // Toggling one endpoint in compare exits compare and keeps remaining commit as anchor
+    await store.toggleCompareCommit("c1");
+    expect(store.compareTarget.value).toBeNull();
+    expect(store.compareAnchorSha.value).toBe("c2");
+
+    // Selecting uncommitted row is mutually exclusive with commit detail and compare
+    await store.selectCommit("c3");
+    expect(store.selectedCommitSha.value).toBe("c3");
+    store.selectUncommitted(true);
+    expect(store.uncommittedSelected.value).toBe(true);
+    expect(store.selectedCommitSha.value).toBeNull();
+    expect(store.compareTarget.value).toBeNull();
+
+    // Ctrl+clicking a commit while uncommitted is selected compares that commit with WORKING
+    await store.toggleCompareCommit("c3");
+    expect(store.uncommittedSelected.value).toBe(false);
+    expect(store.compareTarget.value).toEqual({
+      baseSha: "c3",
+      headSha: null,
+      headIsWorking: true,
+    });
+    expect(store.compareDetail.value?.headIsWorking).toBe(true);
+    expect(mockedCompare).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ base: "c3", head: "WORKING" }),
+    );
+
+    // swapCompareDirection is a no-op when comparing against WORKING
+    mockedCompare.mockClear();
+    await store.swapCompareDirection();
+    expect(mockedCompare).not.toHaveBeenCalled();
+
+    // Refresh reloads active compare target
+    await store.refresh();
+    expect(mockedCompare).toHaveBeenCalledWith(
+      "room-1",
+      expect.objectContaining({ base: "c3", head: "WORKING" }),
+    );
+
+    // Stale compare request is aborted when starting another compare or switching root/room
+    const slowCompare = createDeferred<WorkspaceGitCompareResponse>();
+    let slowSignal: AbortSignal | undefined;
+    mockedCompare.mockImplementationOnce(async (_roomId, opts) => {
+      slowSignal = opts.signal;
+      return slowCompare.promise;
+    });
+    const pendingCompare = store.startCompare("c1", "c4");
+    await store.selectRoot("channel:wt");
+    expect(slowSignal?.aborted).toBe(true);
+    expect(store.compareTarget.value).toBeNull();
+    expect(store.compareAnchorSha.value).toBeNull();
+    expect(store.compareDetail.value).toBeNull();
+    slowCompare.resolve(makeCompareResponse("main", "c1", "c4"));
+    await pendingCompare;
+    expect(store.compareDetail.value).toBeNull();
+
+    // Direct compareWithWorking + room switch cleanup
+    await store.compareWithWorking("c5");
+    expect(store.compareTarget.value?.headIsWorking).toBe(true);
+    roomId.value = "room-2";
+    await nextTick();
+    expect(store.compareTarget.value).toBeNull();
+    expect(store.compareDetail.value).toBeNull();
+    expect(store.uncommittedSelected.value).toBe(false);
+  });
+
+  it("cancels pending debounced search and author timers when clearAllFilters runs", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createStore({
+        roomId: "room-1",
+        roots: [makeRoot({ rootId: "main", kind: "main" })],
+        autoLoad: false,
+        searchDebounceMs: 220,
+      });
+      await store.loadLog();
+      mockedLog.mockClear();
+
+      store.setSearchQuery("pending-msg");
+      store.setAuthorQuery("pending-author");
+      await store.clearAllFilters();
+
+      expect(store.searchQuery.value).toBe("");
+      expect(store.activeSearchQuery.value).toBe("");
+      expect(store.authorQuery.value).toBe("");
+      expect(store.activeAuthorQuery.value).toBe("");
+      expect(mockedLog).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(300);
+      expect(mockedLog).toHaveBeenCalledTimes(1);
+      expect(store.activeSearchQuery.value).toBe("");
+      expect(store.activeAuthorQuery.value).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

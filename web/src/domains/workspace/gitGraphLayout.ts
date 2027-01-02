@@ -1,4 +1,5 @@
 export const GIT_GRAPH_PALETTE_SIZE = 10;
+export const GIT_GRAPH_UNCOMMITTED_SHA = "__uncommitted__";
 
 export type GitGraphLayoutCommitInput = {
   sha: string;
@@ -26,6 +27,7 @@ export type GitGraphEdge = {
   toLane: number;
   colorIndex: number;
   kind: GitGraphEdgeKind;
+  dashed?: boolean;
 };
 
 export type GitGraphRowLayout = {
@@ -36,11 +38,17 @@ export type GitGraphRowLayout = {
   isHead: boolean;
   isMerge: boolean;
   isRoot: boolean;
+  isUncommitted?: boolean;
   laneCount: number;
   maxLanes: number;
   passThroughRails: GitGraphRail[];
   incomingCurves: GitGraphCurve[];
   outgoingEdges: GitGraphEdge[];
+};
+
+export type UncommittedGraphRowOptions = {
+  headSha?: string | null;
+  hasHead?: boolean;
 };
 
 export type GitGraphLayoutResult = {
@@ -280,6 +288,53 @@ export function computeGitGraphLayout(
   commits: readonly GitGraphLayoutCommitInput[],
 ): GitGraphLayoutResult {
   return appendGitGraphLayout(createGitGraphLayoutState(), commits);
+}
+
+export function buildUncommittedGraphRowLayout(
+  headLane: number,
+  headColorIndex: number,
+  maxLanes: number,
+  options: UncommittedGraphRowOptions = {},
+): GitGraphRowLayout {
+  const safeHeadLane = Number.isInteger(headLane) && headLane >= 0 ? headLane : 0;
+  const safeColorIndex = Number.isInteger(headColorIndex)
+    ? ((headColorIndex % GIT_GRAPH_PALETTE_SIZE) + GIT_GRAPH_PALETTE_SIZE) % GIT_GRAPH_PALETTE_SIZE
+    : 0;
+  const safeLaneCount = Math.max(safeHeadLane + 1, 1);
+  const safeMaxLanes = Math.max(
+    Number.isInteger(maxLanes) && maxLanes > 0 ? maxLanes : 1,
+    safeLaneCount,
+  );
+  const hasHead = options.hasHead ?? true;
+  const outgoingEdges: GitGraphEdge[] = hasHead
+    ? [
+        {
+          parentSha: options.headSha?.trim() || "HEAD",
+          parentIndex: 0,
+          fromLane: safeHeadLane,
+          toLane: safeHeadLane,
+          colorIndex: safeColorIndex,
+          kind: "first-parent",
+          dashed: true,
+        },
+      ]
+    : [];
+
+  return {
+    sha: GIT_GRAPH_UNCOMMITTED_SHA,
+    rowIndex: -1,
+    lane: safeHeadLane,
+    colorIndex: safeColorIndex,
+    isHead: false,
+    isMerge: false,
+    isRoot: !hasHead,
+    isUncommitted: true,
+    laneCount: safeLaneCount,
+    maxLanes: safeMaxLanes,
+    passThroughRails: [],
+    incomingCurves: [],
+    outgoingEdges,
+  };
 }
 
 export function gitGraphLaneCenterX(

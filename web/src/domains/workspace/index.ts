@@ -7,6 +7,8 @@ export { default as WorkspaceMonacoEditor } from "./WorkspaceMonacoEditor.vue";
 export { default as WorkspaceDiffView } from "./WorkspaceDiffView.vue";
 export { default as WorkspaceGitGraphView } from "./WorkspaceGitGraphView.vue";
 export { default as WorkspaceGitGraphSvgCell } from "./WorkspaceGitGraphSvgCell.vue";
+export { default as WorkspaceGitBranchFilter } from "./WorkspaceGitBranchFilter.vue";
+export { default as WorkspaceGitChangedFiles } from "./WorkspaceGitChangedFiles.vue";
 export { default as WorkspaceGitCommitDetail } from "./WorkspaceGitCommitDetail.vue";
 export { default as WorkspaceGitActionConfirmDialog } from "./WorkspaceGitActionConfirmDialog.vue";
 export { default as WorkspaceGitBranchDialog } from "./WorkspaceGitBranchDialog.vue";
@@ -19,8 +21,11 @@ export { useWorkspaceMultiRoot } from "./useWorkspaceMultiRoot";
 export type {
   UseWorkspaceMultiRootOptions,
   WorkspaceExternalOpenPayload,
+  WorkspaceGitGraphNavigationRequest,
   WorkspaceMultiRootStore,
+  WorkspaceOpenCommitCompareDiffOptions,
   WorkspaceOpenCommitDiffOptions,
+  WorkspaceOpenCommitFileOptions,
   WorkspaceOpenFileOptions,
   WorkspaceSidebarMode,
   WorkspaceTab,
@@ -59,7 +64,9 @@ export {
   isMarkdownPath,
   isPreviewablePath,
   isSvgPath,
+  makeCommitCompareDiffTabKey,
   makeCommitDiffTabKey,
+  makeCommitFileTabKey,
   makeDirKey,
   makeTabKey,
   normalizeRelativePath,
@@ -88,10 +95,12 @@ export type { MonacoModule, MonacoReadOnlyViewOptions, MonacoThemeName } from ".
 export {
   GIT_GRAPH_DEFAULT_GEOMETRY,
   GIT_GRAPH_PALETTE_SIZE,
+  GIT_GRAPH_UNCOMMITTED_SHA,
   appendGitGraphLayout,
   buildGitGraphIncomingPath,
   buildGitGraphOutgoingPath,
   buildGitGraphPassThroughPath,
+  buildUncommittedGraphRowLayout,
   computeGitGraphLayout,
   createGitGraphLayoutState,
   gitGraphLaneCenterX,
@@ -108,7 +117,18 @@ export type {
   GitGraphLayoutState,
   GitGraphRail,
   GitGraphRowLayout,
+  UncommittedGraphRowOptions,
 } from "./gitGraphLayout";
+
+export { buildGitChangedFileTree, flattenGitChangedFileTree } from "./gitFileTree";
+export type {
+  GitChangedFileLike,
+  GitFileTreeDirNode,
+  GitFileTreeFileNode,
+  GitFileTreeFlatItem,
+  GitFileTreeNode,
+  GitFileTreeResult,
+} from "./gitFileTree";
 
 export {
   DEFAULT_GIT_GRAPH_PAGE_SIZE,
@@ -116,7 +136,9 @@ export {
   useWorkspaceGitGraph,
 } from "./useWorkspaceGitGraph";
 export type {
+  GitGraphCompareTarget,
   LoadWorkspaceGitLogOptions,
+  StartCompareOptions,
   UseWorkspaceGitGraphOptions,
   WorkspaceGitGraphStore,
 } from "./useWorkspaceGitGraph";

@@ -1361,10 +1361,17 @@ describe("workspace components and monaco config", () => {
         (item) => item.id === "change-file-reveal-in-explorer",
       )!;
       const deletedIde = deletedIds.find((item) => item.id === "change-file-open-external-ide")!;
+      const viewHistoryAction = deletedIds.find((item) => item.id === "change-file-view-history")!;
       expect(deletedReveal.disabled).toBe(true);
       expect(deletedIde.disabled).toBe(true);
       deletedReveal.onSelect();
       deletedIde.onSelect();
+      viewHistoryAction.onSelect();
+      expect(store.gitGraphNavigationRequest.value).toEqual({
+        seq: 1,
+        rootId: "channel:ch-wb",
+        path: "src/deleted.py",
+      });
       expect(onChangeExplorer).not.toHaveBeenCalled();
       expect(onChangeExternal).not.toHaveBeenCalled();
       changesMounted.unmount();
@@ -1503,5 +1510,99 @@ describe("workspace components and monaco config", () => {
       resetContextMenuForTest();
       vi.unstubAllGlobals();
     }
+  });
+
+  it("renders commit-file historical snapshots and commit-compare-diff tabs inside WorkspaceEditorStage", async () => {
+    const store = createPopulatedStore();
+    store.tabs.value = [
+      {
+        key: "main\0aaaa1111\0src/app.ts\0commit-file",
+        rootId: "main",
+        path: "src/app.ts",
+        viewKind: "commit-file",
+        name: "app.ts",
+        commitSha: "aaaa111122223333",
+        commitShortSha: "aaaa1111",
+        loading: false,
+        error: null,
+        fileData: null,
+        diffData: null,
+        commitDiffData: null,
+        commitFileData: {
+          rootId: "main",
+          sha: "aaaa111122223333",
+          shortSha: "aaaa1111",
+          path: "src/app.ts",
+          content: "export const snapshot = 1;\n",
+          size: 27,
+          isBinary: false,
+          truncated: false,
+          encoding: "utf-8",
+          lineEnding: "lf",
+          languageHint: "typescript",
+        },
+        compareDiffData: null,
+        requestSeq: 1,
+      },
+      {
+        key: "main\0bbbb2222\0WORKING\0src/app.ts\0commit-compare-diff",
+        rootId: "main",
+        path: "src/app.ts",
+        viewKind: "commit-compare-diff",
+        name: "app.ts",
+        oldPath: "src/old.ts",
+        compareBaseSha: "bbbb222233334444",
+        compareBaseShortSha: "bbbb2222",
+        compareHeadSha: null,
+        compareHeadShortSha: "WORKING",
+        compareHeadIsWorking: true,
+        loading: false,
+        error: null,
+        fileData: null,
+        diffData: null,
+        commitDiffData: null,
+        commitFileData: null,
+        compareDiffData: {
+          rootId: "main",
+          baseSha: "bbbb222233334444",
+          headSha: null,
+          headIsWorking: true,
+          path: "src/app.ts",
+          oldPath: "src/old.ts",
+          status: "R",
+          languageHint: "typescript",
+          originalExists: true,
+          modifiedExists: true,
+          originalContent: "const a = 1;\n",
+          modifiedContent: "const a = 2;\n",
+          isBinary: false,
+          truncated: false,
+          unifiedDiff: "@@ -1 +1 @@\n-const a = 1;\n+const a = 2;\n",
+        },
+        requestSeq: 1,
+      },
+    ];
+    store.activeTabKey.value = store.tabs.value[0]!.key;
+
+    const snapshotHtml = await renderToString(
+      createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
+    );
+    expect(snapshotHtml).toContain('data-view-kind="commit-file"');
+    expect(snapshotHtml).toContain('data-testid="ws-commit-file-subbar"');
+    expect(snapshotHtml).toContain("aaaa1111 · Read-only snapshot");
+    expect(snapshotHtml).toContain('data-testid="ws-commit-file-view-working"');
+    expect(snapshotHtml).toContain("TypeScript");
+    expect(snapshotHtml).toContain("UTF-8");
+
+    store.activeTabKey.value = store.tabs.value[1]!.key;
+    const compareDiffHtml = await renderToString(
+      createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
+    );
+    expect(compareDiffHtml).toContain('data-view-kind="commit-compare-diff"');
+    expect(compareDiffHtml).toContain('data-testid="ws-compare-diff-meta"');
+    expect(compareDiffHtml).toContain("bbbb2222 → Working Tree");
+    expect(compareDiffHtml).toContain("Base (bbbb2222)");
+    expect(compareDiffHtml).toContain("Working Tree");
+    expect(compareDiffHtml).toContain("src/old.ts → src/app.ts");
   });
 });

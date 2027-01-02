@@ -30,14 +30,28 @@
     <path
       v-for="edge in row.outgoingEdges"
       :key="`out-${edge.parentIndex}-${edge.fromLane}-${edge.toLane}`"
+      :class="{ 'ws-git-edge-dashed': edge.dashed }"
       :d="buildGitGraphOutgoingPath(edge, geometry)"
       :stroke="laneStroke(edge.colorIndex)"
       :stroke-width="geometry.strokeWidth"
+      :stroke-dasharray="edge.dashed ? '3 2' : undefined"
       stroke-linecap="butt"
       fill="none"
     />
 
-    <template v-if="row.isMerge && row.isHead">
+    <circle
+      v-if="row.isUncommitted"
+      class="ws-git-node-uncommitted"
+      :cx="nodeX"
+      :cy="nodeY"
+      :r="geometry.headNodeRadius"
+      fill="var(--ws-git-node-bg, hsl(var(--card)))"
+      :stroke="nodeColor"
+      stroke-width="1.8"
+      stroke-dasharray="2.4 1.8"
+    />
+
+    <template v-else-if="row.isMerge && row.isHead">
       <circle
         class="ws-git-node-merge-head"
         :cx="nodeX"

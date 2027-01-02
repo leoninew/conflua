@@ -4,11 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClientError, HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 import {
+  WORKSPACE_GIT_COMPARE_WORKING,
   buildWorkspaceRawUrl,
   fetchWorkspaceFile,
   fetchWorkspaceGitChanges,
   fetchWorkspaceGitCommitDetail,
   fetchWorkspaceGitCommitDiff,
+  fetchWorkspaceGitCommitFile,
+  fetchWorkspaceGitCompare,
+  fetchWorkspaceGitCompareDiff,
   fetchWorkspaceGitDiff,
   fetchWorkspaceGitLog,
   fetchWorkspaceGitRefs,
@@ -34,6 +38,9 @@ import type {
   WorkspaceGitChangesResponse,
   WorkspaceGitCommitDetailResponse,
   WorkspaceGitCommitDiffResponse,
+  WorkspaceGitCommitFileResponse,
+  WorkspaceGitCompareDiffResponse,
+  WorkspaceGitCompareResponse,
   WorkspaceGitDiffResponse,
   WorkspaceGitLogResponse,
   WorkspaceGitRefsResponse,
@@ -283,6 +290,66 @@ const GIT_COMMIT_DIFF_FIXTURE: WorkspaceGitCommitDiffResponse = {
   parentSha: "5f88f5900123456789abcdef0123456789abcdef",
   path: "web/src/services/workspaceFilesApi.ts",
   oldPath: "web/src/services/oldWorkspaceFilesApi.ts",
+  status: "R",
+  languageHint: "typescript",
+  originalExists: true,
+  modifiedExists: true,
+  originalContent: "export const a = 1;\n",
+  modifiedContent: "export const a = 2;\n",
+  isBinary: false,
+  truncated: false,
+  unifiedDiff: "@@ -1 +1 @@\n-export const a = 1;\n+export const a = 2;\n",
+};
+
+const GIT_COMMIT_FILE_FIXTURE: WorkspaceGitCommitFileResponse = {
+  rootId: "main",
+  sha: "d571d62c0123456789abcdef0123456789abcdef",
+  shortSha: "d571d62c",
+  path: "crates/conflua-workspace/src/git.rs",
+  content: "pub fn ok() {}\n",
+  size: 15,
+  isBinary: false,
+  truncated: false,
+  encoding: "utf-8",
+  lineEnding: "lf",
+  languageHint: "rust",
+};
+
+const GIT_COMPARE_FIXTURE: WorkspaceGitCompareResponse = {
+  rootId: "main",
+  baseSha: "5f88f5900123456789abcdef0123456789abcdef",
+  headSha: "d571d62c0123456789abcdef0123456789abcdef",
+  headIsWorking: false,
+  baseCommit: {
+    ...GIT_LOG_FIXTURE.commits[0]!,
+    sha: "5f88f5900123456789abcdef0123456789abcdef",
+    shortSha: "5f88f590",
+    isHead: false,
+    refs: [],
+  },
+  headCommit: GIT_LOG_FIXTURE.commits[0]!,
+  files: [
+    {
+      path: "web/src/services/workspaceFilesApi.ts",
+      oldPath: null,
+      status: "M",
+      insertions: 18,
+      deletions: 3,
+      isBinary: false,
+    },
+  ],
+  totalFiles: 1,
+  truncated: false,
+  stats: { insertions: 18, deletions: 3 },
+};
+
+const GIT_COMPARE_DIFF_FIXTURE: WorkspaceGitCompareDiffResponse = {
+  rootId: "main",
+  baseSha: "5f88f5900123456789abcdef0123456789abcdef",
+  headSha: "d571d62c0123456789abcdef0123456789abcdef",
+  headIsWorking: false,
+  path: "web/src/services/workspaceFilesApi.ts",
+  oldPath: "web/src/services/old.ts",
   status: "R",
   languageHint: "typescript",
   originalExists: true,
@@ -1091,5 +1158,302 @@ describe("workspaceFilesApi", () => {
       gitStderr: "error: commit is a merge but no -m option was given.",
       requestId: "req_cp_merge",
     });
+  });
+
+  it("sends Stage 1 git log multi-branch, order, first_parent, author, path, and parent_index contracts", async () => {
+    const controller = new AbortController();
+
+    let transport = respond(GIT_LOG_FIXTURE);
+    await expect(
+      fetchWorkspaceGitLog("room-1", {
+        rootId: "channel:ch-wb",
+        branches: [" develop ", "main", "develop", "   ", "origin/main"],
+        includeRemotes: true,
+        order: "author-date",
+        firstParent: true,
+        author: "  Leon  ",
+        path: "  web/src/services/workspaceFilesApi.ts  ",
+        query: "feat",
+        limit: 50,
+        skip: 0,
+        signal: controller.signal,
+      }),
+    ).resolves.toEqual(GIT_LOG_FIXTURE);
+
+    const logUrl = new URL(apiClient.getUri(transport.mock.calls[0][0]), "https://example.test");
+    expect(logUrl.pathname).toBe("/api/room/room-1/workspace/git/log");
+    expect(Object.fromEntries(logUrl.searchParams)).toEqual({
+      root_id: "channel:ch-wb",
+      branches: "develop,main,origin/main",
+      include_remotes: "true",
+      q: "feat",
+      author: "Leon",
+      path: "web/src/services/workspaceFilesApi.ts",
+      order: "author-date",
+      first_parent: "true",
+      limit: "50",
+      skip: "0",
+    });
+
+    // Blank branches / author / path are omitted
+    transport = respond(GIT_LOG_FIXTURE);
+    await fetchWorkspaceGitLog("room-1", {
+      branches: [" ", ""],
+      author: "  ",
+      path: "  ",
+      order: "date",
+      firstParent: false,
+    });
+    const cleanLogUrl = new URL(
+      apiClient.getUri(transport.mock.calls[0][0]),
+      "https://example.test",
+    );
+    expect(Object.fromEntries(cleanLogUrl.searchParams)).toEqual({
+      root_id: "main",
+      order: "date",
+      first_parent: "false",
+    });
+
+    // Commit detail & diff with parent_index and new response fields
+    const mergeDetail: WorkspaceGitCommitDetailResponse = {
+      ...GIT_COMMIT_DETAIL_FIXTURE,
+      parents: [
+        "5f88f5900123456789abcdef0123456789abcdef",
+        "9a11b22c0123456789abcdef0123456789abcdef",
+      ],
+      parentIndex: 1,
+      parentSha: "9a11b22c0123456789abcdef0123456789abcdef",
+    };
+    transport = respond(mergeDetail);
+    await expect(
+      fetchWorkspaceGitCommitDetail("room-1", {
+        rootId: "main",
+        sha: "d571d62c",
+        parentIndex: 1,
+        signal: controller.signal,
+      }),
+    ).resolves.toEqual(mergeDetail);
+    const detailUrl = new URL(apiClient.getUri(transport.mock.calls[0][0]), "https://example.test");
+    expect(Object.fromEntries(detailUrl.searchParams)).toEqual({
+      root_id: "main",
+      parent_index: "1",
+    });
+
+    const mergeDiff: WorkspaceGitCommitDiffResponse = {
+      ...GIT_COMMIT_DIFF_FIXTURE,
+      parentIndex: 1,
+      parentSha: "9a11b22c0123456789abcdef0123456789abcdef",
+    };
+    transport = respond(mergeDiff);
+    await expect(
+      fetchWorkspaceGitCommitDiff("room-1", {
+        rootId: "main",
+        sha: "d571d62c",
+        path: "web/src/services/workspaceFilesApi.ts",
+        parentIndex: 1,
+      }),
+    ).resolves.toEqual(mergeDiff);
+    const diffUrl = new URL(apiClient.getUri(transport.mock.calls[0][0]), "https://example.test");
+    expect(Object.fromEntries(diffUrl.searchParams)).toEqual({
+      root_id: "main",
+      path: "web/src/services/workspaceFilesApi.ts",
+      parent_index: "1",
+    });
+
+    // Rejects invalid client-side and server-side parentIndex / parentSha
+    await expect(
+      fetchWorkspaceGitCommitDetail("room-1", { sha: "d571d62c", parentIndex: -1 }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+    await expect(
+      fetchWorkspaceGitCommitDiff("room-1", { sha: "d571d62c", path: "a.ts", parentIndex: 1.5 }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+
+    respond({ ...mergeDetail, parentIndex: -1 });
+    await expect(
+      fetchWorkspaceGitCommitDetail("room-1", { sha: "d571d62c" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+
+    respond({ ...mergeDetail, parentSha: 42 });
+    await expect(
+      fetchWorkspaceGitCommitDetail("room-1", { sha: "d571d62c" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+
+    respond({ ...mergeDiff, parentIndex: 0.5 });
+    await expect(
+      fetchWorkspaceGitCommitDiff("room-1", { sha: "d571d62c", path: "a.ts" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+  });
+
+  it("fetches commit file snapshots, compare summaries, and compare diffs with strict guards and proxy routing", async () => {
+    const controller = new AbortController();
+
+    // Commit file snapshot
+    let transport = respond(GIT_COMMIT_FILE_FIXTURE);
+    await expect(
+      fetchWorkspaceGitCommitFile("room-1", {
+        rootId: "main",
+        sha: "d571d62c",
+        path: "crates/conflua-workspace/src/git.rs",
+        signal: controller.signal,
+      }),
+    ).resolves.toEqual(GIT_COMMIT_FILE_FIXTURE);
+    const fileUrl = new URL(apiClient.getUri(transport.mock.calls[0][0]), "https://example.test");
+    expect(fileUrl.pathname).toBe("/api/room/room-1/workspace/git/commits/d571d62c/file");
+    expect(Object.fromEntries(fileUrl.searchParams)).toEqual({
+      root_id: "main",
+      path: "crates/conflua-workspace/src/git.rs",
+    });
+
+    // Commit-to-commit compare
+    transport = respond(GIT_COMPARE_FIXTURE);
+    await expect(
+      fetchWorkspaceGitCompare("room-1", {
+        rootId: "channel:ch-wb",
+        base: "5f88f590",
+        head: "d571d62c",
+        signal: controller.signal,
+      }),
+    ).resolves.toEqual(GIT_COMPARE_FIXTURE);
+    const compareUrl = new URL(
+      apiClient.getUri(transport.mock.calls[0][0]),
+      "https://example.test",
+    );
+    expect(compareUrl.pathname).toBe("/api/room/room-1/workspace/git/compare");
+    expect(Object.fromEntries(compareUrl.searchParams)).toEqual({
+      root_id: "channel:ch-wb",
+      base: "5f88f590",
+      head: "d571d62c",
+    });
+
+    // Commit-to-WORKING compare
+    const workingCompare: WorkspaceGitCompareResponse = {
+      ...GIT_COMPARE_FIXTURE,
+      headSha: null,
+      headIsWorking: true,
+      headCommit: null,
+    };
+    transport = respond(workingCompare);
+    await expect(
+      fetchWorkspaceGitCompare("room-1", {
+        base: "5f88f590",
+        head: WORKSPACE_GIT_COMPARE_WORKING,
+      }),
+    ).resolves.toEqual(workingCompare);
+    const workingUrl = new URL(
+      apiClient.getUri(transport.mock.calls[0][0]),
+      "https://example.test",
+    );
+    expect(Object.fromEntries(workingUrl.searchParams)).toEqual({
+      root_id: "main",
+      base: "5f88f590",
+      head: "WORKING",
+    });
+
+    // Compare diff (with optional old_path) and WORKING mode
+    transport = respond(GIT_COMPARE_DIFF_FIXTURE);
+    await expect(
+      fetchWorkspaceGitCompareDiff("room-1", {
+        rootId: "main",
+        base: "5f88f590",
+        head: "d571d62c",
+        path: "web/src/services/workspaceFilesApi.ts",
+        oldPath: "web/src/services/old.ts",
+        signal: controller.signal,
+      }),
+    ).resolves.toEqual(GIT_COMPARE_DIFF_FIXTURE);
+    const compareDiffUrl = new URL(
+      apiClient.getUri(transport.mock.calls[0][0]),
+      "https://example.test",
+    );
+    expect(compareDiffUrl.pathname).toBe("/api/room/room-1/workspace/git/compare/diff");
+    expect(Object.fromEntries(compareDiffUrl.searchParams)).toEqual({
+      root_id: "main",
+      base: "5f88f590",
+      head: "d571d62c",
+      path: "web/src/services/workspaceFilesApi.ts",
+      old_path: "web/src/services/old.ts",
+    });
+
+    const workingDiff: WorkspaceGitCompareDiffResponse = {
+      ...GIT_COMPARE_DIFF_FIXTURE,
+      headSha: null,
+      headIsWorking: true,
+      oldPath: null,
+    };
+    transport = respond(workingDiff);
+    await expect(
+      fetchWorkspaceGitCompareDiff("room-1", {
+        base: "5f88f590",
+        head: WORKSPACE_GIT_COMPARE_WORKING,
+        path: "web/src/services/workspaceFilesApi.ts",
+        oldPath: "  ",
+      }),
+    ).resolves.toEqual(workingDiff);
+
+    // Remote proxy routing for all three new endpoints
+    selectDesktopPeer(desktopPeer({ targetId: "peer-remote-3" }));
+    const fileProxy = respond(GIT_COMMIT_FILE_FIXTURE);
+    await fetchWorkspaceGitCommitFile("room/3", { sha: "d571d62c", path: "a.rs" });
+    expect(fileProxy.mock.calls[0][0].url).toBe(
+      "/local/remote-proxy/peer-remote-3/api/room/room%2F3/workspace/git/commits/d571d62c/file",
+    );
+
+    const compareProxy = respond(GIT_COMPARE_FIXTURE);
+    await fetchWorkspaceGitCompare("room/3", { base: "5f88f590", head: "d571d62c" });
+    expect(compareProxy.mock.calls[0][0].url).toBe(
+      "/local/remote-proxy/peer-remote-3/api/room/room%2F3/workspace/git/compare",
+    );
+
+    const compareDiffProxy = respond(GIT_COMPARE_DIFF_FIXTURE);
+    await fetchWorkspaceGitCompareDiff("room/3", {
+      base: "5f88f590",
+      head: "d571d62c",
+      path: "a.ts",
+    });
+    expect(compareDiffProxy.mock.calls[0][0].url).toBe(
+      "/local/remote-proxy/peer-remote-3/api/room/room%2F3/workspace/git/compare/diff",
+    );
+
+    // Client-side required parameter guards
+    resetRemoteContextForTest();
+    await expect(
+      fetchWorkspaceGitCommitFile("room-1", { sha: "  ", path: "a.rs" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+    await expect(
+      fetchWorkspaceGitCommitFile("room-1", { sha: "d571d62c", path: "" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+    await expect(
+      fetchWorkspaceGitCompare("room-1", { base: "", head: "d571d62c" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+    await expect(
+      fetchWorkspaceGitCompare("room-1", { base: "5f88f590", head: "  " }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+    await expect(
+      fetchWorkspaceGitCompareDiff("room-1", { base: "5f88f590", head: "d571d62c", path: " " }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+
+    // Server-side contract guard mismatches
+    respond({ ...GIT_COMMIT_FILE_FIXTURE, size: -5 });
+    await expect(
+      fetchWorkspaceGitCommitFile("room-1", { sha: "d571d62c", path: "a.rs" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+
+    // headIsWorking=true requires headSha=null and headCommit=null
+    respond({ ...workingCompare, headSha: "d571d62c" });
+    await expect(
+      fetchWorkspaceGitCompare("room-1", { base: "5f88f590", head: "WORKING" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+
+    // headIsWorking=false requires non-empty headSha and valid headCommit
+    respond({ ...GIT_COMPARE_FIXTURE, headCommit: null });
+    await expect(
+      fetchWorkspaceGitCompare("room-1", { base: "5f88f590", head: "d571d62c" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
+
+    // Compare diff headIsWorking consistency guard
+    respond({ ...workingDiff, headSha: "d571d62c" });
+    await expect(
+      fetchWorkspaceGitCompareDiff("room-1", { base: "5f88f590", head: "WORKING", path: "a.ts" }),
+    ).rejects.toMatchObject({ kind: "contract_mismatch" });
   });
 });

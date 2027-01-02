@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   GIT_GRAPH_DEFAULT_GEOMETRY,
   GIT_GRAPH_PALETTE_SIZE,
+  GIT_GRAPH_UNCOMMITTED_SHA,
   appendGitGraphLayout,
   buildGitGraphIncomingPath,
   buildGitGraphOutgoingPath,
   buildGitGraphPassThroughPath,
+  buildUncommittedGraphRowLayout,
   computeGitGraphLayout,
   createGitGraphLayoutState,
   gitGraphLaneCenterX,
@@ -285,5 +287,78 @@ describe("gitGraphLayout", () => {
     expect(buildGitGraphOutgoingPath({ fromLane: 0, toLane: 2 })).toBe(
       "M 12 14 C 12 21, 44 21, 44 28",
     );
+  });
+
+  it("builds top uncommitted changes virtual row with dashed edge aligned to HEAD lane", () => {
+    const graph = computeGitGraphLayout([
+      { sha: "head-sha", parents: ["parent-sha"], isHead: true },
+      { sha: "parent-sha", parents: [] },
+    ]);
+    const headRow = graph.rows[0]!;
+
+    const uncommitted = buildUncommittedGraphRowLayout(
+      headRow.lane,
+      headRow.colorIndex,
+      graph.maxLanes,
+    );
+    expect(uncommitted).toEqual({
+      sha: GIT_GRAPH_UNCOMMITTED_SHA,
+      rowIndex: -1,
+      lane: 0,
+      colorIndex: 0,
+      isHead: false,
+      isMerge: false,
+      isRoot: false,
+      isUncommitted: true,
+      laneCount: 1,
+      maxLanes: 1,
+      passThroughRails: [],
+      incomingCurves: [],
+      outgoingEdges: [
+        {
+          parentSha: "HEAD",
+          parentIndex: 0,
+          fromLane: 0,
+          toLane: 0,
+          colorIndex: 0,
+          kind: "first-parent",
+          dashed: true,
+        },
+      ],
+    });
+    expect(buildGitGraphOutgoingPath(uncommitted.outgoingEdges[0]!)).toBe("M 12 14 L 12 28");
+    expect(headRow.isUncommitted).toBeUndefined();
+    expect(headRow.outgoingEdges[0]?.dashed).toBeUndefined();
+
+    // Multi-branch view where HEAD sits on a non-zero lane with custom headSha
+    const sideHeadRow = buildUncommittedGraphRowLayout(2, 4, 5, { headSha: "abc12345" });
+    expect(sideHeadRow.lane).toBe(2);
+    expect(sideHeadRow.colorIndex).toBe(4);
+    expect(sideHeadRow.laneCount).toBe(3);
+    expect(sideHeadRow.maxLanes).toBe(5);
+    expect(sideHeadRow.outgoingEdges).toEqual([
+      {
+        parentSha: "abc12345",
+        parentIndex: 0,
+        fromLane: 2,
+        toLane: 2,
+        colorIndex: 4,
+        kind: "first-parent",
+        dashed: true,
+      },
+    ]);
+
+    // Unborn repository (no HEAD commit yet) renders uncommitted node as root without outgoing edge
+    const unborn = buildUncommittedGraphRowLayout(0, 0, 1, { hasHead: false });
+    expect(unborn.isUncommitted).toBe(true);
+    expect(unborn.isRoot).toBe(true);
+    expect(unborn.outgoingEdges).toEqual([]);
+
+    // Sanitizes invalid negative lane / color / maxLanes inputs safely
+    const sanitized = buildUncommittedGraphRowLayout(-3, -1, 0);
+    expect(sanitized.lane).toBe(0);
+    expect(sanitized.colorIndex).toBe(GIT_GRAPH_PALETTE_SIZE - 1);
+    expect(sanitized.laneCount).toBe(1);
+    expect(sanitized.maxLanes).toBe(1);
   });
 });

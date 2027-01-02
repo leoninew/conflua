@@ -11,13 +11,7 @@
           :aria-selected="tab.key === workspace.activeTabKey.value"
           :data-tab-key="tab.key"
           :data-view-kind="tab.viewKind"
-          :title="
-            tab.viewKind === 'git-graph'
-              ? t('workspace.gitGraph.tabTitle')
-              : tab.viewKind === 'commit-diff'
-                ? `${tab.path} @ ${tab.commitShortSha || tab.commitSha?.slice(0, 8) || ''}`
-                : tab.path
-          "
+          :title="tabTitle(tab)"
           tabindex="0"
           @click="workspace.selectTab(tab.key)"
           @auxclick.middle.prevent="workspace.closeTab(tab.key)"
@@ -31,7 +25,17 @@
             aria-hidden="true"
           />
           <FileDiff
-            v-else-if="tab.viewKind === 'diff' || tab.viewKind === 'commit-diff'"
+            v-else-if="
+              tab.viewKind === 'diff' ||
+              tab.viewKind === 'commit-diff' ||
+              tab.viewKind === 'commit-compare-diff'
+            "
+            class="ws-tab-icon"
+            :size="14"
+            aria-hidden="true"
+          />
+          <History
+            v-else-if="tab.viewKind === 'commit-file'"
             class="ws-tab-icon"
             :size="14"
             aria-hidden="true"
@@ -181,6 +185,35 @@
               }}
             </span>
           </template>
+          <template v-else-if="activeTab.viewKind === 'commit-compare-diff'">
+            <span
+              class="ws-commit-diff-chip"
+              data-testid="ws-compare-diff-meta"
+              :title="activeCompareDiffRangeTitle"
+            >
+              <span v-if="activeTab.compareDiffData?.status" class="ws-commit-diff-status">
+                {{ formatStatusLetter(activeTab.compareDiffData.status) }}
+              </span>
+              <span>{{ activeCompareDiffRangeText }}</span>
+            </span>
+            <span
+              v-if="activeTab.compareDiffData?.oldPath"
+              class="ws-commit-diff-rename"
+              :title="
+                t('workspace.gitGraph.commitDiffRenameLabel', {
+                  oldPath: activeTab.compareDiffData.oldPath,
+                  path: activeTab.compareDiffData.path,
+                })
+              "
+            >
+              {{
+                t("workspace.gitGraph.commitDiffRenameLabel", {
+                  oldPath: activeTab.compareDiffData.oldPath,
+                  path: activeTab.compareDiffData.path,
+                })
+              }}
+            </span>
+          </template>
           <span v-else-if="activeDiffStats" class="ws-diff-stats">
             <span v-if="activeDiffStats.insertions > 0" class="ws-stat-pill is-add">
               +{{ activeDiffStats.insertions }}
@@ -253,6 +286,42 @@
             :title="t('workspace.stage.viewSourceFile')"
             :aria-label="t('workspace.stage.viewSourceFile')"
             data-testid="ws-diff-view-source"
+            @click="workspace.openFile(activeTab.rootId, activeTab.path, { viewKind: 'source' })"
+          >
+            <FileText :size="14" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-else-if="activeTab.viewKind === 'commit-file'"
+        class="ws-sub-bar"
+        data-testid="ws-commit-file-subbar"
+      >
+        <div class="ws-sub-bar-left">
+          <span
+            class="ws-commit-diff-chip"
+            data-testid="ws-commit-file-meta"
+            :title="activeTab.commitSha || ''"
+          >
+            {{
+              t("workspace.gitGraph.commitFileSnapshotBadge", {
+                sha: activeTab.commitShortSha || activeTab.commitSha?.slice(0, 8) || "",
+              })
+            }}
+          </span>
+          <span class="ws-commit-diff-rename" :title="activeTab.path">
+            {{ activeTab.path }}
+          </span>
+        </div>
+
+        <div class="ws-sub-bar-right">
+          <button
+            type="button"
+            class="ws-icon-action"
+            :title="t('workspace.gitGraph.fileMenuViewWorkingFile')"
+            :aria-label="t('workspace.gitGraph.fileMenuViewWorkingFile')"
+            data-testid="ws-commit-file-view-working"
             @click="workspace.openFile(activeTab.rootId, activeTab.path, { viewKind: 'source' })"
           >
             <FileText :size="14" aria-hidden="true" />
@@ -367,7 +436,7 @@
           </template>
         </template>
 
-        <template v-else-if="activeTab.fileData">
+        <template v-else-if="activeFileData">
           <div v-if="isInlineImagePreview" class="ws-image-stage" data-testid="ws-image-preview">
             <div v-if="imageLoadError || !activeImageUrl" class="ws-guard-card">
               <FileWarning :size="22" aria-hidden="true" />
@@ -403,13 +472,13 @@
             </div>
           </div>
 
-          <div v-else-if="activeTab.fileData.isBinary" class="ws-guard-card">
+          <div v-else-if="activeFileData.isBinary" class="ws-guard-card">
             <FileWarning :size="22" aria-hidden="true" />
             <p class="ws-guard-title">{{ t("workspace.stage.binaryTitle") }}</p>
             <p class="ws-guard-hint">
               {{
                 t("workspace.stage.binaryHint", {
-                  size: formatFileSize(activeTab.fileData.size),
+                  size: formatFileSize(activeFileData.size),
                 })
               }}
             </p>
@@ -424,13 +493,13 @@
             </button>
           </div>
 
-          <div v-else-if="activeTab.fileData.truncated" class="ws-guard-card">
+          <div v-else-if="activeFileData.truncated" class="ws-guard-card">
             <FileWarning :size="22" aria-hidden="true" />
             <p class="ws-guard-title">{{ t("workspace.stage.truncatedTitle") }}</p>
             <p class="ws-guard-hint">
               {{
                 t("workspace.stage.truncatedHint", {
-                  size: formatFileSize(activeTab.fileData.size),
+                  size: formatFileSize(activeFileData.size),
                 })
               }}
             </p>
@@ -448,7 +517,7 @@
           <WorkspaceMarkdownView
             v-else-if="activeTab.viewKind === 'preview'"
             :cache-key="activeTab.key"
-            :content="activeTab.fileData.content"
+            :content="activeFileData.content"
             :path="activeTab.path"
             :room-id="workspace.roomId.value"
             :root-id="activeTab.rootId"
@@ -466,8 +535,8 @@
           <WorkspaceMonacoEditor
             v-else
             :cache-key="activeTab.key"
-            :content="activeTab.fileData.content"
-            :language="inferLanguageFromPath(activeTab.path, activeTab.fileData.languageHint)"
+            :content="activeFileData.content"
+            :language="inferLanguageFromPath(activeTab.path, activeFileData.languageHint)"
             :path="activeTab.path"
             :line="activeTab.target?.line"
             :column="activeTab.target?.column"
@@ -495,17 +564,17 @@
               }}
             </span>
           </template>
-          <template v-else-if="isInlineImagePreview && activeTab.fileData">
+          <template v-else-if="isInlineImagePreview && activeFileData">
             <template v-if="imageNaturalSize">
               <span>{{ imageNaturalSize.width }} × {{ imageNaturalSize.height }}</span>
               <span class="ws-status-sep">·</span>
             </template>
-            <span>{{ formatFileSize(activeTab.fileData.size) }}</span>
+            <span>{{ formatFileSize(activeFileData.size) }}</span>
           </template>
-          <template v-else-if="activeTab.fileData">
-            <span>{{ activeTab.fileData.encoding.toUpperCase() }}</span>
+          <template v-else-if="activeFileData">
+            <span>{{ activeFileData.encoding.toUpperCase() }}</span>
             <span class="ws-status-sep">·</span>
-            <span>{{ activeTab.fileData.lineEnding.toUpperCase() }}</span>
+            <span>{{ activeFileData.lineEnding.toUpperCase() }}</span>
           </template>
           <span v-if="hasStatusRightMeta" class="ws-status-sep">·</span>
           <span>{{ t("workspace.stage.statusReadonlyMode") }}</span>
@@ -536,6 +605,7 @@
     FileText,
     FileWarning,
     GitBranch,
+    History,
     LoaderCircle,
     RefreshCw,
     X,
@@ -615,7 +685,10 @@
   );
   const isGitGraphTabActive = computed(() => activeTab.value?.viewKind === "git-graph");
   const isActiveDiffTab = computed(
-    () => activeTab.value?.viewKind === "diff" || activeTab.value?.viewKind === "commit-diff",
+    () =>
+      activeTab.value?.viewKind === "diff" ||
+      activeTab.value?.viewKind === "commit-diff" ||
+      activeTab.value?.viewKind === "commit-compare-diff",
   );
   const activeDiffData = computed(() => {
     const tab = activeTab.value;
@@ -625,28 +698,70 @@
     if (tab.viewKind === "commit-diff") {
       return tab.commitDiffData;
     }
+    if (tab.viewKind === "commit-compare-diff") {
+      return tab.compareDiffData ?? null;
+    }
     if (tab.viewKind === "diff") {
       return tab.diffData;
     }
     return null;
   });
+  const activeFileData = computed(() => {
+    const tab = activeTab.value;
+    if (!tab) {
+      return null;
+    }
+    if (tab.viewKind === "commit-file") {
+      return tab.commitFileData ?? null;
+    }
+    return tab.fileData;
+  });
   const activeDiffOriginalLabel = computed(() => {
     const tab = activeTab.value;
-    if (!tab || tab.viewKind !== "commit-diff" || !tab.commitDiffData) {
+    if (!tab) {
       return undefined;
     }
-    const parentSha = tab.commitDiffData.parentSha;
-    return parentSha
-      ? t("workspace.gitGraph.diffParentLabel", { sha: parentSha.slice(0, 8) })
-      : t("workspace.gitGraph.diffRootEmptyLabel");
+    if (tab.viewKind === "commit-diff" && tab.commitDiffData) {
+      const parentSha = tab.commitDiffData.parentSha;
+      return parentSha
+        ? t("workspace.gitGraph.diffParentLabel", { sha: parentSha.slice(0, 8) })
+        : t("workspace.gitGraph.diffRootEmptyLabel");
+    }
+    if (tab.viewKind === "commit-compare-diff") {
+      const baseShort =
+        tab.compareBaseShortSha ||
+        tab.compareDiffData?.baseSha.slice(0, 8) ||
+        tab.compareBaseSha?.slice(0, 8) ||
+        "";
+      return baseShort
+        ? t("workspace.gitGraph.compareDiffBaseLabel", { sha: baseShort })
+        : undefined;
+    }
+    return undefined;
   });
   const activeDiffModifiedLabel = computed(() => {
     const tab = activeTab.value;
-    if (!tab || tab.viewKind !== "commit-diff" || !tab.commitDiffData) {
+    if (!tab) {
       return undefined;
     }
-    const shortSha = tab.commitShortSha || tab.commitDiffData.sha.slice(0, 8);
-    return t("workspace.gitGraph.diffCommitLabel", { sha: shortSha });
+    if (tab.viewKind === "commit-diff" && tab.commitDiffData) {
+      const shortSha = tab.commitShortSha || tab.commitDiffData.sha.slice(0, 8);
+      return t("workspace.gitGraph.diffCommitLabel", { sha: shortSha });
+    }
+    if (tab.viewKind === "commit-compare-diff") {
+      if (tab.compareHeadIsWorking || tab.compareDiffData?.headIsWorking) {
+        return t("workspace.gitGraph.compareDiffWorkingLabel");
+      }
+      const headShort =
+        tab.compareHeadShortSha ||
+        tab.compareDiffData?.headSha?.slice(0, 8) ||
+        tab.compareHeadSha?.slice(0, 8) ||
+        "";
+      return headShort
+        ? t("workspace.gitGraph.compareDiffHeadLabel", { sha: headShort })
+        : undefined;
+    }
+    return undefined;
   });
   const activeCommitDiffRangeText = computed(() => {
     const tab = activeTab.value;
@@ -674,6 +789,37 @@
     }
     return data.parentSha ? `${data.parentSha} → ${data.sha}` : data.sha;
   });
+  const activeCompareDiffRangeText = computed(() => {
+    const tab = activeTab.value;
+    if (!tab || tab.viewKind !== "commit-compare-diff") {
+      return "";
+    }
+    const baseShort =
+      tab.compareBaseShortSha ||
+      tab.compareDiffData?.baseSha.slice(0, 8) ||
+      tab.compareBaseSha?.slice(0, 8) ||
+      "";
+    const headLabel =
+      tab.compareHeadIsWorking || tab.compareDiffData?.headIsWorking
+        ? t("workspace.gitGraph.compareDiffWorkingLabel")
+        : tab.compareHeadShortSha ||
+          tab.compareDiffData?.headSha?.slice(0, 8) ||
+          tab.compareHeadSha?.slice(0, 8) ||
+          "";
+    return `${baseShort} → ${headLabel}`;
+  });
+  const activeCompareDiffRangeTitle = computed(() => {
+    const tab = activeTab.value;
+    if (!tab || tab.viewKind !== "commit-compare-diff") {
+      return "";
+    }
+    const baseFull = tab.compareDiffData?.baseSha ?? tab.compareBaseSha ?? "";
+    const headFull =
+      tab.compareHeadIsWorking || tab.compareDiffData?.headIsWorking
+        ? t("workspace.gitGraph.compareDiffWorkingLabel")
+        : (tab.compareDiffData?.headSha ?? tab.compareHeadSha ?? "");
+    return `${baseFull} → ${headFull}`;
+  });
   const hasActiveTabContentActions = computed(
     () => activeTab.value !== null && activeTab.value.viewKind !== "git-graph",
   );
@@ -681,8 +827,7 @@
   const isActiveTabNotFoundError = computed(
     () =>
       activeTab.value !== null &&
-      activeTab.value.viewKind !== "diff" &&
-      activeTab.value.viewKind !== "commit-diff" &&
+      !isActiveDiffTab.value &&
       activeTab.value.viewKind !== "git-graph" &&
       isWorkspaceFileNotFoundError(activeTab.value.error),
   );
@@ -692,15 +837,15 @@
     if (!tab || tab.viewKind === "git-graph") {
       return false;
     }
-    return tab.viewKind === "diff" || tab.viewKind === "commit-diff" || tab.fileData !== null;
+    return isActiveDiffTab.value || activeFileData.value !== null;
   });
 
   const isInlineImagePreview = computed(() => {
     const tab = activeTab.value;
     if (
       !tab ||
-      tab.viewKind === "diff" ||
-      tab.viewKind === "commit-diff" ||
+      isActiveDiffTab.value ||
+      tab.viewKind === "commit-file" ||
       tab.viewKind === "git-graph" ||
       !isImagePath(tab.path)
     ) {
@@ -768,11 +913,33 @@
     const hint =
       tab.viewKind === "commit-diff"
         ? tab.commitDiffData?.languageHint
-        : tab.viewKind === "diff"
-          ? tab.diffData?.languageHint
-          : tab.fileData?.languageHint;
+        : tab.viewKind === "commit-compare-diff"
+          ? tab.compareDiffData?.languageHint
+          : tab.viewKind === "commit-file"
+            ? tab.commitFileData?.languageHint
+            : tab.viewKind === "diff"
+              ? tab.diffData?.languageHint
+              : tab.fileData?.languageHint;
     return formatLanguageLabel(tab.path, hint);
   });
+
+  function tabTitle(tab: WorkspaceTab): string {
+    if (tab.viewKind === "git-graph") {
+      return t("workspace.gitGraph.tabTitle");
+    }
+    if (tab.viewKind === "commit-diff" || tab.viewKind === "commit-file") {
+      const shortSha = tab.commitShortSha || tab.commitSha?.slice(0, 8) || "";
+      return shortSha ? `${tab.path} @ ${shortSha}` : tab.path;
+    }
+    if (tab.viewKind === "commit-compare-diff") {
+      const baseShort = tab.compareBaseShortSha || tab.compareBaseSha?.slice(0, 8) || "";
+      const headLabel = tab.compareHeadIsWorking
+        ? t("workspace.gitGraph.compareDiffWorkingLabel")
+        : tab.compareHeadShortSha || tab.compareHeadSha?.slice(0, 8) || "";
+      return `${tab.path} (${baseShort} → ${headLabel})`;
+    }
+    return tab.path;
+  }
 
   function tabLabel(tab: WorkspaceTab): string {
     if (tab.viewKind === "git-graph") {
@@ -782,6 +949,25 @@
       const shortSha = tab.commitShortSha || tab.commitSha?.slice(0, 8) || "";
       return shortSha
         ? t("workspace.gitGraph.tabCommitDiff", { name: tab.name, sha: shortSha })
+        : tab.name;
+    }
+    if (tab.viewKind === "commit-file") {
+      const shortSha = tab.commitShortSha || tab.commitSha?.slice(0, 8) || "";
+      return shortSha
+        ? t("workspace.gitGraph.tabCommitFile", { name: tab.name, sha: shortSha })
+        : tab.name;
+    }
+    if (tab.viewKind === "commit-compare-diff") {
+      const baseShort = tab.compareBaseShortSha || tab.compareBaseSha?.slice(0, 8) || "";
+      const headLabel = tab.compareHeadIsWorking
+        ? t("workspace.gitGraph.compareDiffWorkingLabel")
+        : tab.compareHeadShortSha || tab.compareHeadSha?.slice(0, 8) || "";
+      return baseShort && headLabel
+        ? t("workspace.gitGraph.tabCompareDiff", {
+            name: tab.name,
+            base: baseShort,
+            head: headLabel,
+          })
         : tab.name;
     }
     if (tab.viewKind === "preview") {
@@ -811,27 +997,37 @@
     imageNaturalSize.value = null;
   }
 
+  function resolveTabDiffData(tab: WorkspaceTab) {
+    if (tab.viewKind === "commit-diff") {
+      return tab.commitDiffData;
+    }
+    if (tab.viewKind === "commit-compare-diff") {
+      return tab.compareDiffData ?? null;
+    }
+    if (tab.viewKind === "diff") {
+      return tab.diffData;
+    }
+    return null;
+  }
+
+  function isDiffTabKind(viewKind: WorkspaceTab["viewKind"]): boolean {
+    return viewKind === "diff" || viewKind === "commit-diff" || viewKind === "commit-compare-diff";
+  }
+
   function canOpenExternalIdeForTab(tab: WorkspaceTab): boolean {
-    const diff = tab.viewKind === "commit-diff" ? tab.commitDiffData : tab.diffData;
+    const diff = resolveTabDiffData(tab);
     return (
       effectiveCanOpenLocalActions.value &&
       !tab.error &&
       tab.viewKind !== "git-graph" &&
-      !(
-        (tab.viewKind === "diff" || tab.viewKind === "commit-diff") &&
-        diff?.modifiedExists === false
-      )
+      !(isDiffTabKind(tab.viewKind) && diff?.modifiedExists === false)
     );
   }
 
   function emitOpenExternal(tab: WorkspaceTab): void {
     const payload = props.workspace.buildExternalOpenPayload(tab);
-    const diff = tab.viewKind === "commit-diff" ? tab.commitDiffData : tab.diffData;
-    if (
-      (tab.viewKind === "diff" || tab.viewKind === "commit-diff") &&
-      diff &&
-      !diff.modifiedExists
-    ) {
+    const diff = resolveTabDiffData(tab);
+    if (isDiffTabKind(tab.viewKind) && diff && !diff.modifiedExists) {
       emit("open-external", {
         rootId: payload.rootId,
         channelId: payload.channelId,
@@ -858,11 +1054,10 @@
   }
 
   function emitRevealInExplorer(tab: WorkspaceTab): void {
-    const diff = tab.viewKind === "commit-diff" ? tab.commitDiffData : tab.diffData;
+    const diff = resolveTabDiffData(tab);
     if (
       tab.viewKind === "git-graph" ||
-      ((tab.viewKind === "diff" || tab.viewKind === "commit-diff") &&
-        diff?.modifiedExists === false)
+      (isDiffTabKind(tab.viewKind) && diff?.modifiedExists === false)
     ) {
       return;
     }

@@ -11,9 +11,12 @@ import {
 import type { MaybeRefOrGetter } from "vue";
 
 import {
+  WORKSPACE_GIT_COMPARE_WORKING,
   fetchWorkspaceFile,
   fetchWorkspaceGitChanges,
   fetchWorkspaceGitCommitDiff,
+  fetchWorkspaceGitCommitFile,
+  fetchWorkspaceGitCompareDiff,
   fetchWorkspaceGitDiff,
   fetchWorkspaceRoots,
   fetchWorkspaceTree,
@@ -22,6 +25,8 @@ import {
 import type {
   WorkspaceFileResponse,
   WorkspaceGitCommitDiffResponse,
+  WorkspaceGitCommitFileResponse,
+  WorkspaceGitCompareDiffResponse,
   WorkspaceGitDiffResponse,
   WorkspaceRoot,
   WorkspaceRootChanges,
@@ -33,7 +38,9 @@ import {
   fileBaseName,
   formatStatusLetter,
   isPreviewablePath,
+  makeCommitCompareDiffTabKey,
   makeCommitDiffTabKey,
+  makeCommitFileTabKey,
   makeDirKey,
   makeTabKey,
   normalizeRelativePath,
@@ -57,18 +64,44 @@ export type WorkspaceTab = {
   target?: WorkspaceTabTarget;
   commitSha?: string;
   commitShortSha?: string;
+  commitParentIndex?: number;
   oldPath?: string | null;
+  compareBaseSha?: string;
+  compareBaseShortSha?: string;
+  compareHeadSha?: string | null;
+  compareHeadShortSha?: string;
+  compareHeadIsWorking?: boolean;
   loading: boolean;
   error: unknown;
   fileData: WorkspaceFileResponse | null;
   diffData: WorkspaceGitDiffResponse | null;
   commitDiffData: WorkspaceGitCommitDiffResponse | null;
+  commitFileData?: WorkspaceGitCommitFileResponse | null;
+  compareDiffData?: WorkspaceGitCompareDiffResponse | null;
   requestSeq: number;
 };
 
 export type WorkspaceOpenCommitDiffOptions = {
   oldPath?: string | null;
   shortSha?: string;
+  parentIndex?: number;
+};
+
+export type WorkspaceOpenCommitFileOptions = {
+  shortSha?: string;
+};
+
+export type WorkspaceOpenCommitCompareDiffOptions = {
+  oldPath?: string | null;
+  baseShortSha?: string;
+  headShortSha?: string;
+  headIsWorking?: boolean;
+};
+
+export type WorkspaceGitGraphNavigationRequest = {
+  seq: number;
+  rootId: string;
+  path: string;
 };
 
 export type WorkspaceTreeNodeState = {
@@ -128,9 +161,17 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
   const tabs = ref<WorkspaceTab[]>([]);
   const activeTabKey = ref<string | null>(null);
   const gitGraphRevision = ref(0);
+  const gitGraphNavigationRequest = ref<WorkspaceGitGraphNavigationRequest | null>(null);
+  let gitGraphNavigationSeq = 0;
 
   function notifyGitGraphChanged(): void {
     gitGraphRevision.value += 1;
+  }
+
+  function clearGitGraphNavigationRequest(seq?: number): void {
+    if (seq === undefined || gitGraphNavigationRequest.value?.seq === seq) {
+      gitGraphNavigationRequest.value = null;
+    }
   }
 
   const activeRoomId = computed(() => toValue(options.roomId).trim());
@@ -282,6 +323,7 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     expandedChangeRootIds.clear();
     tabs.value = [];
     activeTabKey.value = null;
+    gitGraphNavigationRequest.value = null;
   }
 
   function ensureDefaultExpandedRoots(): void {
@@ -605,14 +647,17 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     if (!roomId || tab.viewKind === "git-graph") {
       return;
     }
-    if (
-      !force &&
-      (tab.viewKind === "diff"
+    const alreadyLoaded =
+      tab.viewKind === "diff"
         ? tab.diffData !== null
         : tab.viewKind === "commit-diff"
           ? tab.commitDiffData !== null
-          : tab.fileData !== null)
-    ) {
+          : tab.viewKind === "commit-file"
+            ? (tab.commitFileData ?? null) !== null
+            : tab.viewKind === "commit-compare-diff"
+              ? (tab.compareDiffData ?? null) !== null
+              : tab.fileData !== null;
+    if (!force && alreadyLoaded) {
       return;
     }
     const previousController = tabAbortControllers.get(tab.key);
@@ -632,9 +677,52 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
         if (!tab.commitSha) {
           return;
         }
+        const parentIndex =
+          tab.commitParentIndex !== undefined &&
+          Number.isInteger(tab.commitParentIndex) &&
+          tab.commitParentIndex > 0
+            ? tab.commitParentIndex
+            : undefined;
         const data = await fetchWorkspaceGitCommitDiff(roomId, {
           rootId: tab.rootId,
           sha: tab.commitSha,
+          path: tab.path,
+          oldPath: tab.oldPath,
+          ...(parentIndex !== undefined ? { parentIndex } : {}),
+          signal: controller.signal,
+        });
+        if (disposed || seq !== tab.requestSeq || activeRoomId.value !== roomId) {
+          return;
+        }
+        tab.commitDiffData = data;
+      } else if (tab.viewKind === "commit-file") {
+        if (!tab.commitSha) {
+          return;
+        }
+        const data = await fetchWorkspaceGitCommitFile(roomId, {
+          rootId: tab.rootId,
+          sha: tab.commitSha,
+          path: tab.path,
+          signal: controller.signal,
+        });
+        if (disposed || seq !== tab.requestSeq || activeRoomId.value !== roomId) {
+          return;
+        }
+        tab.commitFileData = data;
+      } else if (tab.viewKind === "commit-compare-diff") {
+        if (!tab.compareBaseSha) {
+          return;
+        }
+        const headParam = tab.compareHeadIsWorking
+          ? WORKSPACE_GIT_COMPARE_WORKING
+          : tab.compareHeadSha;
+        if (!headParam) {
+          return;
+        }
+        const data = await fetchWorkspaceGitCompareDiff(roomId, {
+          rootId: tab.rootId,
+          base: tab.compareBaseSha,
+          head: headParam,
           path: tab.path,
           oldPath: tab.oldPath,
           signal: controller.signal,
@@ -642,7 +730,7 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
         if (disposed || seq !== tab.requestSeq || activeRoomId.value !== roomId) {
           return;
         }
-        tab.commitDiffData = data;
+        tab.compareDiffData = data;
       } else if (tab.viewKind === "diff") {
         const data = await fetchWorkspaceGitDiff(roomId, {
           rootId: tab.rootId,
@@ -703,6 +791,8 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
         fileData: null,
         diffData: null,
         commitDiffData: null,
+        commitFileData: null,
+        compareDiffData: null,
         requestSeq: 0,
       }) as WorkspaceTab;
       tabs.value.push(tab);
@@ -710,7 +800,7 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
       tab.target = { ...target };
     }
     activeTabKey.value = key;
-    if (initialFileData && viewKind !== "diff" && viewKind !== "commit-diff") {
+    if (initialFileData && (viewKind === "preview" || viewKind === "source")) {
       const previousController = tabAbortControllers.get(tab.key);
       if (previousController) {
         previousController.abort();
@@ -768,7 +858,13 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     const path = normalizeRelativePath(rawPath);
     const shortSha = openOptions.shortSha?.trim() || sha.slice(0, 8);
     const oldPath = openOptions.oldPath ? normalizeRelativePath(openOptions.oldPath) : null;
-    const key = makeCommitDiffTabKey(rootId, sha, path);
+    const parentIndex =
+      openOptions.parentIndex !== undefined &&
+      Number.isInteger(openOptions.parentIndex) &&
+      openOptions.parentIndex > 0
+        ? openOptions.parentIndex
+        : 0;
+    const key = makeCommitDiffTabKey(rootId, sha, path, parentIndex);
     let tab = tabs.value.find((item) => item.key === key);
     if (!tab) {
       tab = reactive({
@@ -779,18 +875,121 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
         name: fileBaseName(path),
         commitSha: sha,
         commitShortSha: shortSha,
+        commitParentIndex: parentIndex,
         oldPath,
         loading: false,
         error: null,
         fileData: null,
         diffData: null,
         commitDiffData: null,
+        commitFileData: null,
+        compareDiffData: null,
         requestSeq: 0,
       }) as WorkspaceTab;
       tabs.value.push(tab);
     } else {
       if (openOptions.shortSha?.trim()) {
         tab.commitShortSha = shortSha;
+      }
+      if (openOptions.oldPath !== undefined) {
+        tab.oldPath = oldPath;
+      }
+      tab.commitParentIndex = parentIndex;
+    }
+    activeTabKey.value = key;
+    void loadTabContent(tab, false);
+    return tab;
+  }
+
+  function openCommitFile(
+    rootId: string,
+    commitSha: string,
+    rawPath: string,
+    openOptions: WorkspaceOpenCommitFileOptions = {},
+  ): WorkspaceTab {
+    const sha = commitSha.trim();
+    const path = normalizeRelativePath(rawPath);
+    const shortSha = openOptions.shortSha?.trim() || sha.slice(0, 8);
+    const key = makeCommitFileTabKey(rootId, sha, path);
+    let tab = tabs.value.find((item) => item.key === key);
+    if (!tab) {
+      tab = reactive({
+        key,
+        rootId,
+        path,
+        viewKind: "commit-file",
+        name: fileBaseName(path),
+        commitSha: sha,
+        commitShortSha: shortSha,
+        loading: false,
+        error: null,
+        fileData: null,
+        diffData: null,
+        commitDiffData: null,
+        commitFileData: null,
+        compareDiffData: null,
+        requestSeq: 0,
+      }) as WorkspaceTab;
+      tabs.value.push(tab);
+    } else if (openOptions.shortSha?.trim()) {
+      tab.commitShortSha = shortSha;
+    }
+    activeTabKey.value = key;
+    void loadTabContent(tab, false);
+    return tab;
+  }
+
+  function openCommitCompareDiff(
+    rootId: string,
+    baseSha: string,
+    headSha: string | null,
+    rawPath: string,
+    openOptions: WorkspaceOpenCommitCompareDiffOptions = {},
+  ): WorkspaceTab {
+    const base = baseSha.trim();
+    const headIsWorking =
+      Boolean(openOptions.headIsWorking) ||
+      headSha === null ||
+      headSha.trim().toUpperCase() === WORKSPACE_GIT_COMPARE_WORKING;
+    const head = headIsWorking ? null : headSha.trim();
+    const headKey = headIsWorking ? WORKSPACE_GIT_COMPARE_WORKING : head!;
+    const path = normalizeRelativePath(rawPath);
+    const baseShortSha = openOptions.baseShortSha?.trim() || base.slice(0, 8);
+    const headShortSha = headIsWorking
+      ? WORKSPACE_GIT_COMPARE_WORKING
+      : openOptions.headShortSha?.trim() || head!.slice(0, 8);
+    const oldPath = openOptions.oldPath ? normalizeRelativePath(openOptions.oldPath) : null;
+    const key = makeCommitCompareDiffTabKey(rootId, base, headKey, path);
+    let tab = tabs.value.find((item) => item.key === key);
+    if (!tab) {
+      tab = reactive({
+        key,
+        rootId,
+        path,
+        viewKind: "commit-compare-diff",
+        name: fileBaseName(path),
+        oldPath,
+        compareBaseSha: base,
+        compareBaseShortSha: baseShortSha,
+        compareHeadSha: head,
+        compareHeadShortSha: headShortSha,
+        compareHeadIsWorking: headIsWorking,
+        loading: false,
+        error: null,
+        fileData: null,
+        diffData: null,
+        commitDiffData: null,
+        commitFileData: null,
+        compareDiffData: null,
+        requestSeq: 0,
+      }) as WorkspaceTab;
+      tabs.value.push(tab);
+    } else {
+      if (openOptions.baseShortSha?.trim()) {
+        tab.compareBaseShortSha = baseShortSha;
+      }
+      if (!headIsWorking && openOptions.headShortSha?.trim()) {
+        tab.compareHeadShortSha = headShortSha;
       }
       if (openOptions.oldPath !== undefined) {
         tab.oldPath = oldPath;
@@ -815,11 +1014,29 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
         fileData: null,
         diffData: null,
         commitDiffData: null,
+        commitFileData: null,
+        compareDiffData: null,
         requestSeq: 0,
       }) as WorkspaceTab;
       tabs.value.push(tab);
     }
     activeTabKey.value = tab.key;
+    if (activeRoomId.value && rootChanges.value.length === 0 && !changesLoading.value) {
+      void loadChanges();
+    }
+    return tab;
+  }
+
+  function openGitGraphForPath(rootId: string, rawPath: string): WorkspaceTab {
+    const tab = openGitGraph();
+    const normalizedRootId = rootId.trim() || "main";
+    const normalizedPath = normalizeRelativePath(rawPath.trim()).replace(/\/+$/, "");
+    gitGraphNavigationSeq += 1;
+    gitGraphNavigationRequest.value = {
+      seq: gitGraphNavigationSeq,
+      rootId: normalizedRootId,
+      path: normalizedPath,
+    };
     return tab;
   }
 
@@ -887,6 +1104,7 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     }
     tabs.value = [];
     activeTabKey.value = null;
+    gitGraphNavigationRequest.value = null;
   }
 
   function collapseRootSubdirs(rootId: string): void {
@@ -1001,6 +1219,8 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     activeTab,
     gitGraphRevision,
     notifyGitGraphChanged,
+    gitGraphNavigationRequest,
+    clearGitGraphNavigationRequest,
     rootById,
     changesByRootId,
     needsRootDisambiguation,
@@ -1025,7 +1245,10 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     openMarkdownPreview,
     openDiff,
     openCommitDiff,
+    openCommitFile,
+    openCommitCompareDiff,
     openGitGraph,
+    openGitGraphForPath,
     selectTab,
     closeTab,
     closeOtherTabs,

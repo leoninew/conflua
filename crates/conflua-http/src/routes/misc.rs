@@ -15,6 +15,8 @@ use conflua_domain::preferences::{
     AgentPreferences, PreferencesPatch, StoredAgentsPreferences, StoredPreferences,
 };
 use conflua_domain::ui_order::UpdateUiOrder;
+use conflua_workspace::dto::{WorkspaceGitLogOptions, WorkspaceGitLogOrder};
+use conflua_workspace::path_policy::{MAX_GIT_AUTHOR_LEN, MAX_GIT_LOG_BRANCHES};
 use conflua_workspace::{
     build_workspace_roots, normalize_workspace_identity, normalize_workspace_path,
     WorkspaceBusyAgent, WorkspaceChannelRef, WorkspaceGitPullMode, WorkspaceRoot,
@@ -1160,6 +1162,7 @@ async fn list_directories(
 const WS_MAX_ROOT_ID_LEN: usize = 128;
 const WS_MAX_PATH_LEN: usize = 2000;
 const WS_MAX_QUERY_LEN: usize = 500;
+const WS_MAX_GIT_BRANCHES_QUERY_LEN: usize = MAX_GIT_LOG_BRANCHES * (MAX_GIT_BRANCH_LEN + 1) + 64;
 
 fn ws_validation_err(rid: &str) -> AppError {
     AppError::new(
@@ -1810,6 +1813,22 @@ async fn workspace_git_log(
         Ok(v) => v.filter(|s| !s.is_empty()),
         Err(e) => return e.into_response(),
     };
+    let branches_raw =
+        match parse_ws_opt_str_param(&raw, "branches", WS_MAX_GIT_BRANCHES_QUERY_LEN, &rid) {
+            Ok(v) => v,
+            Err(e) => return e.into_response(),
+        };
+    let mut branches = Vec::new();
+    if let Some(b) = branch {
+        branches.push(b);
+    }
+    if let Some(raw_list) = branches_raw {
+        for part in raw_list.split(',') {
+            if !part.is_empty() {
+                branches.push(part.to_string());
+            }
+        }
+    }
     let include_remotes = match raw.get("include_remotes") {
         Some(v) => match parse_bool_query(v) {
             Ok(b) => b,
@@ -1820,6 +1839,28 @@ async fn workspace_git_log(
     let q = match parse_ws_opt_str_param(&raw, "q", MAX_GIT_SEARCH_LEN, &rid) {
         Ok(v) => v,
         Err(e) => return e.into_response(),
+    };
+    let author = match parse_ws_opt_str_param(&raw, "author", MAX_GIT_AUTHOR_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let path = match parse_ws_opt_str_param(&raw, "path", WS_MAX_PATH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let order = match raw.get("order") {
+        Some(v) => match WorkspaceGitLogOrder::parse(v) {
+            Some(parsed) => parsed,
+            None => return ws_validation_err(&rid).into_response(),
+        },
+        None => WorkspaceGitLogOrder::Topo,
+    };
+    let first_parent = match raw.get("first_parent") {
+        Some(v) => match parse_bool_query(v) {
+            Ok(b) => b,
+            Err(e) => return AppError::new(e, rid).into_response(),
+        },
+        None => false,
     };
     let limit = match parse_ws_limit_param(&raw, DEFAULT_GIT_LOG_LIMIT, MAX_GIT_LOG_LIMIT, &rid) {
         Ok(v) => v,
@@ -1836,15 +1877,18 @@ async fn workspace_git_log(
     };
     let workspace = state.workspace.clone();
     match tokio::task::spawn_blocking(move || {
-        workspace.git_log(
-            &roots,
-            &root_id,
-            branch.as_deref(),
+        let options = WorkspaceGitLogOptions {
+            branches: &branches,
             include_remotes,
-            q.as_deref(),
+            query: q.as_deref(),
+            author: author.as_deref(),
+            path: path.as_deref(),
+            order,
+            first_parent,
             limit,
             skip,
-        )
+        };
+        workspace.git_log(&roots, &root_id, &options)
     })
     .await
     {
@@ -1872,14 +1916,20 @@ async fn workspace_git_commit_detail(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
+    let parent_index = match parse_ws_usize_param(&raw, "parent_index", 0, 0, usize::MAX, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
 
     let roots = match load_roots(&state, &room_id, &rid).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
     let workspace = state.workspace.clone();
-    match tokio::task::spawn_blocking(move || workspace.git_commit_detail(&roots, &root_id, &sha))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_commit_detail(&roots, &root_id, &sha, parent_index)
+    })
+    .await
     {
         Ok(Ok(resp)) => Json(resp).into_response(),
         Ok(Err(err)) => workspace_error_response(err, &rid),
@@ -1916,6 +1966,10 @@ async fn workspace_git_commit_diff(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
+    let parent_index = match parse_ws_usize_param(&raw, "parent_index", 0, 0, usize::MAX, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
 
     let roots = match load_roots(&state, &room_id, &rid).await {
         Ok(r) => r,
@@ -1923,7 +1977,14 @@ async fn workspace_git_commit_diff(
     };
     let workspace = state.workspace.clone();
     match tokio::task::spawn_blocking(move || {
-        workspace.git_commit_diff(&roots, &root_id, &sha, &path, old_path.as_deref())
+        workspace.git_commit_diff(
+            &roots,
+            &root_id,
+            &sha,
+            &path,
+            old_path.as_deref(),
+            parent_index,
+        )
     })
     .await
     {
@@ -1933,6 +1994,146 @@ async fn workspace_git_commit_diff(
             DomainError::internal(
                 "internal_error",
                 format!("workspace git commit diff task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_commit_file(
+    State(state): State<AppState>,
+    Path((room_id, sha)): Path<(String, String)>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match parse_ws_str_param(&raw, "root_id", "main", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    if !raw.contains_key("path") {
+        return ws_validation_err(&rid).into_response();
+    }
+    let path = match parse_ws_str_param(&raw, "path", "", WS_MAX_PATH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_commit_file(&roots, &root_id, &sha, &path)
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git commit file task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_compare(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match parse_ws_str_param(&raw, "root_id", "main", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    if !raw.contains_key("base") || !raw.contains_key("head") {
+        return ws_validation_err(&rid).into_response();
+    }
+    let base = match parse_ws_str_param(&raw, "base", "", MAX_GIT_BRANCH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let head = match parse_ws_str_param(&raw, "head", "", MAX_GIT_BRANCH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_compare(&roots, &root_id, &base, &head))
+        .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git compare task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_compare_diff(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match parse_ws_str_param(&raw, "root_id", "main", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    if !raw.contains_key("base") || !raw.contains_key("head") || !raw.contains_key("path") {
+        return ws_validation_err(&rid).into_response();
+    }
+    let base = match parse_ws_str_param(&raw, "base", "", MAX_GIT_BRANCH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let head = match parse_ws_str_param(&raw, "head", "", MAX_GIT_BRANCH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let path = match parse_ws_str_param(&raw, "path", "", WS_MAX_PATH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let old_path = match parse_ws_opt_str_param(&raw, "old_path", WS_MAX_PATH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_compare_diff(&roots, &root_id, &base, &head, &path, old_path.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git compare diff task failed: {err}"),
             ),
             rid,
         )
@@ -2439,6 +2640,18 @@ pub fn router() -> Router<AppState> {
         .route(
             "/room/{room_id}/workspace/git/commits/{sha}/diff",
             get(workspace_git_commit_diff),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/commits/{sha}/file",
+            get(workspace_git_commit_file),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/compare",
+            get(workspace_git_compare),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/compare/diff",
+            get(workspace_git_compare_diff),
         )
         .route(
             "/room/{room_id}/workspace/git/fetch",
@@ -4426,5 +4639,468 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(err["code"], "workspace_git_invalid_ref");
+    }
+
+    #[tokio::test]
+    async fn workspace_git_stage1_explore_compare_and_snapshot_routes() {
+        use axum::body::Body;
+        use axum::http::{Method, Request};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use std::process::Command;
+        use tempfile::tempdir;
+
+        let run_git = |cwd: &std::path::Path, args: &[&str], envs: &[(&str, &str)]| -> String {
+            let mut cmd = Command::new("git");
+            cmd.current_dir(cwd).args(args);
+            for (k, v) in envs {
+                cmd.env(k, v);
+            }
+            let output = cmd.output().expect("git must run");
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        run_git(&repo, &["init", "-b", "main"], &[]);
+        run_git(&repo, &["config", "user.email", "alice@example.com"], &[]);
+        run_git(&repo, &["config", "user.name", "Alice"], &[]);
+
+        // 1. Root commit
+        std::fs::write(
+            repo.join("src/orig.rs"),
+            "fn main() {\n    let a = 1;\n    let b = 2;\n    println!(\"v1\");\n}\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("bin.dat"), [0u8, 1, 2, 3]).unwrap();
+        run_git(&repo, &["add", "."], &[]);
+        run_git(
+            &repo,
+            &["commit", "-m", "root commit"],
+            &[
+                ("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z"),
+                ("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z"),
+            ],
+        );
+        let root_sha = run_git(&repo, &["rev-parse", "HEAD"], &[]);
+
+        // 2. Rename on main + add main_only.txt
+        run_git(&repo, &["mv", "src/orig.rs", "src/renamed.rs"], &[]);
+        std::fs::write(
+            repo.join("src/renamed.rs"),
+            "fn main() {\n    let a = 1;\n    let b = 2;\n    println!(\"v2\");\n}\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("main_only.txt"), "main line\n").unwrap();
+        run_git(&repo, &["add", "."], &[]);
+        run_git(
+            &repo,
+            &["commit", "-m", "rename and main file"],
+            &[
+                ("GIT_AUTHOR_DATE", "2026-01-02T00:00:00Z"),
+                ("GIT_COMMITTER_DATE", "2026-01-02T00:00:00Z"),
+            ],
+        );
+        let main_sha = run_git(&repo, &["rev-parse", "HEAD"], &[]);
+
+        // 3. Branch feat-a by Bob
+        run_git(&repo, &["checkout", "-b", "feat-a", &root_sha], &[]);
+        std::fs::write(repo.join("feat_a.txt"), "feat a\n").unwrap();
+        run_git(&repo, &["add", "feat_a.txt"], &[]);
+        run_git(
+            &repo,
+            &["commit", "-m", "feat-a by bob"],
+            &[
+                ("GIT_AUTHOR_NAME", "Bob"),
+                ("GIT_AUTHOR_EMAIL", "bob@example.com"),
+                ("GIT_AUTHOR_DATE", "2026-01-03T00:00:00Z"),
+                ("GIT_COMMITTER_DATE", "2026-01-05T00:00:00Z"),
+            ],
+        );
+        let feat_a_sha = run_git(&repo, &["rev-parse", "HEAD"], &[]);
+
+        // 4. Branch feat-b by Carol
+        run_git(&repo, &["checkout", "-b", "feat-b", &root_sha], &[]);
+        std::fs::write(repo.join("feat_b.txt"), "feat b\n").unwrap();
+        run_git(&repo, &["add", "feat_b.txt"], &[]);
+        run_git(
+            &repo,
+            &["commit", "-m", "feat-b by carol"],
+            &[
+                ("GIT_AUTHOR_NAME", "Carol"),
+                ("GIT_AUTHOR_EMAIL", "carol@example.com"),
+                ("GIT_AUTHOR_DATE", "2026-01-06T00:00:00Z"),
+                ("GIT_COMMITTER_DATE", "2026-01-04T00:00:00Z"),
+            ],
+        );
+        let feat_b_sha = run_git(&repo, &["rev-parse", "HEAD"], &[]);
+
+        // 5. Merge feat-a into main
+        run_git(&repo, &["checkout", "main"], &[]);
+        run_git(
+            &repo,
+            &["merge", "--no-ff", "feat-a", "-m", "merge feat-a"],
+            &[
+                ("GIT_AUTHOR_DATE", "2026-01-07T00:00:00Z"),
+                ("GIT_COMMITTER_DATE", "2026-01-07T00:00:00Z"),
+            ],
+        );
+        let merge_sha = run_git(&repo, &["rev-parse", "HEAD"], &[]);
+
+        // Working tree edits + untracked file
+        std::fs::write(repo.join("main_only.txt"), "main line\nworking edit\n").unwrap();
+        std::fs::write(repo.join("untracked.txt"), "line1\nline2\n").unwrap();
+        std::fs::write(repo.join("untracked.bin"), [0u8, 9, 8]).unwrap();
+
+        let db = dir.path().join("stage1.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let room_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/room")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"name": "s1-room", "workspacePath": repo.to_string_lossy()})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(room_resp.status(), StatusCode::CREATED);
+        let room_val: Value = serde_json::from_slice(
+            &axum::body::to_bytes(room_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let room_id = room_val["id"].as_str().unwrap().to_string();
+
+        let get_json = |uri: String| {
+            let app = app.clone();
+            async move {
+                let resp = app
+                    .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                let status = resp.status();
+                let val: Value = serde_json::from_slice(
+                    &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                (status, val)
+            }
+        };
+
+        // 1. Multi-branch log + order=date vs author-date + first_parent + author + path --follow
+        let (st, date_log) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/log?branches=feat-a,feat-b&order=date"
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(date_log["commits"][0]["sha"], feat_a_sha);
+        assert_eq!(date_log["commits"][1]["sha"], feat_b_sha);
+
+        let (st, author_date_log) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/log?branch=feat-a&branches=feat-b,feat-a&order=author-date"
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(author_date_log["commits"][0]["sha"], feat_b_sha);
+        assert_eq!(author_date_log["commits"][1]["sha"], feat_a_sha);
+
+        let (st, fp_log) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/log?branches=main&first_parent=true"
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let fp_shas: Vec<&str> = fp_log["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["sha"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            fp_shas,
+            vec![merge_sha.as_str(), main_sha.as_str(), root_sha.as_str()]
+        );
+
+        let (st, author_log) =
+            get_json(format!("/api/room/{room_id}/workspace/git/log?author=bob")).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(author_log["commits"].as_array().unwrap().len(), 1);
+        assert_eq!(author_log["commits"][0]["sha"], feat_a_sha);
+
+        let (st, follow_log) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/log?branches=main&path=src/renamed.rs"
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(follow_log["commits"].as_array().unwrap().len(), 2);
+
+        // SHA fallback disabled when author is non-empty
+        let (st, blocked_sha) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/log?q={}&author=Carol",
+            &feat_a_sha[..8]
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(blocked_sha["commits"].as_array().unwrap().len(), 0);
+
+        // 2. Merge commit detail & diff with parent_index=0 and parent_index=1
+        let (st, p0) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/commits/{merge_sha}?parent_index=0"
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(p0["parentIndex"], 0);
+        assert_eq!(p0["parentSha"], main_sha);
+        assert_eq!(p0["files"][0]["path"], "feat_a.txt");
+
+        let (st, p1) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/commits/{merge_sha}?parent_index=1"
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(p1["parentIndex"], 1);
+        assert_eq!(p1["parentSha"], feat_a_sha);
+        assert!(p1["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "main_only.txt"));
+
+        let (st, p1_diff) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/commits/{merge_sha}/diff?path=main_only.txt&parent_index=1"
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(p1_diff["parentIndex"], 1);
+        assert_eq!(p1_diff["parentSha"], feat_a_sha);
+        assert_eq!(p1_diff["originalExists"], false);
+        assert_eq!(p1_diff["modifiedExists"], true);
+
+        // 3. Historical file snapshot GET /commits/{sha}/file
+        let (st, snap) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/commits/{}/file?path=src/orig.rs",
+            &root_sha[..8]
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(snap["rootId"], "main");
+        assert_eq!(snap["sha"], root_sha);
+        assert_eq!(snap["shortSha"], &root_sha[..8]);
+        assert_eq!(snap["path"], "src/orig.rs");
+        let orig_rs_content =
+            "fn main() {\n    let a = 1;\n    let b = 2;\n    println!(\"v1\");\n}\n";
+        assert_eq!(snap["content"], orig_rs_content);
+        assert_eq!(snap["size"], orig_rs_content.len());
+        assert_eq!(snap["isBinary"], false);
+        assert_eq!(snap["truncated"], false);
+        assert_eq!(snap["encoding"], "utf-8");
+        assert_eq!(snap["lineEnding"], "lf");
+        assert_eq!(snap["languageHint"], "rust");
+
+        let (st, snap_bin) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/commits/{root_sha}/file?path=bin.dat"
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(snap_bin["isBinary"], true);
+        assert_eq!(snap_bin["content"], "");
+        assert_eq!(snap_bin["encoding"], "binary");
+        assert_eq!(snap_bin["lineEnding"], "none");
+
+        // 4. Compare two commits + compare/diff
+        let (st, cmp) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/compare?base={root_sha}&head={main_sha}"
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(cmp["rootId"], "main");
+        assert_eq!(cmp["baseSha"], root_sha);
+        assert_eq!(cmp["headSha"], main_sha);
+        assert_eq!(cmp["headIsWorking"], false);
+        assert_eq!(cmp["baseCommit"]["sha"], root_sha);
+        assert_eq!(cmp["headCommit"]["sha"], main_sha);
+        assert_eq!(cmp["totalFiles"], 2);
+        assert!(cmp["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["path"] == "src/renamed.rs" && f["oldPath"] == "src/orig.rs"));
+
+        let (st, cmp_diff) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/compare/diff?base={root_sha}&head={main_sha}&path=src/renamed.rs"
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(cmp_diff["headIsWorking"], false);
+        assert_eq!(cmp_diff["oldPath"], "src/orig.rs");
+        assert_eq!(cmp_diff["languageHint"], "rust");
+        assert!(cmp_diff["unifiedDiff"]
+            .as_str()
+            .unwrap()
+            .contains("println!(\"v2\")"));
+
+        // 5. Compare commit -> WORKING + compare/diff on untracked file
+        let (st, cmp_work) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/compare?base={merge_sha}&head=WORKING"
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(cmp_work["headIsWorking"], true);
+        assert!(cmp_work["headSha"].is_null());
+        assert!(cmp_work["headCommit"].is_null());
+        let files = cmp_work["files"].as_array().unwrap();
+        let untracked_txt = files.iter().find(|f| f["path"] == "untracked.txt").unwrap();
+        assert_eq!(untracked_txt["insertions"], 2);
+        assert_eq!(untracked_txt["deletions"], 0);
+        assert_eq!(untracked_txt["isBinary"], false);
+        let untracked_bin = files.iter().find(|f| f["path"] == "untracked.bin").unwrap();
+        assert_eq!(untracked_bin["isBinary"], true);
+        assert!(untracked_bin["insertions"].is_null());
+
+        let (st, work_diff) = get_json(format!(
+            "/api/room/{room_id}/workspace/git/compare/diff?base={merge_sha}&head=WORKING&path=untracked.txt"
+        ))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(work_diff["headIsWorking"], true);
+        assert!(work_diff["headSha"].is_null());
+        assert_eq!(work_diff["originalExists"], false);
+        assert_eq!(work_diff["modifiedExists"], true);
+        assert_eq!(work_diff["modifiedContent"], "line1\nline2\n");
+
+        // 6. Negative error contracts (422 / 404 / 403)
+        let too_many_branches = (0..21)
+            .map(|i| format!("b{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let long_author = "a".repeat(201);
+        for bad_uri in [
+            format!("/api/room/{room_id}/workspace/git/log?branches={too_many_branches}"),
+            format!("/api/room/{room_id}/workspace/git/log?order=invalid"),
+            format!("/api/room/{room_id}/workspace/git/log?first_parent=maybe"),
+            format!("/api/room/{room_id}/workspace/git/log?author={long_author}"),
+            format!("/api/room/{room_id}/workspace/git/commits/{merge_sha}?parent_index=2"),
+            format!("/api/room/{room_id}/workspace/git/commits/{merge_sha}?parent_index=-1"),
+            format!("/api/room/{room_id}/workspace/git/commits/{root_sha}?parent_index=1"),
+            format!(
+                "/api/room/{room_id}/workspace/git/commits/{merge_sha}/diff?path=main_only.txt&parent_index=2"
+            ),
+            format!("/api/room/{room_id}/workspace/git/commits/{root_sha}/file"),
+            format!("/api/room/{room_id}/workspace/git/compare?base={root_sha}"),
+            format!("/api/room/{room_id}/workspace/git/compare?head={main_sha}"),
+            format!(
+                "/api/room/{room_id}/workspace/git/compare/diff?base={root_sha}&head={main_sha}"
+            ),
+        ] {
+            let (st, err) = get_json(bad_uri.clone()).await;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "uri={bad_uri}");
+            assert_eq!(err["code"], "validation_error", "uri={bad_uri}");
+        }
+
+        for (uri, expected_status, expected_code) in [
+            (
+                format!("/api/room/{room_id}/workspace/git/log?branches=main,-bad"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "workspace_git_invalid_ref",
+            ),
+            (
+                format!("/api/room/{room_id}/workspace/git/log?branches=main,missing-br"),
+                StatusCode::NOT_FOUND,
+                "workspace_git_ref_not_found",
+            ),
+            (
+                format!("/api/room/{room_id}/workspace/git/log?path=../secret"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "workspace_path_invalid",
+            ),
+            (
+                format!("/api/room/{room_id}/workspace/git/log?path=.git/config"),
+                StatusCode::FORBIDDEN,
+                "workspace_path_forbidden",
+            ),
+            (
+                format!("/api/room/{room_id}/workspace/git/commits/{root_sha}/file?path=nope.txt"),
+                StatusCode::NOT_FOUND,
+                "workspace_file_not_found",
+            ),
+            (
+                format!(
+                    "/api/room/{room_id}/workspace/git/commits/{root_sha}/file?path=.git/config"
+                ),
+                StatusCode::FORBIDDEN,
+                "workspace_path_forbidden",
+            ),
+            (
+                format!(
+                    "/api/room/{room_id}/workspace/git/commits/{root_sha}/file?path=../secret"
+                ),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "workspace_path_invalid",
+            ),
+            (
+                format!("/api/room/{room_id}/workspace/git/compare?base=HEAD&head={main_sha}"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "workspace_git_invalid_ref",
+            ),
+            (
+                format!("/api/room/{room_id}/workspace/git/compare?base={root_sha}&head=working"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "workspace_git_invalid_ref",
+            ),
+            (
+                format!(
+                    "/api/room/{room_id}/workspace/git/compare?base=0000000000000000000000000000000000000000&head={main_sha}"
+                ),
+                StatusCode::NOT_FOUND,
+                "workspace_git_commit_not_found",
+            ),
+            (
+                format!(
+                    "/api/room/{room_id}/workspace/git/compare/diff?base={merge_sha}&head=WORKING&path=../secret"
+                ),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "workspace_path_invalid",
+            ),
+            (
+                format!(
+                    "/api/room/{room_id}/workspace/git/compare/diff?base={merge_sha}&head=WORKING&path=.git/config"
+                ),
+                StatusCode::FORBIDDEN,
+                "workspace_path_forbidden",
+            ),
+            (
+                format!(
+                    "/api/room/{room_id}/workspace/git/compare/diff?base={merge_sha}&head=WORKING&path=missing.txt"
+                ),
+                StatusCode::NOT_FOUND,
+                "workspace_file_not_found",
+            ),
+        ] {
+            let (st, err) = get_json(uri.clone()).await;
+            assert_eq!(st, expected_status, "uri={uri}");
+            assert_eq!(err["code"], expected_code, "uri={uri}");
+        }
     }
 }

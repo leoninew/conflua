@@ -217,11 +217,17 @@ export type WorkspaceGitCommitStats = {
   deletions: number;
 };
 
+export type WorkspaceGitLogOrder = "topo" | "date" | "author-date";
+
+export const WORKSPACE_GIT_COMPARE_WORKING = "WORKING" as const;
+
 export type WorkspaceGitCommitDetailResponse = {
   rootId: string;
   sha: string;
   shortSha: string;
   parents: string[];
+  parentIndex?: number;
+  parentSha?: string | null;
   subject: string;
   body: string;
   authorName: string;
@@ -241,7 +247,53 @@ export type WorkspaceGitCommitDetailResponse = {
 export type WorkspaceGitCommitDiffResponse = {
   rootId: string;
   sha: string;
+  parentIndex?: number;
   parentSha: string | null;
+  path: string;
+  oldPath: string | null;
+  status: string;
+  languageHint: string;
+  originalExists: boolean;
+  modifiedExists: boolean;
+  originalContent: string;
+  modifiedContent: string;
+  isBinary: boolean;
+  truncated: boolean;
+  unifiedDiff: string;
+};
+
+export type WorkspaceGitCommitFileResponse = {
+  rootId: string;
+  sha: string;
+  shortSha: string;
+  path: string;
+  content: string;
+  size: number;
+  isBinary: boolean;
+  truncated: boolean;
+  encoding: string;
+  lineEnding: string;
+  languageHint: string;
+};
+
+export type WorkspaceGitCompareResponse = {
+  rootId: string;
+  baseSha: string;
+  headSha: string | null;
+  headIsWorking: boolean;
+  baseCommit: WorkspaceGitCommit;
+  headCommit: WorkspaceGitCommit | null;
+  files: WorkspaceGitCommitFile[];
+  totalFiles: number;
+  truncated: boolean;
+  stats: WorkspaceGitCommitStats;
+};
+
+export type WorkspaceGitCompareDiffResponse = {
+  rootId: string;
+  baseSha: string;
+  headSha: string | null;
+  headIsWorking: boolean;
   path: string;
   oldPath: string | null;
   status: string;
@@ -293,8 +345,13 @@ export type FetchWorkspaceGitRefsOptions = WorkspaceRequestOptions & {
 export type FetchWorkspaceGitLogOptions = WorkspaceRequestOptions & {
   rootId?: string;
   branch?: string;
+  branches?: readonly string[];
   includeRemotes?: boolean;
   query?: string;
+  author?: string;
+  path?: string;
+  order?: WorkspaceGitLogOrder;
+  firstParent?: boolean;
   limit?: number;
   skip?: number;
 };
@@ -302,11 +359,33 @@ export type FetchWorkspaceGitLogOptions = WorkspaceRequestOptions & {
 export type FetchWorkspaceGitCommitDetailOptions = WorkspaceRequestOptions & {
   rootId?: string;
   sha: string;
+  parentIndex?: number;
 };
 
 export type FetchWorkspaceGitCommitDiffOptions = WorkspaceRequestOptions & {
   rootId?: string;
   sha: string;
+  path: string;
+  oldPath?: string | null;
+  parentIndex?: number;
+};
+
+export type FetchWorkspaceGitCommitFileOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  sha: string;
+  path: string;
+};
+
+export type FetchWorkspaceGitCompareOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  base: string;
+  head: string;
+};
+
+export type FetchWorkspaceGitCompareDiffOptions = WorkspaceRequestOptions & {
+  rootId?: string;
+  base: string;
+  head: string;
   path: string;
   oldPath?: string | null;
 };
@@ -775,6 +854,8 @@ function isWorkspaceGitCommitDetailResponse(
     isNonEmptyString(value.shortSha) &&
     Array.isArray(value.parents) &&
     value.parents.every(isNonEmptyString) &&
+    isOptionalNonNegativeInteger(value.parentIndex) &&
+    isOptionalNullableString(value.parentSha) &&
     typeof value.subject === "string" &&
     typeof value.body === "string" &&
     typeof value.authorName === "string" &&
@@ -801,7 +882,78 @@ function isWorkspaceGitCommitDiffResponse(value: unknown): value is WorkspaceGit
   return (
     isNonEmptyString(value.rootId) &&
     isNonEmptyString(value.sha) &&
+    isOptionalNonNegativeInteger(value.parentIndex) &&
     isNullableString(value.parentSha) &&
+    isNonEmptyString(value.path) &&
+    isNullableString(value.oldPath) &&
+    isNonEmptyString(value.status) &&
+    typeof value.languageHint === "string" &&
+    typeof value.originalExists === "boolean" &&
+    typeof value.modifiedExists === "boolean" &&
+    typeof value.originalContent === "string" &&
+    typeof value.modifiedContent === "string" &&
+    typeof value.isBinary === "boolean" &&
+    typeof value.truncated === "boolean" &&
+    typeof value.unifiedDiff === "string"
+  );
+}
+
+function isWorkspaceGitCommitFileResponse(value: unknown): value is WorkspaceGitCommitFileResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isNonEmptyString(value.rootId) &&
+    isNonEmptyString(value.sha) &&
+    isNonEmptyString(value.shortSha) &&
+    isNonEmptyString(value.path) &&
+    typeof value.content === "string" &&
+    isNonNegativeInteger(value.size) &&
+    typeof value.isBinary === "boolean" &&
+    typeof value.truncated === "boolean" &&
+    typeof value.encoding === "string" &&
+    typeof value.lineEnding === "string" &&
+    typeof value.languageHint === "string"
+  );
+}
+
+function isWorkspaceGitCompareResponse(value: unknown): value is WorkspaceGitCompareResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (typeof value.headIsWorking !== "boolean") {
+    return false;
+  }
+  const headValid = value.headIsWorking
+    ? value.headSha === null && value.headCommit === null
+    : isNonEmptyString(value.headSha) && isWorkspaceGitCommit(value.headCommit);
+  return (
+    isNonEmptyString(value.rootId) &&
+    isNonEmptyString(value.baseSha) &&
+    headValid &&
+    isWorkspaceGitCommit(value.baseCommit) &&
+    Array.isArray(value.files) &&
+    value.files.every(isWorkspaceGitCommitFile) &&
+    isNonNegativeInteger(value.totalFiles) &&
+    typeof value.truncated === "boolean" &&
+    isWorkspaceGitCommitStats(value.stats)
+  );
+}
+
+function isWorkspaceGitCompareDiffResponse(
+  value: unknown,
+): value is WorkspaceGitCompareDiffResponse {
+  if (!isRecord(value)) {
+    return false;
+  }
+  if (typeof value.headIsWorking !== "boolean") {
+    return false;
+  }
+  const headValid = value.headIsWorking ? value.headSha === null : isNonEmptyString(value.headSha);
+  return (
+    isNonEmptyString(value.rootId) &&
+    isNonEmptyString(value.baseSha) &&
+    headValid &&
     isNonEmptyString(value.path) &&
     isNullableString(value.oldPath) &&
     isNonEmptyString(value.status) &&
@@ -1022,20 +1174,58 @@ export async function fetchWorkspaceGitRefs(
   );
 }
 
+function requireOptionalParentIndex(parentIndex: number | undefined): number | undefined {
+  if (parentIndex === undefined) {
+    return undefined;
+  }
+  if (!isNonNegativeInteger(parentIndex)) {
+    throw new ApiClientError(
+      "Commit parent index must be a non-negative integer.",
+      "contract_mismatch",
+    );
+  }
+  return parentIndex;
+}
+
+function normalizeBranchList(branches: readonly string[] | undefined): string[] {
+  if (!branches || branches.length === 0) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const raw of branches) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) {
+      continue;
+    }
+    seen.add(trimmed);
+    normalized.push(trimmed);
+  }
+  return normalized;
+}
+
 export async function fetchWorkspaceGitLog(
   roomId: string,
   options: FetchWorkspaceGitLogOptions = {},
 ): Promise<WorkspaceGitLogResponse> {
   const rootId = options.rootId?.trim() || "main";
   const branch = options.branch?.trim();
+  const branches = normalizeBranchList(options.branches);
   const query = options.query?.trim();
+  const author = options.author?.trim();
+  const path = options.path?.trim();
   const response = await apiClient.get<unknown>(`${workspaceBaseUrl(roomId)}/git/log`, {
     signal: options.signal,
     params: {
       root_id: rootId,
       ...(branch ? { branch } : {}),
+      ...(branches.length > 0 ? { branches: branches.join(",") } : {}),
       ...(options.includeRemotes !== undefined ? { include_remotes: options.includeRemotes } : {}),
       ...(query ? { q: query } : {}),
+      ...(author ? { author } : {}),
+      ...(path ? { path } : {}),
+      ...(options.order !== undefined ? { order: options.order } : {}),
+      ...(options.firstParent !== undefined ? { first_parent: options.firstParent } : {}),
       ...(options.limit !== undefined ? { limit: options.limit } : {}),
       ...(options.skip !== undefined ? { skip: options.skip } : {}),
     },
@@ -1055,6 +1245,7 @@ export async function fetchWorkspaceGitCommitDetail(
 ): Promise<WorkspaceGitCommitDetailResponse> {
   const baseUrl = workspaceBaseUrl(roomId);
   const sha = requireNonEmptyParam(options.sha, "Commit SHA is required.");
+  const parentIndex = requireOptionalParentIndex(options.parentIndex);
   const rootId = options.rootId?.trim() || "main";
   const response = await apiClient.get<unknown>(
     `${baseUrl}/git/commits/${encodeURIComponent(sha)}`,
@@ -1062,6 +1253,7 @@ export async function fetchWorkspaceGitCommitDetail(
       signal: options.signal,
       params: {
         root_id: rootId,
+        ...(parentIndex !== undefined ? { parent_index: parentIndex } : {}),
       },
     },
   );
@@ -1080,6 +1272,7 @@ export async function fetchWorkspaceGitCommitDiff(
 ): Promise<WorkspaceGitCommitDiffResponse> {
   const baseUrl = workspaceBaseUrl(roomId);
   const sha = requireNonEmptyParam(options.sha, "Commit SHA is required.");
+  const parentIndex = requireOptionalParentIndex(options.parentIndex);
   const rootId = options.rootId?.trim() || "main";
   const oldPath = options.oldPath?.trim();
   const response = await apiClient.get<unknown>(
@@ -1090,6 +1283,7 @@ export async function fetchWorkspaceGitCommitDiff(
         root_id: rootId,
         path: options.path,
         ...(oldPath ? { old_path: oldPath } : {}),
+        ...(parentIndex !== undefined ? { parent_index: parentIndex } : {}),
       },
     },
   );
@@ -1097,6 +1291,87 @@ export async function fetchWorkspaceGitCommitDiff(
     response.data,
     isWorkspaceGitCommitDiffResponse,
     "Unexpected workspace git commit diff response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function fetchWorkspaceGitCommitFile(
+  roomId: string,
+  options: FetchWorkspaceGitCommitFileOptions,
+): Promise<WorkspaceGitCommitFileResponse> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const sha = requireNonEmptyParam(options.sha, "Commit SHA is required.");
+  const path = requireNonEmptyParam(options.path, "File path is required.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.get<unknown>(
+    `${baseUrl}/git/commits/${encodeURIComponent(sha)}/file`,
+    {
+      signal: options.signal,
+      params: {
+        root_id: rootId,
+        path,
+      },
+    },
+  );
+  return ensureContract(
+    response.data,
+    isWorkspaceGitCommitFileResponse,
+    "Unexpected workspace git commit file response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function fetchWorkspaceGitCompare(
+  roomId: string,
+  options: FetchWorkspaceGitCompareOptions,
+): Promise<WorkspaceGitCompareResponse> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const base = requireNonEmptyParam(options.base, "Base commit SHA is required.");
+  const head = requireNonEmptyParam(options.head, "Head commit SHA or WORKING is required.");
+  const rootId = options.rootId?.trim() || "main";
+  const response = await apiClient.get<unknown>(`${baseUrl}/git/compare`, {
+    signal: options.signal,
+    params: {
+      root_id: rootId,
+      base,
+      head,
+    },
+  });
+  return ensureContract(
+    response.data,
+    isWorkspaceGitCompareResponse,
+    "Unexpected workspace git compare response.",
+    response.headers,
+    response.status,
+  );
+}
+
+export async function fetchWorkspaceGitCompareDiff(
+  roomId: string,
+  options: FetchWorkspaceGitCompareDiffOptions,
+): Promise<WorkspaceGitCompareDiffResponse> {
+  const baseUrl = workspaceBaseUrl(roomId);
+  const base = requireNonEmptyParam(options.base, "Base commit SHA is required.");
+  const head = requireNonEmptyParam(options.head, "Head commit SHA or WORKING is required.");
+  const path = requireNonEmptyParam(options.path, "File path is required.");
+  const rootId = options.rootId?.trim() || "main";
+  const oldPath = options.oldPath?.trim();
+  const response = await apiClient.get<unknown>(`${baseUrl}/git/compare/diff`, {
+    signal: options.signal,
+    params: {
+      root_id: rootId,
+      base,
+      head,
+      path,
+      ...(oldPath ? { old_path: oldPath } : {}),
+    },
+  });
+  return ensureContract(
+    response.data,
+    isWorkspaceGitCompareDiffResponse,
+    "Unexpected workspace git compare diff response.",
     response.headers,
     response.status,
   );

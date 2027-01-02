@@ -19,10 +19,14 @@ import type {
 let injectedGitGraphStore: WorkspaceGitGraphStore | null = null;
 
 vi.mock("@/services/workspaceFilesApi", () => ({
+  WORKSPACE_GIT_COMPARE_WORKING: "WORKING",
   fetchWorkspaceGitRefs: vi.fn(),
   fetchWorkspaceGitLog: vi.fn(),
   fetchWorkspaceGitCommitDetail: vi.fn(),
   fetchWorkspaceGitCommitDiff: vi.fn(),
+  fetchWorkspaceGitCommitFile: vi.fn(),
+  fetchWorkspaceGitCompare: vi.fn(),
+  fetchWorkspaceGitCompareDiff: vi.fn(),
   postWorkspaceGitFetch: vi.fn(),
   postWorkspaceGitPull: vi.fn(),
   postWorkspaceGitPush: vi.fn(),
@@ -363,6 +367,24 @@ describe("P2-T4 Git Graph context menu, branch dialog, and conflict banner", () 
       onConfirmActionDialog: () => Promise<void>;
       onOpenConflictFile: (path: string) => void;
       onOpenConflictExternal: () => void;
+      onContextSelectForCompare: (commit: WorkspaceGitCommit) => void;
+      onContextCompareWithAnchor: (commit: WorkspaceGitCommit) => void;
+      onOpenCommitDiff: (file: {
+        path: string;
+        oldPath: string | null;
+        status: string;
+        insertions: number | null;
+        deletions: number | null;
+        isBinary: boolean;
+      }) => void;
+      onOpenCommitFile: (file: {
+        path: string;
+        oldPath: string | null;
+        status: string;
+        insertions: number | null;
+        deletions: number | null;
+        isBinary: boolean;
+      }) => void;
       copyCommitSubject: (subject: string) => Promise<void>;
     };
     let exposed: ViewExposed | null = null;
@@ -629,6 +651,40 @@ describe("P2-T4 Git Graph context menu, branch dialog, and conflict banner", () 
       // 9. Copy commit subject uses clipboard utility
       await exposed!.copyCommitSubject(normalCommit.subject);
       expect(mockedCopyText).toHaveBeenCalledWith(normalCommit.subject);
+
+      // 10. Context compare anchor + startCompare + parentIndex forwarding + commit-file tab
+      const openCommitDiffSpy = vi.spyOn(workspace, "openCommitDiff");
+      const openCommitFileSpy = vi.spyOn(workspace, "openCommitFile");
+      const startCompareSpy = vi.spyOn(gitGraph, "startCompare").mockResolvedValue(undefined);
+      exposed!.onContextSelectForCompare(normalCommit);
+      expect(gitGraph.compareAnchorSha.value).toBe(normalCommit.sha);
+      exposed!.onContextCompareWithAnchor(mergeCommit);
+      expect(startCompareSpy).toHaveBeenCalledWith(normalCommit.sha, mergeCommit.sha);
+
+      gitGraph.selectedCommitSha.value = mergeCommit.sha;
+      gitGraph.selectedParentIndex.value = 1;
+      const sampleFile = {
+        path: "src/merge.ts",
+        oldPath: null,
+        status: "M",
+        insertions: 3,
+        deletions: 1,
+        isBinary: false,
+      };
+      exposed!.onOpenCommitDiff(sampleFile);
+      expect(openCommitDiffSpy).toHaveBeenCalledWith(
+        SAMPLE_ROOT.rootId,
+        mergeCommit.sha,
+        "src/merge.ts",
+        expect.objectContaining({ parentIndex: 1 }),
+      );
+      exposed!.onOpenCommitFile(sampleFile);
+      expect(openCommitFileSpy).toHaveBeenCalledWith(
+        SAMPLE_ROOT.rootId,
+        mergeCommit.sha,
+        "src/merge.ts",
+        expect.any(Object),
+      );
     } finally {
       vi.unstubAllGlobals();
       app.unmount();

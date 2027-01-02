@@ -260,6 +260,10 @@ pub fn parse_worktree_list_porcelain(payload: &[u8]) -> Vec<GitWorktreeInfo> {
     worktrees
 }
 
+pub(crate) fn count_text_lines(text: &str) -> i64 {
+    split_lines_keep_ends(text).len() as i64
+}
+
 fn split_lines_keep_ends(text: &str) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();
@@ -1253,6 +1257,47 @@ impl LocalWorkspaceGitReader {
         })
     }
 
+    pub(crate) fn read_rev_blob_with_size(
+        &self,
+        root_path: &str,
+        rev: &str,
+        rel_path: &str,
+        max_bytes: usize,
+    ) -> Result<Option<(Vec<u8>, u64, bool)>, WorkspaceFilesError> {
+        let spec = format!("{rev}:{rel_path}");
+        let type_out = self.run_git(root_path, &["cat-file", "-t", &spec])?;
+        if type_out.status_code != Some(0) || type_out.stdout.trim_ascii() != b"blob" {
+            return Ok(None);
+        }
+        let size_out = self.run_git(root_path, &["cat-file", "-s", &spec])?;
+        if size_out.status_code != Some(0) {
+            return Ok(None);
+        }
+        let parsed_size = String::from_utf8_lossy(&size_out.stdout)
+            .trim()
+            .parse::<u64>()
+            .ok();
+        if let Some(size) = parsed_size {
+            if size > max_bytes as u64 {
+                return Ok(Some((Vec::new(), size, true)));
+            }
+        }
+        let show_out = self.run_git(root_path, &["show", &spec])?;
+        if show_out.status_code != Some(0) {
+            return Ok(None);
+        }
+        let actual_size = parsed_size.unwrap_or(show_out.stdout.len() as u64);
+        if show_out.stdout.len() > max_bytes {
+            let prefix_len = show_out.stdout.len().min(BINARY_SNIFF_BYTES);
+            return Ok(Some((
+                show_out.stdout[..prefix_len].to_vec(),
+                actual_size.max(show_out.stdout.len() as u64),
+                true,
+            )));
+        }
+        Ok(Some((show_out.stdout, actual_size, false)))
+    }
+
     pub(crate) fn read_rev_blob(
         &self,
         root_path: &str,
@@ -1260,32 +1305,10 @@ impl LocalWorkspaceGitReader {
         rel_path: &str,
         max_bytes: usize,
     ) -> Result<(bool, Vec<u8>, bool), WorkspaceFilesError> {
-        let spec = format!("{rev}:{rel_path}");
-        let type_out = self.run_git(root_path, &["cat-file", "-t", &spec])?;
-        if type_out.status_code != Some(0) || type_out.stdout.trim_ascii() != b"blob" {
-            return Ok((false, Vec::new(), false));
+        match self.read_rev_blob_with_size(root_path, rev, rel_path, max_bytes)? {
+            Some((bytes, _size, truncated)) => Ok((true, bytes, truncated)),
+            None => Ok((false, Vec::new(), false)),
         }
-        let size_out = self.run_git(root_path, &["cat-file", "-s", &spec])?;
-        if size_out.status_code != Some(0) {
-            return Ok((false, Vec::new(), false));
-        }
-        if let Ok(size) = String::from_utf8_lossy(&size_out.stdout)
-            .trim()
-            .parse::<u64>()
-        {
-            if size > max_bytes as u64 {
-                return Ok((true, Vec::new(), true));
-            }
-        }
-        let show_out = self.run_git(root_path, &["show", &spec])?;
-        if show_out.status_code != Some(0) {
-            return Ok((false, Vec::new(), false));
-        }
-        if show_out.stdout.len() > max_bytes {
-            let prefix_len = show_out.stdout.len().min(BINARY_SNIFF_BYTES);
-            return Ok((true, show_out.stdout[..prefix_len].to_vec(), true));
-        }
-        Ok((true, show_out.stdout, false))
     }
 
     fn read_head_blob(
@@ -1297,7 +1320,7 @@ impl LocalWorkspaceGitReader {
         self.read_rev_blob(root_path, "HEAD", rel_path, max_bytes)
     }
 
-    fn read_worktree_blob(
+    pub(crate) fn read_worktree_blob(
         target: &Path,
         max_bytes: usize,
     ) -> Result<(bool, Vec<u8>, bool), WorkspaceFilesError> {

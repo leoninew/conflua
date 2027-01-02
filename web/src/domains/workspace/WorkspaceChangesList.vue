@@ -894,6 +894,9 @@
             props.workspace.openFile(group.rootId, file.path, { viewKind: "source" });
           }
         },
+        onViewFileHistory: group.isGitRepo
+          ? () => props.workspace.openGitGraphForPath(group.rootId, normalized)
+          : undefined,
         onCopyRelativePath: () => copyWorkspaceText(normalized),
         onQuotePath: () => emit("quote-path", normalized),
         onOpenExternalIde: () => {

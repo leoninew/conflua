@@ -80,7 +80,7 @@ export function formatWorkspacePathReference(rawPath: string): string {
 
 export interface BuildWorkspaceTabContextMenuParams {
   tab: Pick<WorkspaceTab, "key" | "path" | "viewKind" | "loading" | "error" | "diffData"> &
-    Partial<Pick<WorkspaceTab, "commitDiffData">>;
+    Partial<Pick<WorkspaceTab, "commitDiffData" | "compareDiffData">>;
   tabIndex: number;
   tabCount: number;
   canQuoteToChat: boolean;
@@ -107,7 +107,8 @@ export function buildWorkspaceTabContextMenuItems(
   const { tab, translate } = params;
   const isDeletedDiff =
     (tab.viewKind === "diff" && tab.diffData?.modifiedExists === false) ||
-    (tab.viewKind === "commit-diff" && tab.commitDiffData?.modifiedExists === false);
+    (tab.viewKind === "commit-diff" && tab.commitDiffData?.modifiedExists === false) ||
+    (tab.viewKind === "commit-compare-diff" && tab.compareDiffData?.modifiedExists === false);
   const hasError = Boolean(tab.error);
   const canCloseRight = params.tabIndex >= 0 && params.tabIndex < params.tabCount - 1;
 
@@ -169,7 +170,9 @@ export function buildWorkspaceTabContextMenuItems(
       onSelect: params.onOpenPreview,
     });
   } else if (
-    (tab.viewKind === "diff" || tab.viewKind === "commit-diff") &&
+    (tab.viewKind === "diff" ||
+      tab.viewKind === "commit-diff" ||
+      tab.viewKind === "commit-compare-diff") &&
     params.onViewSourceFile
   ) {
     items.push({
@@ -349,6 +352,7 @@ export interface BuildWorkspaceFileContextMenuParams {
   onOpenPreview?: () => void;
   onOpenSource?: () => void;
   onOpenDiff?: () => void;
+  onViewFileHistory?: () => void;
   onCopyRelativePath: () => void | Promise<void>;
   onCopyFileName: () => void | Promise<void>;
   onQuotePath: () => void;
@@ -392,6 +396,15 @@ export function buildWorkspaceFileContextMenuItems(
       label: menuText(translate, "workspace.contextMenu.viewDiff"),
       icon: "file-diff",
       onSelect: params.onOpenDiff,
+    });
+  }
+
+  if (params.onViewFileHistory) {
+    items.push({
+      id: "file-view-history",
+      label: menuText(translate, "workspace.gitGraph.fileMenuViewFileHistory"),
+      icon: "clock-arrow-down",
+      onSelect: params.onViewFileHistory,
     });
   }
 
@@ -449,6 +462,7 @@ export interface BuildWorkspaceChangeFileContextMenuParams {
   translate: WorkspaceTranslateFn;
   onOpenDiff: () => void;
   onViewSourceFile: () => void;
+  onViewFileHistory?: () => void;
   onCopyRelativePath: () => void | Promise<void>;
   onQuotePath: () => void;
   onOpenExternalIde: () => void;
@@ -475,6 +489,16 @@ export function buildWorkspaceChangeFileContextMenuItems(
       disabled: isDeleted,
       onSelect: params.onViewSourceFile,
     },
+    ...(params.onViewFileHistory
+      ? [
+          {
+            id: "change-file-view-history",
+            label: menuText(translate, "workspace.gitGraph.fileMenuViewFileHistory"),
+            icon: "clock-arrow-down" as const,
+            onSelect: params.onViewFileHistory,
+          },
+        ]
+      : []),
     { kind: "separator" },
     {
       id: "change-file-copy-relative-path",

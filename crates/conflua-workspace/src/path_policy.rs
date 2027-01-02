@@ -20,8 +20,11 @@ pub const DEFAULT_GIT_MAX_FILES: usize = 2000;
 pub const DEFAULT_GIT_LOG_LIMIT: usize = 100;
 pub const MAX_GIT_LOG_LIMIT: usize = 500;
 pub const MAX_GIT_LOG_SKIP: usize = 100_000;
+pub const MAX_GIT_LOG_BRANCHES: usize = 20;
 pub const MAX_GIT_BRANCH_LEN: usize = 256;
 pub const MAX_GIT_SEARCH_LEN: usize = 200;
+pub const MAX_GIT_AUTHOR_LEN: usize = 200;
+pub const MAX_GIT_PATH_LEN: usize = 2000;
 pub const DEFAULT_UNIFIED_DIFF_MAX_CHARS: usize = 512 * 1024;
 pub const BINARY_SNIFF_BYTES: usize = 8192;
 
