@@ -1051,7 +1051,9 @@ fn resolve_cli_executable_handles_cli_self_windows_macos_dev_and_fallback() {
 
 #[tokio::test]
 async fn remember_prompt_mode_syncs_to_lazy_and_cached_adapters_across_offline_model_switch() {
-    use crate::traits::{PromptMode, CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND};
+    use crate::traits::PromptMode;
+    #[cfg(unix)]
+    use crate::traits::CONFLUA_DIRECT_SYSTEM_PROMPT_APPEND;
 
     let dir = tempdir().unwrap();
     let capture_path = dir.path().join("agy_resume_capture.jsonl");
@@ -1095,11 +1097,11 @@ for raw in sys.stdin:
         ),
     )
     .unwrap();
-    let python_bin = which_python();
     let launcher = dir.path().join("agy-wrapper");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        let python_bin = which_python();
         fs::write(
             &launcher,
             format!(
@@ -1199,6 +1201,7 @@ for raw in sys.stdin:
     mgr.shutdown().await;
 }
 
+#[cfg(unix)]
 fn which_python() -> &'static str {
     "python3"
 }

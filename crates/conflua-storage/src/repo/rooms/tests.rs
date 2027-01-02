@@ -557,10 +557,15 @@ async fn ensure_default_direct_room_is_idempotent_and_repairs_default_channel() 
     assert!(first.is_direct());
     assert!(first.is_system());
 
-    let canonical_chats = std::fs::canonicalize(&chats_dir)
+    let canonical_chats_raw = std::fs::canonicalize(&chats_dir)
         .unwrap()
         .to_string_lossy()
         .replace('\\', "/");
+    let canonical_chats = canonical_chats_raw
+        .strip_prefix("//?/UNC/")
+        .map(|rest| format!("//{rest}"))
+        .or_else(|| canonical_chats_raw.strip_prefix("//?/").map(str::to_string))
+        .unwrap_or(canonical_chats_raw);
     assert_eq!(first.workspace_path, canonical_chats);
 
     let channels = storage.list_channels(&first.id, Some("all")).await.unwrap();
